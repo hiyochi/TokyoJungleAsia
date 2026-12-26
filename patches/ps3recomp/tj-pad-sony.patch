@@ -1,0 +1,559 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index fbc4960..689c591 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -88,6 +88,8 @@ if(WIN32)
+     target_link_libraries(ps3recomp_runtime PRIVATE
+         ws2_32      # Winsock for network modules
+         xinput      # XInput for gamepad
++        hid         # PlayStation pads (libs/input/pad_sony.c)
++        setupapi
+         ole32       # COM for WASAPI audio
+         bcrypt      # BCryptGenRandom for SSL RNG
+     )
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index ea34213..3d9395c 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -41,6 +41,7 @@
+   #ifdef _MSC_VER   /* mingw (zig) names it xinput1_4: the build links it */
+   #pragma comment(lib, "xinput.lib")
+   #endif
++  #include "pad_sony.h"
+ #endif
+ 
+ #if PAD_BACKEND_SDL2
+@@ -330,6 +331,68 @@ static int s_sdl_inited = 0;
+ #define PAD_STICK_DEADZONE  7849
+ #define PAD_TRIGGER_THRESHOLD 30
+ 
++/* The controllers in use: XInput's pads or the PlayStation ones (pad_sony.c), one kind at a time.
++ * With both kinds connected, the one last used counts. Steam Input and DS4Windows show a
++ * PlayStation pad to XInput too, and it must not play twice: so any XInput input wins at once, and
++ * the PlayStation pads take over after 100 ms of input with the XInput ones at rest.
++ * shortcut: an Xbox and a PlayStation pad can't be two players; revisit if someone asks for it. */
++static volatile LONG s_use_sony;
++
++static int pad_in_use(const XINPUT_GAMEPAD* gp)   /* a button, or a trigger or stick past half */
++{
++    return gp->wButtons || gp->bLeftTrigger > 128 || gp->bRightTrigger > 128 ||
++           gp->sThumbLX > 16384 || gp->sThumbLX < -16384 || gp->sThumbLY > 16384 || gp->sThumbLY < -16384 ||
++           gp->sThumbRX > 16384 || gp->sThumbRX < -16384 || gp->sThumbRY > 16384 || gp->sThumbRY < -16384;
++}
++
++/* The four slots of the kind in use; on[i] 0 = no pad there. */
++static void pad_host_read(XINPUT_GAMEPAD gp[4], int on[4])
++{
++    static volatile LONGLONG next_probe[4]; /* asking XInput about an empty slot is slow: once a second */
++    static volatile LONGLONG sony_from;     /* since when only the PlayStation pads are in use, 0 = not now */
++    const LONGLONG now = (LONGLONG)GetTickCount64();
++    XINPUT_GAMEPAD sony[4];
++    int sony_on[4], xi_any = 0, xi_used = 0, sony_any = 0, sony_used = 0;
++    for (int i = 0; i < 4; i++) {
++        XINPUT_STATE st;
++        memset(&st, 0, sizeof(st));
++        on[i] = 0;
++        if (now >= next_probe[i]) {
++            on[i] = XInputGetState((DWORD)i, &st) == ERROR_SUCCESS;
++            if (!on[i]) next_probe[i] = now + 1000;
++        }
++        gp[i] = st.Gamepad;
++        xi_any |= on[i];
++        xi_used |= on[i] && pad_in_use(&gp[i]);
++        sony_on[i] = pad_sony_get(i, &sony[i]);
++        sony_any |= sony_on[i];
++        sony_used |= sony_on[i] && pad_in_use(&sony[i]);
++    }
++    if (xi_used || !sony_used) sony_from = 0;
++    else if (!sony_from) sony_from = now;
++    if (xi_used || !sony_any) s_use_sony = 0;
++    else if (!xi_any || (sony_from && now - sony_from >= 100)) s_use_sony = 1;
++    if (!s_use_sony) return;
++    memcpy(gp, sony, sizeof(sony));
++    memcpy(on, sony_on, sizeof(sony_on));
++}
++
++/* The slot whose pad is player 1: the first connected one (pad_poll_xinput). Under the pad lock. */
++static DWORD s_port0_slot;
++
++static void pad_host_rumble(DWORD port, u8 large_motor, u8 small_motor)
++{
++    const DWORD i = port ? port : s_port0_slot;
++    if (!s_use_sony) {
++        XINPUT_VIBRATION vib;
++        vib.wLeftMotorSpeed  = (WORD)(large_motor * 257);
++        vib.wRightMotorSpeed = (WORD)(small_motor * 257);
++        XInputSetState(i, &vib);
++    } else {
++        pad_sony_rumble((int)i, large_motor, small_motor);
++    }
++}
++
+ static u8 pad_xinput_stick_to_u8(short raw, short deadzone)
+ {
+     float normalized;
+@@ -1180,21 +1243,17 @@ void cellPad_overlay_tick(void)
+     if (!fg || !GetWindowThreadProcessId(fg, &fg_pid) || fg_pid != GetCurrentProcessId()) return;
+     WORD pressed_any = 0, held_any = 0;
+     unsigned new_pad = 0;
++    XINPUT_GAMEPAD pads[4];
++    int on[4];
++    pad_host_read(pads, on);
+     for (DWORD i = 0; i < 4; i++) {
+-        XINPUT_STATE st;
+-        memset(&st, 0, sizeof(st));
+-        /* Probing an empty slot is slow; re-check disconnected ones once a second. */
+-        static ULONGLONG next_probe[4];
+-        const ULONGLONG now = GetTickCount64();
+-        if (now < next_probe[i]) continue;
+-        if (XInputGetState(i, &st) != ERROR_SUCCESS) {
++        if (!on[i]) {
+             s_ovl_prev_buttons[i] = 0; s_ovl_prev_lt[i] = s_ovl_prev_rt[i] = 0;
+-            next_probe[i] = now + 1000;
+             continue;
+         }
+-        WORD b = st.Gamepad.wButtons;
++        WORD b = pads[i].wButtons;
+         WORD edge = (WORD)(b & ~s_ovl_prev_buttons[i]);
+-        int lt = st.Gamepad.bLeftTrigger > PAD_TRIGGER_THRESHOLD, rt = st.Gamepad.bRightTrigger > PAD_TRIGGER_THRESHOLD;
++        int lt = pads[i].bLeftTrigger > PAD_TRIGGER_THRESHOLD, rt = pads[i].bRightTrigger > PAD_TRIGGER_THRESHOLD;
+         if (!new_pad) {
+             if (lt && !s_ovl_prev_lt[i]) new_pad = PAD_XI_LT;
+             else if (rt && !s_ovl_prev_rt[i]) new_pad = PAD_XI_RT;
+@@ -1529,13 +1588,23 @@ static void pad_poll_xinput(void)
+         return;
+     }
+ 
+-    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+-        XINPUT_STATE state;
+-        memset(&state, 0, sizeof(state));
++    static LONG was_sony;
++    XINPUT_GAMEPAD pads[PAD_MAX_HOST_PORTS];
++    int on[PAD_MAX_HOST_PORTS];
++    pad_host_read(pads, on);
++    if (was_sony != s_use_sony) {   /* the other kind now: stop the motors of the one left */
++        XINPUT_VIBRATION zero = {0, 0};
++        for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
++            if (was_sony) pad_sony_rumble(i, 0, 0);
++            else XInputSetState((DWORD)i, &zero);
++        }
++        was_sony = !was_sony;
++        fprintf(stderr, "[cellPad] now using %s controllers\n", was_sony ? "PlayStation" : "XInput");
++    }
+ 
+-        DWORD result = XInputGetState((DWORD)i, &state);
+-        pad_prompt_note_xinput(i, result == ERROR_SUCCESS ? &state.Gamepad : NULL);
+-        if (result != ERROR_SUCCESS) {
++    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
++        pad_prompt_note_xinput(i, on[i] ? &pads[i] : NULL);
++        if (!on[i]) {
+             memset(&s_host_state[i], 0, sizeof(s_host_state[i]));
+             s_host_state[i].analog_lx = 128;
+             s_host_state[i].analog_ly = 128;
+@@ -1545,7 +1614,7 @@ static void pad_poll_xinput(void)
+         }
+ 
+         s_host_state[i].connected = 1;
+-        XINPUT_GAMEPAD* gp = &state.Gamepad;
++        XINPUT_GAMEPAD* gp = &pads[i];
+         /* Back+Start opens the Controls screen on the next frame; keep the game
+          * from seeing Select+Start in the meantime. */
+         if ((gp->wButtons & (XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START)) ==
+@@ -1596,10 +1665,12 @@ static void pad_poll_xinput(void)
+      * controller in a later XInput slot (Steam Input's virtual pad, DS4Windows,
+      * third-party pads). When slot 0 is empty, the first connected slot becomes
+      * player 1 instead of being ignored. */
++    s_port0_slot = 0;
+     if (!s_host_state[0].connected) {
+         for (int j = 1; j < PAD_MAX_HOST_PORTS; j++) {
+             if (!s_host_state[j].connected) continue;
+             s_host_state[0] = s_host_state[j];
++            s_port0_slot = (DWORD)j;
+             memset(&s_host_state[j], 0, sizeof(s_host_state[j]));
+             s_host_state[j].analog_lx = 128;
+             s_host_state[j].analog_ly = 128;
+@@ -2274,9 +2345,8 @@ void cellPad_rumble_set(int on)
+     if (on) return;
+     pad_state_lock();
+ #if PAD_BACKEND_XINPUT
+-    XINPUT_VIBRATION zero = {0, 0};
+     for (DWORD i = 0; i < PAD_MAX_HOST_PORTS; i++)
+-        if (s_host_state[i].connected) XInputSetState(i, &zero);
++        if (s_host_state[i].connected) pad_host_rumble(i, 0, 0);
+ #endif
+     pad_state_unlock();
+ }
+@@ -2299,13 +2369,8 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
+ 
+     pad_state_lock();
+ #if PAD_BACKEND_XINPUT
+-    /* Map to XInput vibration */
+-    if (port_no < PAD_MAX_HOST_PORTS && s_host_state[port_no].connected) {
+-        XINPUT_VIBRATION vib;
+-        vib.wLeftMotorSpeed  = (WORD)(large_motor * 257);
+-        vib.wRightMotorSpeed = (WORD)(small_motor * 257);
+-        XInputSetState((DWORD)port_no, &vib);
+-    }
++    if (port_no < PAD_MAX_HOST_PORTS && s_host_state[port_no].connected)
++        pad_host_rumble((DWORD)port_no, large_motor, small_motor);
+ #endif
+ 
+ #if PAD_BACKEND_SDL2
+diff --git a/libs/input/pad_sony.c b/libs/input/pad_sony.c
+new file mode 100644
+index 0000000..04d5bdb
+--- /dev/null
++++ b/libs/input/pad_sony.c
+@@ -0,0 +1,318 @@
++/*
++ * pad_sony -- DualSense, DualSense Edge and DualShock 4 on Windows, read as XInput pads.
++ *
++ * XInput never lists Sony's pads: to Windows they are plain HID devices. This reads their input
++ * reports through hid.dll and setupapi.dll (part of Windows), over USB and Bluetooth, and gives
++ * them the XInput layout by position (Cross = A, Circle = B, Square = X, Triangle = Y, Create or
++ * Share or the touchpad's click = Back, Options = Start), so bindings, menus and dead zones are
++ * the same code for every pad.
++ *
++ * Cut down from pad_hid_sony.c in github.com/JonathanDC64/ps3recomp (MIT), which has the reports'
++ * layouts from SDL's hidapi drivers and Linux hid-playstation. Offsets after the report id:
++ *   "full" (DualSense USB 0x01, Bluetooth 0x31 after one more byte):
++ *     LX LY RX RY L2 R2 counter b0 b1 b2
++ *   "simple" (DualSense Bluetooth 0x01; DualShock 4 0x01, Bluetooth 0x11 after two more bytes):
++ *     LX LY RX RY b0 b1 b2 L2 R2
++ *   b0: hat in the low nibble (0 = up, clockwise, 8 = centred), square, cross, circle, triangle
++ *   b1: L1 R1 L2 R2 Create/Share Options L3 R3     b2: PS, touchpad click
++ */
++#if defined(_WIN32) && !defined(PS3RECOMP_PAD_USE_SDL2)
++
++#ifndef WIN32_LEAN_AND_MEAN
++  #define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#include <xinput.h>
++#include <setupapi.h>
++#include <hidsdi.h>
++#include <hidpi.h>
++#include <process.h>
++#include <stdio.h>
++#include <string.h>
++#include <wchar.h>
++#include "pad_sony.h"
++
++#define SONY_PADS     4
++#define SONY_QUIET_MS 1000   /* pads report all the time: one silent this long is switched off */
++
++typedef struct {
++    volatile LONG  used;       /* taken by the scan, freed by the reader when the pad goes */
++    HANDLE         h;          /* the reader's: a write on it would wait behind its ReadFile */
++    int            ds5, bt;
++    USHORT         pid, in_len, out_len;
++    wchar_t        path[512];
++    SRWLOCK        lock;       /* gp and at */
++    XINPUT_GAMEPAD gp;
++    ULONGLONG      at;         /* when the last report came, 0 before the first */
++    SRWLOCK        wlock;      /* wh */
++    HANDLE         wh;         /* overlapped, for vibration; NULL when the pad takes none */
++    unsigned       seq;        /* DualSense Bluetooth report counter */
++    volatile LONG  want;       /* motors asked for, strong << 8 | weak */
++    LONG           sent;
++} SonyPad;
++
++static SonyPad s_pads[SONY_PADS];
++static HANDLE  s_rumble_event, s_write_event;
++
++static SHORT sony_axis(int v)   /* 0-255 (centre 128) to -32768..32767 */
++{
++    v = (v - 128) * 256;
++    return (SHORT)(v > 32767 ? 32767 : v);
++}
++
++/* One input report of n bytes into gp; 0 when it is not one that carries the controls. */
++static int sony_parse(int ds5, USHORT pid, int bt, const BYTE* r, DWORD n, XINPUT_GAMEPAD* gp)
++{
++    const BYTE* q;
++    int full = 0;
++    if (ds5 && r[0] == 0x31 && n >= 12)              { q = r + 2; full = 1; }
++    else if (ds5 && r[0] == 0x01 && !bt && n >= 11)  { q = r + 1; full = 1; }
++    else if (!ds5 && r[0] == 0x11 && n >= 12)        q = r + 3;
++    else if (r[0] == 0x01 && n >= 10)                q = r + 1;
++    else return 0;
++    if (pid == 0x0BA0 && n > 31 && (r[31] & 0x04)) return 0;   /* the adapter, with no pad on it */
++
++    static const WORD hats[8] = {
++        XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_RIGHT,
++        XINPUT_GAMEPAD_DPAD_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN,
++        XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT,
++        XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP,
++    };
++    const BYTE* b = q + (full ? 7 : 4);
++    const BYTE* t = q + (full ? 4 : 7);
++    const int hat = b[0] & 0x0F;
++    WORD btn = hat < 8 ? hats[hat] : 0;
++    if (b[0] & 0x10) btn |= XINPUT_GAMEPAD_X;
++    if (b[0] & 0x20) btn |= XINPUT_GAMEPAD_A;
++    if (b[0] & 0x40) btn |= XINPUT_GAMEPAD_B;
++    if (b[0] & 0x80) btn |= XINPUT_GAMEPAD_Y;
++    if (b[1] & 0x01) btn |= XINPUT_GAMEPAD_LEFT_SHOULDER;
++    if (b[1] & 0x02) btn |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
++    if (b[1] & 0x10) btn |= XINPUT_GAMEPAD_BACK;
++    if (b[1] & 0x20) btn |= XINPUT_GAMEPAD_START;
++    if (b[1] & 0x40) btn |= XINPUT_GAMEPAD_LEFT_THUMB;
++    if (b[1] & 0x80) btn |= XINPUT_GAMEPAD_RIGHT_THUMB;
++    if (b[2] & 0x02) btn |= XINPUT_GAMEPAD_BACK;
++    gp->wButtons = btn;
++    gp->bLeftTrigger = t[0];
++    gp->bRightTrigger = t[1];
++    gp->sThumbLX = sony_axis(q[0]);
++    gp->sThumbLY = sony_axis(256 - q[1]);   /* Sony's up is 0, XInput's is positive */
++    gp->sThumbRX = sony_axis(q[2]);
++    gp->sThumbRY = sony_axis(256 - q[3]);
++    return 1;
++}
++
++static DWORD sony_crc32(DWORD crc, const BYTE* p, size_t n)   /* zlib's */
++{
++    crc = ~crc;
++    while (n--) {
++        crc ^= *p++;
++        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
++    }
++    return ~crc;
++}
++
++/* The output report that sets the motors and nothing else, into out (n bytes, the length the
++ * device takes); 0 when n is too short. */
++static int sony_rumble_report(int ds5, int bt, unsigned seq, BYTE strong, BYTE weak, BYTE* out, size_t n)
++{
++    if (n < (size_t)(bt ? 78 : ds5 ? 48 : 32)) return 0;
++    memset(out, 0, n);
++    BYTE* c = out + (bt ? 3 : 1);
++    if (ds5) {
++        out[0] = bt ? 0x31 : 0x02;
++        if (bt) { out[1] = (BYTE)((seq & 15u) << 4); out[2] = 0x10; }
++        c[0] = 0x03;               /* motors on, haptics off */
++        c[2] = weak; c[3] = strong;
++        c[38] = 0x04;              /* what newer firmware wants for the same */
++    } else {
++        out[0] = bt ? 0x11 : 0x05;
++        if (bt) out[1] = 0xC4;     /* HID, CRC, input reports every 4 ms */
++        c[0] = 0x01;
++        c[3] = weak; c[4] = strong;
++    }
++    if (bt) {
++        const BYTE seed = 0xA2;
++        const DWORD crc = sony_crc32(sony_crc32(0, &seed, 1), out, 74);
++        memcpy(out + 74, &crc, 4);
++    }
++    return 1;
++}
++
++static unsigned __stdcall sony_reader(void* arg)
++{
++    SonyPad* p = (SonyPad*)arg;
++    BYTE buf[1024];
++    DWORD got;
++    while (ReadFile(p->h, buf, p->in_len, &got, NULL)) {
++        XINPUT_GAMEPAD gp;
++        if (!got || !sony_parse(p->ds5, p->pid, p->bt, buf, got, &gp)) continue;
++        AcquireSRWLockExclusive(&p->lock);
++        p->gp = gp;
++        p->at = GetTickCount64();
++        ReleaseSRWLockExclusive(&p->lock);
++    }
++    fprintf(stderr, "[cellPad] PlayStation pad disconnected\n");
++    AcquireSRWLockExclusive(&p->wlock);
++    if (p->wh) CloseHandle(p->wh);
++    p->wh = NULL;
++    ReleaseSRWLockExclusive(&p->wlock);
++    CloseHandle(p->h);
++    AcquireSRWLockExclusive(&p->lock);
++    p->at = 0;
++    ReleaseSRWLockExclusive(&p->lock);
++    InterlockedExchange(&p->used, 0);
++    return 0;
++}
++
++/* Opens one device path if it is a Sony pad not open yet. */
++static void sony_open(const wchar_t* path)
++{
++    SonyPad* p = NULL;
++    for (int i = SONY_PADS - 1; i >= 0; i--) {
++        if (!s_pads[i].used) p = &s_pads[i];
++        else if (wcscmp(s_pads[i].path, path) == 0) return;
++    }
++    if (!p || wcslen(path) >= sizeof(p->path) / sizeof(p->path[0])) return;
++
++    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
++    HANDLE h = CreateFileW(path, GENERIC_READ, share, NULL, OPEN_EXISTING, 0, NULL);
++    if (h == INVALID_HANDLE_VALUE) return;
++    HIDD_ATTRIBUTES at;
++    PHIDP_PREPARSED_DATA pp;
++    HIDP_CAPS caps;
++    memset(&caps, 0, sizeof(caps));
++    at.Size = sizeof(at);
++    int ds5 = -1;
++    if (HidD_GetAttributes(h, &at) && at.VendorID == 0x054C) {
++        switch (at.ProductID) {
++        case 0x0CE6: case 0x0DF2: ds5 = 1; break;                /* DualSense, Edge */
++        case 0x05C4: case 0x09CC: case 0x0BA0: ds5 = 0; break;   /* DualShock 4, 2nd model, USB adapter */
++        }
++    }
++    if (ds5 >= 0 && HidD_GetPreparsedData(h, &pp)) {
++        HidP_GetCaps(pp, &caps);
++        HidD_FreePreparsedData(pp);
++    }
++    if (caps.InputReportByteLength < 10 || caps.InputReportByteLength > 1024) { CloseHandle(h); return; }
++
++    p->h = h;
++    p->ds5 = ds5;
++    p->pid = at.ProductID;
++    p->in_len = caps.InputReportByteLength;
++    p->out_len = caps.OutputReportByteLength;
++    p->bt = p->in_len > 64;
++    p->at = 0;
++    p->seq = 0;
++    p->sent = p->want = 0;
++    wcscpy(p->path, path);
++    HANDLE w = CreateFileW(path, GENERIC_WRITE, share, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
++    p->wh = w == INVALID_HANDLE_VALUE ? NULL : w;
++    InterlockedExchange(&p->used, 1);
++    HANDLE t = (HANDLE)_beginthreadex(NULL, 0, sony_reader, p, 0, NULL);
++    if (!t) {
++        if (p->wh) CloseHandle(p->wh);
++        p->wh = NULL;
++        CloseHandle(h);
++        InterlockedExchange(&p->used, 0);
++        return;
++    }
++    CloseHandle(t);
++    fprintf(stderr, "[cellPad] %s connected (%s)%s\n", ds5 ? "DualSense" : "DualShock 4",
++            p->bt ? "Bluetooth" : "USB", p->wh ? "" : ", no vibration");
++}
++
++static unsigned __stdcall sony_scanner(void* arg)   /* every 2 s, for pads plugged in later */
++{
++    (void)arg;
++    GUID hid;
++    HidD_GetHidGuid(&hid);
++    for (;; Sleep(2000)) {
++        HDEVINFO set = SetupDiGetClassDevsW(&hid, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
++        if (set == INVALID_HANDLE_VALUE) continue;
++        SP_DEVICE_INTERFACE_DATA ifd;
++        ifd.cbSize = sizeof(ifd);
++        for (DWORD k = 0; SetupDiEnumDeviceInterfaces(set, NULL, &hid, k, &ifd); k++) {
++            union { SP_DEVICE_INTERFACE_DETAIL_DATA_W d; BYTE raw[2048]; } det;
++            det.d.cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
++            if (!SetupDiGetDeviceInterfaceDetailW(set, &ifd, &det.d, sizeof(det), NULL, NULL)) continue;
++            _wcslwr(det.d.DevicePath);
++            if (wcsstr(det.d.DevicePath, L"054c")) sony_open(det.d.DevicePath);   /* Sony's vendor id */
++        }
++        SetupDiDestroyDeviceInfoList(set);
++    }
++    return 0;
++}
++
++static unsigned __stdcall sony_rumbler(void* arg)
++{
++    (void)arg;
++    for (;;) {
++        WaitForSingleObject(s_rumble_event, INFINITE);
++        for (int i = 0; i < SONY_PADS; i++) {
++            SonyPad* p = &s_pads[i];
++            BYTE r[1024];
++            const LONG want = p->want;
++            AcquireSRWLockExclusive(&p->wlock);
++            if (p->used && p->wh && want != p->sent && p->out_len <= sizeof(r) &&
++                sony_rumble_report(p->ds5, p->bt, p->seq++, (BYTE)(want >> 8), (BYTE)want, r, p->out_len)) {
++                OVERLAPPED ov;
++                DWORD put;
++                memset(&ov, 0, sizeof(ov));
++                ov.hEvent = s_write_event;
++                p->sent = want;
++                if (!WriteFile(p->wh, r, p->out_len, NULL, &ov) && GetLastError() == ERROR_IO_PENDING) {
++                    if (WaitForSingleObject(s_write_event, 200) != WAIT_OBJECT_0) CancelIoEx(p->wh, &ov);
++                    GetOverlappedResult(p->wh, &ov, &put, TRUE);
++                }
++            }
++            ReleaseSRWLockExclusive(&p->wlock);
++        }
++    }
++    return 0;
++}
++
++/* The index-th pad that is reporting, its state into out when out is given. */
++static SonyPad* sony_nth(int index, XINPUT_GAMEPAD* out)
++{
++    const ULONGLONG now = GetTickCount64();
++    for (int i = 0; i < SONY_PADS; i++) {
++        SonyPad* p = &s_pads[i];
++        if (!p->used) continue;
++        AcquireSRWLockShared(&p->lock);
++        const int hit = p->at && now - p->at <= SONY_QUIET_MS && index-- == 0;
++        if (hit && out) *out = p->gp;
++        ReleaseSRWLockShared(&p->lock);
++        if (hit) return p;
++    }
++    return NULL;
++}
++
++static BOOL CALLBACK sony_start(PINIT_ONCE once, void* arg, void** ctx)
++{
++    (void)once; (void)arg; (void)ctx;
++    s_rumble_event = CreateEventW(NULL, FALSE, FALSE, NULL);
++    s_write_event = CreateEventW(NULL, TRUE, FALSE, NULL);
++    HANDLE t = (HANDLE)_beginthreadex(NULL, 0, sony_scanner, NULL, 0, NULL);
++    if (t) CloseHandle(t);
++    t = (HANDLE)_beginthreadex(NULL, 0, sony_rumbler, NULL, 0, NULL);
++    if (t) CloseHandle(t);
++    return TRUE;
++}
++
++int pad_sony_get(int index, XINPUT_GAMEPAD* out)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;   /* (zeroed SRW locks are ready to use) */
++    InitOnceExecuteOnce(&once, sony_start, NULL, NULL);
++    return sony_nth(index, out) != NULL;
++}
++
++void pad_sony_rumble(int index, unsigned char strong, unsigned char weak)
++{
++    const LONG want = strong << 8 | weak;
++    SonyPad* p = sony_nth(index, NULL);
++    if (p && InterlockedExchange(&p->want, want) != want) SetEvent(s_rumble_event);
++}
++
++#endif /* _WIN32 */
+diff --git a/libs/input/pad_sony.h b/libs/input/pad_sony.h
+new file mode 100644
+index 0000000..60ef84b
+--- /dev/null
++++ b/libs/input/pad_sony.h
+@@ -0,0 +1,16 @@
++/*
++ * pad_sony -- DualSense, DualSense Edge and DualShock 4 on Windows, read as XInput pads.
++ * Include after <xinput.h>.
++ */
++#ifndef PS3RECOMP_PAD_SONY_H
++#define PS3RECOMP_PAD_SONY_H
++
++/* The index-th connected pad (0-3) into out; 0 when there is none. The first call starts the
++ * device scan. Cheap: copies what the reader threads last parsed. */
++int pad_sony_get(int index, XINPUT_GAMEPAD* out);
++
++/* That pad's motors, 0-255: strong the large left one, weak the small right one. Returns at
++ * once; a thread writes to the pad (a few ms over Bluetooth). */
++void pad_sony_rumble(int index, unsigned char strong, unsigned char weak);
++
++#endif
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 2509674..6e477c2 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4793,6 +4793,7 @@ static LRESULT CALLBACK d3d12_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARA
+         return 0;
+     case WM_CLOSE:
+         if (cellPad_overlay_is_open()) cellPad_overlay_toggle();   /* saves pending control changes */
++        cellPad_rumble_set(0);   /* a PlayStation pad would go on vibrating after the game ends */
+         s_d3d.window_closed = 1;
+         fprintf(stderr, "[D3D12] WM_CLOSE hwnd=%p: DestroyWindow\n", (void*)hwnd);
+         fflush(stderr);

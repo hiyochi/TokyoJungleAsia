@@ -479,6 +479,24 @@ if(PS3RECOMP_BUILD_TESTS)
         target_link_options(tj_rsx_texture_pitch_test PRIVATE /OPT:REF)
     endif()
 
+    if(WIN32)
+        add_executable(tj_pad_sony_test tests/pad_sony/main.c)
+        target_include_directories(tj_pad_sony_test PRIVATE ${PS3RECOMP_DIR}/libs/input)
+        target_link_libraries(tj_pad_sony_test PRIVATE hid setupapi)
+        if(BUILD_TESTING)
+            add_test(NAME tj_pad_sony COMMAND tj_pad_sony_test)
+        endif()
+        add_executable(tj_pad_slots_test tests/pad_slots/main.c)
+        target_include_directories(tj_pad_slots_test PRIVATE
+            ${PS3RECOMP_DIR}/libs/input
+            ${PS3RECOMP_DIR}/include
+        )
+        target_link_libraries(tj_pad_slots_test PRIVATE xinput gdi32 user32)
+        if(BUILD_TESTING)
+            add_test(NAME tj_pad_slots COMMAND tj_pad_slots_test)
+        endif()
+    endif()
+
     add_executable(tj_spu_smc_ops_test
         tests/spu_smc_ops/main.c
     )

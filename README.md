@@ -13,8 +13,8 @@ emulated at run time.
 - **Both PSN releases**: North America and Europe, with the European release's 13 languages
   (Italian, French, German, Spanish...) and a language choice for both
 - **60 FPS, 2K and 4K**, with SMAA or FXAA smoothing and an FPS counter
-- **PC controls**: keyboard, mouse buttons and Xbox-style controllers, remappable in the game; menus
-  show your keys instead of PS3 buttons
+- **PC controls**: keyboard, mouse buttons, Xbox and PlayStation controllers, remappable in the
+  game; menus show your keys instead of PS3 buttons
 - **Safer saves**: a save that fails keeps the previous one
 - **Built with a double-click**: the launcher builds the game from your copy with the tools in the zip
 
@@ -138,9 +138,9 @@ FSR 2/3 need data a PS3 game doesn't produce, such as how each pixel moves betwe
 
 ## Controls
 
-Keyboard, mouse buttons and Xbox-style controllers all work. Press **F2** in game (or
-**Back + Start** on a controller) to change any key or button; changes save to
-`engine\controls.ini` and apply right away.
+Keyboard, mouse buttons, Xbox-style controllers and PlayStation ones (DualSense and DualShock 4, over
+USB or Bluetooth) all work. Press **F2** in game (or **Back + Start** on a controller) to change any
+key or button; changes save to `engine\controls.ini` and apply right away.
 
 **F1** opens the in-game Options: FPS counter, smoothing (off, FXAA or SMAA), keyboard prompts,
 vibration, volume and Quit to desktop. Changes apply at once and are remembered (`launcher.ini`).
@@ -162,6 +162,10 @@ vibration, volume and Quit to desktop. Changes apply at once and are remembered 
 The first connected controller is player 1, whatever slot Windows gives it (with Steam open,
 the real pad often isn't in the first slot). To quit, close the window, press Alt+F4 or pick
 Quit to desktop in the Options (F1, press it twice); a save in progress finishes first.
+
+On a PlayStation controller, A, B, X and Y are Cross, Circle, Square and Triangle, LB/RB are L1/R1,
+LT/RT are L2/R2, Back is Create (Share) or the touchpad and Start is Options. With both kinds of
+controller connected, the one you used last counts.
 
 With keyboard and mouse, menus show your PC keys instead of PS3 buttons (F1 > Keyboard prompts);
 with a controller they keep the original PS3 buttons:
@@ -266,6 +270,9 @@ newer ps3recomp tools and steps than they listed. This project scripts all of it
 - Decrypted tj.edat elsewhere: `patches/ps3recomp/tj-edat-file.patch` reads the game's `tj.edat` from
   `TJ_EDAT_FILE` when it is set. The launcher sets it to `engine\tj.edat` when a RecompLauncher build
   left it there, so that build never writes into the player's game folder.
+- PlayStation controllers: `patches/ps3recomp/tj-pad-sony.patch` reads DualSense and DualShock 4 pads
+  through Windows' HID (no driver or library) and hands them to the game as Xbox ones. Cut down from
+  `pad_hid_sony.c` in [JonathanDC64/ps3recomp](https://github.com/JonathanDC64/ps3recomp) (MIT).
 
 </details>
 
@@ -290,6 +297,7 @@ git apply ../tokyojungle/patches/ps3recomp/tj-options.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-smaa.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-quit.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-edat-file.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-pad-sony.patch
 cd ../tokyojungle
 pip install -r requirements.txt
 cp /path/to/EBOOT.ELF /path/to/PARAM.SFO input/
