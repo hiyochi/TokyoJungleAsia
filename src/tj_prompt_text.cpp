@@ -1,4 +1,4 @@
-/* PC key names inside the game's text (NPUA80523 v01.00).
+/* PC key and Xbox button names inside the game's text.
  *
  * Every variable UI string reaches the screen through one text job,
  * func_00198590 (r4 = job; the UTF-8 string is a private 0x100-byte copy at
@@ -13,16 +13,18 @@
  *   glyphs  U+25A1 (Square), U+25B3 (Triangle), U+2715 (Cross), U+00D7
  *           (Cross, never next to a digit), a lone U+25CB (Circle; "○○" is
  *           the game's own placeholder in "Unlock ○○?" and stays)
- *   words   L1 R1 L2 R2 L3 R3; START/SELECT after "press(ing)"/"the" or
- *           before " button"; "R Stick"/"L Stick"; "directional button
- *           up/down/left/right" (one key) or "directional button(s)" (four)
+ *   words   L1 R1 L2 R2 L3 R3; START/SELECT in capitals; "R Stick"/
+ *           "L Stick"; "directional button up/down/left/right" (one key) or
+ *           "directional button(s)" (four)
  *   " button" after a replaced name becomes " key"; for a mouse button it
  *   is dropped with a leading "the " ("Press [Left Click] to claw and").
  * EN text examples: "Press the □ button to claw and" -> "Press the [E] key
  * to claw and"; "Push the directional button up to check items." -> "Push
  * [Up] to check items."; "Evade the lunge with the R Stick." -> "Evade the
  * lunge with [Num8/4/2/6].". An unbound action keeps the original words.
- * A controller (or TJ_PROMPTS=0) leaves every string untouched.
+ * With an Xbox controller the same glyphs and words become its plain names
+ * ("Press the X button to claw and"); directions and sticks stay. A
+ * PlayStation controller (or TJ_PROMPTS=0) leaves every string untouched.
  *
  * Text already on screen keeps its old words until the game draws that line
  * again. Logs: "[tj-prompts] text hook active" once, then one
@@ -37,7 +39,8 @@
 #include <unordered_set>
 #include <windows.h>
 
-extern "C" int cellPad_prompt_keys(unsigned long long* sig, int vks[24]);
+extern "C" int cellPad_prompt_keys(unsigned long long* sig, int codes[24]);   /* 1 PC keys, 2 Xbox */
+extern "C" const char* cellPad_xbox_name(int code);
 
 namespace {
 
@@ -104,15 +107,6 @@ bool starts_with_nocase(const char* s, size_t len, size_t at, const char* lit)
     for (size_t k = 0; k < m; k++)
         if (lower(s[at + k]) != lower(lit[k])) return false;
     return true;
-}
-
-bool ends_with_nocase(const char* s, size_t at, const char* lit)
-{
-    const size_t m = strlen(lit);
-    if (at < m) return false;
-    for (size_t k = 0; k < m; k++)
-        if (lower(s[at - m + k]) != lower(lit[k])) return false;
-    return at == m || !is_alnum(s[at - m - 1]);
 }
 
 /* Key name for text, or false when unbound. */
@@ -206,14 +200,14 @@ const char kCrossX[] = "\xE2\x9C\x95";     /* U+2715 */
 const char kTimes[] = "\xC3\x97";          /* U+00D7 */
 
 /* Returns true and fills o when at least one reference was replaced. */
-bool rewrite(const char* s, size_t len, const int vks[ACT_COUNT], Out& o)
+bool rewrite(const char* s, size_t len, bool xbox, const int codes[ACT_COUNT], Out& o)
 {
     bool changed = false;
     size_t i = 0;
     while (i < len && !o.overflow) {
         const bool word_start = i == 0 || !is_alnum(s[i - 1]);
         /* "directional button up" / "directional button(s)" */
-        if (word_start && starts_with(s, len, i, "directional button", true)) {
+        if (!xbox && word_start && starts_with(s, len, i, "directional button", true)) {
             size_t at = i + 18;
             const bool plural = at < len && s[at] == 's';
             if (plural) at++;
@@ -228,7 +222,7 @@ bool rewrite(const char* s, size_t len, const int vks[ACT_COUNT], Out& o)
                     }
             Out trial = o;
             trial.drop_the();
-            const bool ok = dir >= 0 ? put_key(trial, vks, ACT_UP + dir) : put_group(trial, vks, ACT_UP);
+            const bool ok = dir >= 0 ? put_key(trial, codes, ACT_UP + dir) : put_group(trial, codes, ACT_UP);
             if (ok && !trial.overflow) {
                 o = trial;
                 i = at;
@@ -237,11 +231,11 @@ bool rewrite(const char* s, size_t len, const int vks[ACT_COUNT], Out& o)
             }
         }
         /* "R Stick" / "L Stick" */
-        if (word_start && (s[i] == 'R' || s[i] == 'L') && starts_with_nocase(s, len, i + 1, " stick") &&
+        if (!xbox && word_start && (s[i] == 'R' || s[i] == 'L') && starts_with_nocase(s, len, i + 1, " stick") &&
             (i + 7 == len || !is_alnum(s[i + 7]))) {
             Out trial = o;
             trial.drop_the();
-            if (put_group(trial, vks, s[i] == 'R' ? ACT_RS_UP : ACT_LS_UP) && !trial.overflow) {
+            if (put_group(trial, codes, s[i] == 'R' ? ACT_RS_UP : ACT_LS_UP) && !trial.overflow) {
                 o = trial;
                 i += 7;
                 changed = true;
@@ -270,22 +264,24 @@ bool rewrite(const char* s, size_t len, const int vks[ACT_COUNT], Out& o)
             tok = 2;
         } else if (word_start && (starts_with(s, len, i, "START") || starts_with(s, len, i, "SELECT"))) {
             const size_t m = s[i + 1] == 'T' ? 5 : 6;
-            if (i + m == len || !is_alnum(s[i + m])) {
-                const bool context = ends_with_nocase(s, i, "press ") || ends_with_nocase(s, i, "pressing ") ||
-                                     ends_with_nocase(s, i, "the ") ||
-                                     starts_with(s, len, i + m, " button");
-                if (context) { act = m == 5 ? ACT_START : ACT_SELECT; tok = m; }
-            }
+            if (i + m == len || !is_alnum(s[i + m])) { act = m == 5 ? ACT_START : ACT_SELECT; tok = m; }
         }
-        if (act >= 0) {
+        const char* name = act >= 0 && xbox ? cellPad_xbox_name(codes[act]) : NULL;
+        if (name) {
+            o.put(name);
+            i += tok;
+            changed = true;
+            continue;
+        }
+        if (act >= 0 && !xbox) {
             /* " button(s)" after the name: " key(s)" for a key; for a mouse
              * button the word and a leading "the " go ("Press [Left Click]
              * to claw", not "the [Left Click] key"). */
             const size_t word = button_word_len(s, len, i + tok);
-            const bool mouse = is_mouse(vks[act]);
+            const bool mouse = is_mouse(codes[act]);
             Out trial = o;
             if (mouse && word) trial.drop_the();
-            if (put_key(trial, vks, act)) {
+            if (put_key(trial, codes, act)) {
                 if (word && !mouse) trial.put(word == 8 ? " keys" : " key");
                 if (!trial.overflow) {
                     o = trial;
@@ -321,7 +317,7 @@ void log_rewrite(const char* in, size_t in_len, const char* out, size_t out_len,
     if (!s_logged->insert(fnv(in, in_len) ^ (too_long ? 1u : 0u)).second) return;
     s_log_count++;
     if (too_long)
-        fprintf(stderr, "[tj-prompts] text \"%.*s\" kept: key names would not fit\n",
+        fprintf(stderr, "[tj-prompts] text \"%.*s\" kept: the names would not fit\n",
                 (int)(in_len < 60 ? in_len : 60), in);
     else
         fprintf(stderr, "[tj-prompts] text \"%.*s\" -> \"%.*s\"\n", (int)(in_len < 60 ? in_len : 60),
@@ -336,15 +332,16 @@ void tj_prompt_rewrite_job(uint32_t job)
     if (!s_hook_seen && !InterlockedExchange(&s_hook_seen, 1))
         fprintf(stderr, "[tj-prompts] text hook active (func_00198590)\n");
     unsigned long long sig = 0;
-    int vks[ACT_COUNT];
-    if (!job || !cellPad_prompt_keys(&sig, vks)) return;
+    int codes[ACT_COUNT];
+    const int kind = job ? cellPad_prompt_keys(&sig, codes) : 0;
+    if (!kind) return;
     const uint32_t ea = job + (uint32_t)kJobString;
     char str[kJobCap];
     size_t len = 0;
     while (len < kJobCap && (str[len] = (char)vm_read8(ea + len)) != '\0') len++;
     if (len == 0 || len >= kJobCap) return;   /* no terminator inside the copy: leave it */
     Out out;
-    if (!rewrite(str, len, vks, out)) return;
+    if (!rewrite(str, len, kind == 2, codes, out)) return;
     if (out.n >= kJobCap) {
         log_rewrite(str, len, NULL, 0, true);
         return;
@@ -355,13 +352,13 @@ void tj_prompt_rewrite_job(uint32_t job)
 }
 
 #ifdef TJ_PROMPT_TEXT_SELFTEST
-/* Offline check: tj_prompt_text_selftest(in, vks, out, cap) runs the rewrite
+/* Offline check: tj_prompt_text_selftest(in, kind, codes, out, cap) runs the rewrite
  * without guest memory. */
-extern "C" int tj_prompt_text_selftest(const char* in, const int* vks, char* out, size_t cap)
+extern "C" int tj_prompt_text_selftest(const char* in, int kind, const int* codes, char* out, size_t cap)
 {
     Out o;
     const size_t len = strlen(in);
-    const bool changed = rewrite(in, len, vks, o);
+    const bool changed = rewrite(in, len, kind == 2, codes, o);
     if (!changed) { snprintf(out, cap, "%s", in); return 0; }
     if (o.n >= kJobCap) { snprintf(out, cap, "%s", in); return 2; }
     snprintf(out, cap, "%.*s", (int)o.n, o.buf);

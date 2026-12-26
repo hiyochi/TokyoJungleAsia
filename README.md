@@ -102,6 +102,7 @@ opens a window before the game, with your copy's own `PIC1.PNG` art on top:
 | **Display** | Window · Full screen (any monitor) |
 | **Language** | The languages your copy has: English, French, Spanish, Portuguese (North America); English, French, German, Italian, Spanish, Dutch, Portuguese, Russian, Finnish, Swedish, Danish, Norwegian, Polish (Europe). Starts on your Windows language when the game has it. |
 | **Show the FPS counter** | Frames per second in the top-left corner. In the game, **F1** (Options) turns it on and off too; both places keep the same choice. |
+| **Skip the intro** | Goes straight to the title screen, without the logos and the title animation. Also in the game's Options (**F1**). |
 | **Start the game directly next time** | Skips the window. Hold **Shift** while opening it to see the window again. |
 | **Saves** · **Logs** | Open the saves folder (`engine\savedata`) and the logs of the last session (`logs\`). |
 
@@ -142,8 +143,8 @@ Keyboard, mouse buttons, Xbox-style controllers and PlayStation ones (DualSense 
 USB or Bluetooth) all work. Press **F2** in game (or **Back + Start** on a controller) to change any
 key or button; changes save to `engine\controls.ini` and apply right away.
 
-**F1** opens the in-game Options: FPS counter, smoothing (off, FXAA or SMAA), keyboard prompts,
-vibration, volume and Quit to desktop. Changes apply at once and are remembered (`launcher.ini`).
+**F1** opens the in-game Options: FPS counter, smoothing (off, FXAA or SMAA), button prompts,
+vibration, volume, skip intro and Quit to desktop. Changes apply at once and are remembered (`launcher.ini`).
 
 | Action | Keyboard | Controller |
 |--------|----------|------------|
@@ -167,8 +168,9 @@ On a PlayStation controller, A, B, X and Y are Cross, Circle, Square and Triangl
 LT/RT are L2/R2, Back is Create (Share) or the touchpad and Start is Options. With both kinds of
 controller connected, the one you used last counts.
 
-With keyboard and mouse, menus show your PC keys instead of PS3 buttons (F1 > Keyboard prompts);
-with a controller they keep the original PS3 buttons:
+The game shows the buttons you are using: your PC keys with keyboard and mouse, A, B, X, Y, LB, RB...
+with an Xbox controller, and the original PS3 buttons with a PlayStation one. F1 > Button prompts
+set to PS3 always keeps the original ones. The pause menu's own Controls page still draws a PS3 pad.
 
 ![The game's PS3 button prompts and the PC key prompts that replace them](assets/pc-key-prompts.png)
 
@@ -273,6 +275,12 @@ newer ps3recomp tools and steps than they listed. This project scripts all of it
 - PlayStation controllers: `patches/ps3recomp/tj-pad-sony.patch` reads DualSense and DualShock 4 pads
   through Windows' HID (no driver or library) and hands them to the game as Xbox ones. Cut down from
   `pad_hid_sony.c` in [JonathanDC64/ps3recomp](https://github.com/JonathanDC64/ps3recomp) (MIT).
+- Button prompts: `patches/ps3recomp/tj-xbox-prompts.patch` adds the Xbox buttons, drawn on the game's own
+  button pictures, and covers every language of both releases (before, only the PC keys, and only in
+  the pictures of the American English copy). `src/tj_prompt_text.cpp` does the same in the text.
+- Skip intro: `patches/ps3recomp/tj-skip-intro.patch` adds it to the Options page, and
+  `tj_title_skip_intro` in `src/tj_crt_overrides.cpp` takes the title straight to the step the game
+  itself uses when a button is pressed after the logos.
 
 </details>
 
@@ -298,6 +306,8 @@ git apply ../tokyojungle/patches/ps3recomp/tj-smaa.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-quit.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-edat-file.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-pad-sony.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-xbox-prompts.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-skip-intro.patch
 cd ../tokyojungle
 pip install -r requirements.txt
 cp /path/to/EBOOT.ELF /path/to/PARAM.SFO input/

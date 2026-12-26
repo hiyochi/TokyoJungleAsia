@@ -1,0 +1,1437 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index 3d9395c..aacec4a 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -337,6 +337,11 @@ static int s_sdl_inited = 0;
+  * the PlayStation pads take over after 100 ms of input with the XInput ones at rest.
+  * shortcut: an Xbox and a PlayStation pad can't be two players; revisit if someone asks for it. */
+ static volatile LONG s_use_sony;
++/* The pad in hand is a PlayStation one, also when it is played through XInput (then a press shows
++ * on both): the screens and the game's prompts name its buttons. An Xbox pad next to it changes
++ * this with a button held alone for 50 ms. */
++static volatile LONG s_ps_pad;
++static void pad_ovl_changed(void);
+ 
+ static int pad_in_use(const XINPUT_GAMEPAD* gp)   /* a button, or a trigger or stick past half */
+ {
+@@ -350,9 +355,10 @@ static void pad_host_read(XINPUT_GAMEPAD gp[4], int on[4])
+ {
+     static volatile LONGLONG next_probe[4]; /* asking XInput about an empty slot is slow: once a second */
+     static volatile LONGLONG sony_from;     /* since when only the PlayStation pads are in use, 0 = not now */
++    static volatile LONGLONG xi_from;       /* the same for a button of the XInput ones */
+     const LONGLONG now = (LONGLONG)GetTickCount64();
+     XINPUT_GAMEPAD sony[4];
+-    int sony_on[4], xi_any = 0, xi_used = 0, sony_any = 0, sony_used = 0;
++    int sony_on[4], xi_any = 0, xi_used = 0, xi_button = 0, sony_any = 0, sony_used = 0;
+     for (int i = 0; i < 4; i++) {
+         XINPUT_STATE st;
+         memset(&st, 0, sizeof(st));
+@@ -364,6 +370,7 @@ static void pad_host_read(XINPUT_GAMEPAD gp[4], int on[4])
+         gp[i] = st.Gamepad;
+         xi_any |= on[i];
+         xi_used |= on[i] && pad_in_use(&gp[i]);
++        xi_button |= on[i] && gp[i].wButtons;
+         sony_on[i] = pad_sony_get(i, &sony[i]);
+         sony_any |= sony_on[i];
+         sony_used |= sony_on[i] && pad_in_use(&sony[i]);
+@@ -372,6 +379,11 @@ static void pad_host_read(XINPUT_GAMEPAD gp[4], int on[4])
+     else if (!sony_from) sony_from = now;
+     if (xi_used || !sony_any) s_use_sony = 0;
+     else if (!xi_any || (sony_from && now - sony_from >= 100)) s_use_sony = 1;
++    if (!xi_button || sony_used) xi_from = 0;
++    else if (!xi_from) xi_from = now;
++    const LONG ps = !sony_any ? 0 : s_use_sony || (xi_used && sony_used) ? 1
++                  : xi_from && now - xi_from >= 50 ? 0 : s_ps_pad;
++    if (InterlockedExchange(&s_ps_pad, ps) != ps) pad_ovl_changed();
+     if (!s_use_sony) return;
+     memcpy(gp, sony, sizeof(sony));
+     memcpy(on, sony_on, sizeof(sony_on));
+@@ -473,15 +485,17 @@ static const struct { const char* name; int vk; } s_pad_key_names[] = {
+     {"MouseMiddle", VK_MBUTTON}, {"Mouse4", VK_XBUTTON1}, {"Mouse5", VK_XBUTTON2},
+ };
+ 
+-static const struct { const char* name; unsigned mask; } s_pad_xi_names[] = {
+-    {"A", XINPUT_GAMEPAD_A}, {"B", XINPUT_GAMEPAD_B},
+-    {"X", XINPUT_GAMEPAD_X}, {"Y", XINPUT_GAMEPAD_Y},
+-    {"LB", XINPUT_GAMEPAD_LEFT_SHOULDER}, {"RB", XINPUT_GAMEPAD_RIGHT_SHOULDER},
+-    {"LT", PAD_XI_LT}, {"RT", PAD_XI_RT},
+-    {"LS", XINPUT_GAMEPAD_LEFT_THUMB}, {"RS", XINPUT_GAMEPAD_RIGHT_THUMB},
+-    {"Start", XINPUT_GAMEPAD_START}, {"Back", XINPUT_GAMEPAD_BACK},
+-    {"DpadUp", XINPUT_GAMEPAD_DPAD_UP}, {"DpadDown", XINPUT_GAMEPAD_DPAD_DOWN},
+-    {"DpadLeft", XINPUT_GAMEPAD_DPAD_LEFT}, {"DpadRight", XINPUT_GAMEPAD_DPAD_RIGHT},
++/* Names in the controls file (and on the Controls screen), in the game's prompts, on a PlayStation pad. */
++static const struct { const char *name, *prompt, *ps; unsigned mask; } s_pad_xi_names[] = {
++    {"A", "A", "Cross", XINPUT_GAMEPAD_A}, {"B", "B", "Circle", XINPUT_GAMEPAD_B},
++    {"X", "X", "Square", XINPUT_GAMEPAD_X}, {"Y", "Y", "Triangle", XINPUT_GAMEPAD_Y},
++    {"LB", "LB", "L1", XINPUT_GAMEPAD_LEFT_SHOULDER}, {"RB", "RB", "R1", XINPUT_GAMEPAD_RIGHT_SHOULDER},
++    {"LT", "LT", "L2", PAD_XI_LT}, {"RT", "RT", "R2", PAD_XI_RT},
++    {"LS", "LS", "L3", XINPUT_GAMEPAD_LEFT_THUMB}, {"RS", "RS", "R3", XINPUT_GAMEPAD_RIGHT_THUMB},
++    {"Start", "START", "Options", XINPUT_GAMEPAD_START}, {"Back", "BACK", "Create / Share", XINPUT_GAMEPAD_BACK},
++    {"DpadUp", "Up", "D-pad up", XINPUT_GAMEPAD_DPAD_UP}, {"DpadDown", "Down", "D-pad down", XINPUT_GAMEPAD_DPAD_DOWN},
++    {"DpadLeft", "Left", "D-pad left", XINPUT_GAMEPAD_DPAD_LEFT},
++    {"DpadRight", "Right", "D-pad right", XINPUT_GAMEPAD_DPAD_RIGHT},
+ };
+ 
+ static int      s_pad_keys[PAD_ACT_COUNT][PAD_KEYS_PER_ACT];
+@@ -510,11 +524,11 @@ static void pad_bindings_defaults(void)
+ }
+ 
+ /* ---------------------------------------------------------------------------
+- * PC key prompts (cellPad_prompt_keys in cellPad.h). The renderer (atlas
+- * key caps) and the game's text hook read the primary key of each action
+- * without the pad lock: guest threads hold that lock while XInput polls all
+- * ports. Writers run under the pad lock and publish through a sequence
+- * counter (odd while the copy is being written).
++ * Button prompts (cellPad_prompt_keys in cellPad.h). The renderer (atlas
++ * pictures) and the game's text hook read the primary key and the controller
++ * button of each action without the pad lock: guest threads hold that lock
++ * while XInput polls all ports. Writers run under the pad lock and publish
++ * through a sequence counter (odd while the copy is being written).
+  *
+  * Active device: keyboard/mouse (default) until a controller button, a
+  * trigger past half or a stick past half is newly pressed; a newly pressed
+@@ -525,9 +539,9 @@ static void pad_bindings_defaults(void)
+  * TJ_PROMPTS=0 turns the whole feature off (original PS3 prompts everywhere).
+  * -----------------------------------------------------------------------*/
+ #define PAD_PROMPT_SWITCH_MS 500u
+-static volatile LONG   s_prompt_seq;            /* even: s_prompt_vks/sig stable */
+-static int             s_prompt_vks[PAD_ACT_COUNT];
+-static volatile LONG64 s_prompt_keys_sig;       /* 0 until the bindings are known */
++static volatile LONG   s_prompt_seq;            /* even: s_prompt_codes/sig stable */
++static int             s_prompt_codes[2][PAD_ACT_COUNT];   /* [0] keys, [1] controller buttons */
++static volatile LONG64 s_prompt_sig[2];         /* 0 until the bindings are known */
+ static volatile LONG   s_prompt_device;         /* 0 keyboard/mouse, 1 controller */
+ static ULONGLONG       s_prompt_device_tick;    /* last device change, pad lock */
+ static unsigned        s_prompt_kb_prev;        /* bound-key mask, pad lock */
+@@ -561,27 +575,31 @@ static int pad_prompt_enabled(void)
+     return (int)e;
+ }
+ 
+-/* Caller holds the pad lock. Publishes the primary (first nonzero) key of
+- * every action when it changed. Held while F1/F2 is open: the close path
++/* Caller holds the pad lock. Publishes the primary (first nonzero) key and
++ * the controller button of every action when one changed. Held while F1/F2 is open: the close path
+  * (cellPad_overlay_toggle) publishes the committed keys. */
+ static void pad_prompt_publish(void)
+ {
+     if (!pad_prompt_enabled() || cellPad_overlay_is_open()) return;
+-    int vks[PAD_ACT_COUNT];
+-    unsigned long long h = 14695981039346656037ull;   /* FNV-1a over the primary keys */
+-    for (int a = 0; a < PAD_ACT_COUNT; a++) {
+-        vks[a] = 0;
+-        for (int k = 0; k < PAD_KEYS_PER_ACT && !vks[a]; k++) vks[a] = s_pad_keys[a][k];
+-        for (int b = 0; b < 4; b++) {
+-            h ^= (unsigned)(((unsigned)vks[a] >> (8 * b)) & 0xFFu);
+-            h *= 1099511628211ull;
++    int codes[2][PAD_ACT_COUNT] = {{0}};
++    unsigned long long h[2];
++    for (int xbox = 0; xbox < 2; xbox++) {
++        h[xbox] = 14695981039346656037ull + (unsigned)xbox;   /* FNV-1a over the codes */
++        for (int a = 0; a < PAD_ACT_COUNT; a++) {
++            int* c = &codes[xbox][a];
++            if (xbox) *c = a <= PAD_ACT_RIGHT ? (int)s_pad_xi[a] : 0;
++            else for (int k = 0; k < PAD_KEYS_PER_ACT && !*c; k++) *c = s_pad_keys[a][k];
++            for (int b = 0; b < 4; b++) {
++                h[xbox] ^= ((unsigned)*c >> (8 * b)) & 0xFFu;
++                h[xbox] *= 1099511628211ull;
++            }
+         }
++        if (!h[xbox]) h[xbox] = 1;
+     }
+-    if (!h) h = 1;
+-    if ((unsigned long long)s_prompt_keys_sig == h) return;
++    if ((unsigned long long)s_prompt_sig[0] == h[0] && (unsigned long long)s_prompt_sig[1] == h[1]) return;
+     InterlockedIncrement(&s_prompt_seq);               /* odd: writing */
+-    memcpy(s_prompt_vks, vks, sizeof(vks));
+-    InterlockedExchange64(&s_prompt_keys_sig, (LONG64)h);
++    memcpy(s_prompt_codes, codes, sizeof(codes));
++    for (int xbox = 0; xbox < 2; xbox++) InterlockedExchange64(&s_prompt_sig[xbox], (LONG64)h[xbox]);
+     InterlockedIncrement(&s_prompt_seq);               /* even: stable */
+ }
+ 
+@@ -594,8 +612,8 @@ static void pad_prompt_set_device(LONG device)
+     InterlockedExchange(&s_prompt_device, device);
+ }
+ 
+-/* Options page "Keyboard prompts": off = original PS3 prompts everywhere.
+- * Turning it on publishes the keys at once (with the screen open, its close
++/* Options page "Button prompts": off = original PS3 prompts everywhere.
++ * Turning it on publishes the bindings at once (with the screen open, its close
+  * path publishes them). */
+ int cellPad_prompts_get(void) { return pad_prompt_enabled(); }
+ void cellPad_prompts_set(int on)
+@@ -609,20 +627,28 @@ void cellPad_prompts_set(int on)
+     }
+ }
+ 
+-int cellPad_prompt_keys(unsigned long long* sig, int vks[CELL_PAD_PROMPT_ACTIONS])
++const char* cellPad_xbox_name(int code)
++{
++    for (size_t i = 0; i < sizeof(s_pad_xi_names) / sizeof(s_pad_xi_names[0]); i++)
++        if (s_pad_xi_names[i].mask == (unsigned)code) return s_pad_xi_names[i].prompt;
++    return NULL;
++}
++
++int cellPad_prompt_keys(unsigned long long* sig, int codes[CELL_PAD_PROMPT_ACTIONS])
+ {
+-    if (!pad_prompt_enabled() || s_prompt_device) return 0;
++    const int xbox = s_prompt_device != 0;
++    if (!pad_prompt_enabled() || (xbox && s_ps_pad)) return 0;
+     for (int attempt = 0; attempt < 1000; attempt++) {
+         const LONG s1 = s_prompt_seq;
+         if (s1 & 1) { YieldProcessor(); continue; }
+         MemoryBarrier();
+-        const unsigned long long h = (unsigned long long)s_prompt_keys_sig;
+-        if (vks) memcpy(vks, s_prompt_vks, sizeof(s_prompt_vks));
++        const unsigned long long h = (unsigned long long)s_prompt_sig[xbox];
++        if (codes) memcpy(codes, s_prompt_codes[xbox], sizeof(s_prompt_codes[xbox]));
+         MemoryBarrier();
+         if (s_prompt_seq != s1) continue;
+         if (!h) return 0;
+         if (sig) *sig = h;
+-        return 1;
++        return 1 + xbox;
+     }
+     return 0;
+ }
+@@ -638,7 +664,7 @@ static void pad_prompt_note_keyboard(unsigned down_mask)
+ }
+ 
+ /* Pad poll (pad lock held): a newly pressed button, or a trigger/stick newly
+- * past half, selects the original PS3 prompts. Resting sticks and triggers
++ * past half, selects the controller's prompts. Resting sticks and triggers
+  * (drift) never switch. gp == NULL: port disconnected. */
+ static void pad_prompt_note_xinput(int port, const XINPUT_GAMEPAD* gp)
+ {
+@@ -783,7 +809,6 @@ static int pad_bindings_load(const char* path)
+ static char s_pad_controls_path[MAX_PATH];
+ 
+ static FILETIME s_pad_loaded_time;      /* write time of the file the tables came from */
+-static void pad_ovl_changed(void);
+ 
+ /* Defaults + file path, once. Caller holds the pad lock. */
+ static void pad_bindings_init(void)
+@@ -910,6 +935,14 @@ static const char* pad_xi_name(unsigned mask)
+     return "None";
+ }
+ 
++/* On the screens: the names on the pad in hand. */
++static const char* pad_xi_label(unsigned mask)
++{
++    for (size_t i = 0; s_ps_pad && i < sizeof(s_pad_xi_names) / sizeof(s_pad_xi_names[0]); i++)
++        if (s_pad_xi_names[i].mask == mask) return s_pad_xi_names[i].ps;
++    return pad_xi_name(mask);
++}
++
+ static int pad_ovl_cols_for_row(int row) { return row <= PAD_ACT_RIGHT ? 4 : 3; }
+ 
+ static void pad_ovl_changed(void) { InterlockedIncrement(&s_ovl_version); }
+@@ -1298,7 +1331,7 @@ void cellPad_overlay_tick(void)
+         if (s_ovl_col == PAD_OVL_COL_PAD && new_pad) {
+             pad_ovl_set_key(s_ovl_row, s_ovl_col, (int)new_pad);
+             s_ovl_capture = 0;
+-            snprintf(s_ovl_status, sizeof(s_ovl_status), "%s set to %s.", s_ovl_labels[s_ovl_row], pad_xi_name(new_pad));
++            snprintf(s_ovl_status, sizeof(s_ovl_status), "%s set to %s.", s_ovl_labels[s_ovl_row], pad_xi_label(new_pad));
+             pad_ovl_changed();
+         } else if (s_ovl_col < PAD_OVL_COL_PAD && (pressed_any & XINPUT_GAMEPAD_B)) {
+             cellPad_overlay_key(VK_ESCAPE, 0);   /* B cancels waiting for a key */
+@@ -1409,9 +1442,13 @@ static void pad_ovl_draw_controls(HDC dc, int w, int h, HFONT f_title, HFONT f_h
+ 
+     pad_ovl_text(dc, f_title, accent, 32, 14, 400, 44, "CONTROLS", DT_LEFT);
+     pad_ovl_text(dc, f_small, dim, (int)w - 532, 8, 500, 26,
+-                 s_ovl_opt_count ? "F2 / Esc / B: save and close    F1 / LB / RB: Options"
+-                                 : "F2 / Esc / B: save and close", DT_RIGHT);
+-    pad_ovl_text(dc, f_small, dim, (int)w - 532, 32, 500, 22, "The game keeps running: pause it first (Start).", DT_RIGHT);
++                 s_ps_pad ? s_ovl_opt_count ? "F2 / Esc / Circle: save and close    F1 / L1 / R1: Options"
++                                            : "F2 / Esc / Circle: save and close"
++                 : s_ovl_opt_count ? "F2 / Esc / B: save and close    F1 / LB / RB: Options"
++                                   : "F2 / Esc / B: save and close", DT_RIGHT);
++    pad_ovl_text(dc, f_small, dim, (int)w - 532, 32, 500, 22,
++                 s_ps_pad ? "The game keeps running: pause it first (Options button)."
++                          : "The game keeps running: pause it first (Start).", DT_RIGHT);
+ 
+     const int col_x[5] = {32, 326, 470, 614, 790};
+     const int col_w[5] = {288, 140, 140, 140, 190};
+@@ -1430,7 +1467,7 @@ static void pad_ovl_draw_controls(HDC dc, int w, int h, HFONT f_title, HFONT f_h
+                 snprintf(cell, sizeof(cell), "%s", n ? n : "-");
+                 if (!n) color = dim;
+             } else if (a <= PAD_ACT_RIGHT) {
+-                snprintf(cell, sizeof(cell), "%s", xi[a] ? pad_xi_name(xi[a]) : "None");
++                snprintf(cell, sizeof(cell), "%s", pad_xi_label(xi[a]));
+                 if (!xi[a]) color = dim;
+             } else {
+                 snprintf(cell, sizeof(cell), "%s", a < PAD_ACT_RS_UP ? "left stick" : "right stick");
+@@ -1449,7 +1486,8 @@ static void pad_ovl_draw_controls(HDC dc, int w, int h, HFONT f_title, HFONT f_h
+     }
+     const int foot_y = row_y0 + PAD_ACT_COUNT * row_h + 8;
+     pad_ovl_text(dc, f_small, dim, 32, foot_y, (int)w - 64, 22,
+-                 "Arrows / D-pad: move    Enter / A: change    Delete / X: clear    F5 twice: all defaults    Esc / B while changing: cancel",
++                 s_ps_pad ? "Arrows / D-pad: move    Enter / Cross: change    Delete / Square: clear    F5 twice: all defaults    Esc / Circle while changing: cancel"
++                          : "Arrows / D-pad: move    Enter / A: change    Delete / X: clear    F5 twice: all defaults    Esc / B while changing: cancel",
+                  DT_LEFT);
+     if (s_ovl_status[0])
+         pad_ovl_text(dc, f_small, accent, 32, foot_y + 22, (int)w - 64, 22, s_ovl_status, DT_LEFT);
+@@ -1461,8 +1499,12 @@ static void pad_ovl_draw_options(HDC dc, int w, int h, HFONT f_title, HFONT f_he
+ {
+     const COLORREF fg = s_ovl_fg, dim = s_ovl_dim, accent = s_ovl_accent;
+     pad_ovl_text(dc, f_title, accent, 32, 14, 400, 44, "OPTIONS", DT_LEFT);
+-    pad_ovl_text(dc, f_small, dim, w - 532, 8, 500, 26, "F1 / Esc / B: close    F2 / LB / RB: Controls", DT_RIGHT);
+-    pad_ovl_text(dc, f_small, dim, w - 532, 32, 500, 22, "The game keeps running: pause it first (Start).", DT_RIGHT);
++    pad_ovl_text(dc, f_small, dim, w - 532, 8, 500, 26,
++                 s_ps_pad ? "F1 / Esc / Circle: close    F2 / L1 / R1: Controls"
++                          : "F1 / Esc / B: close    F2 / LB / RB: Controls", DT_RIGHT);
++    pad_ovl_text(dc, f_small, dim, w - 532, 32, 500, 22,
++                 s_ps_pad ? "The game keeps running: pause it first (Options button)."
++                          : "The game keeps running: pause it first (Start).", DT_RIGHT);
+     pad_ovl_text(dc, f_head, dim, 32, 64, 500, 24, "Option", DT_LEFT);
+     pad_ovl_text(dc, f_head, dim, 760, 64, 200, 24, "Setting", DT_LEFT);
+     const int n = (int)s_ovl_opt_count;
+@@ -1488,7 +1530,8 @@ static void pad_ovl_draw_options(HDC dc, int w, int h, HFONT f_title, HFONT f_he
+     const int foot_y = h - 74;
+     pad_ovl_text(dc, f_small, dim, 32, foot_y - 24, w - 64, 22, "Changes apply at once and are remembered.", DT_LEFT);
+     pad_ovl_text(dc, f_small, dim, 32, foot_y, w - 64, 22,
+-                 "Up / Down / D-pad: select    Left / Right / Enter / A: change    F1 / Esc / B: close",
++                 s_ps_pad ? "Up / Down / D-pad: select    Left / Right / Enter / Cross: change    F1 / Esc / Circle: close"
++                          : "Up / Down / D-pad: select    Left / Right / Enter / A: change    F1 / Esc / B: close",
+                  DT_LEFT);
+     if (s_ovl_opt_status[0])
+         pad_ovl_text(dc, f_small, accent, 32, foot_y + 22, w - 64, 22, s_ovl_opt_status, DT_LEFT);
+@@ -1717,11 +1760,12 @@ int  cellPad_overlay_render(void* bgra, unsigned pitch, unsigned w, unsigned h)
+     return 0;
+ }
+ /* No keyboard bindings without the Windows backend: original PS3 prompts. */
+-int cellPad_prompt_keys(unsigned long long* sig, int vks[CELL_PAD_PROMPT_ACTIONS])
++int cellPad_prompt_keys(unsigned long long* sig, int codes[CELL_PAD_PROMPT_ACTIONS])
+ {
+-    (void)sig; (void)vks;
++    (void)sig; (void)codes;
+     return 0;
+ }
++const char* cellPad_xbox_name(int code) { (void)code; return NULL; }
+ int  cellPad_prompts_get(void) { return 0; }
+ void cellPad_prompts_set(int on) { (void)on; }
+ #endif
+diff --git a/libs/input/cellPad.h b/libs/input/cellPad.h
+index b28891b..1ec0351 100644
+--- a/libs/input/cellPad.h
++++ b/libs/input/cellPad.h
+@@ -203,17 +203,20 @@ s32 cellPadClearBuf(u32 port_no);
+ /* Internal: call once per frame to update pad state from host input */
+ void cellPad_poll(void);
+ 
+-/* PC key prompts: the primary bound key (Windows virtual-key code, 0 =
+- * unbound) of each PS3 input, in the order cross, circle, square, triangle,
+- * l1, r1, l2, r2, l3, r3, start, select, up, down, left, right, lstick
+- * up/down/left/right, rstick up/down/left/right. Lock-free; any thread.
+- * Returns 1 when PC key prompts should be shown (keyboard/mouse is the
+- * active device and the bindings are known): *sig then identifies the key
+- * set (it changes whenever any of these keys changes). Returns 0 when the
+- * original PS3 prompts should be shown (controller active, TJ_PROMPTS=0,
+- * bindings not loaded yet, or no Windows keyboard backend). */
++/* Button prompts: what to show for each PS3 input, in the order cross,
++ * circle, square, triangle, l1, r1, l2, r2, l3, r3, start, select, up, down,
++ * left, right, lstick up/down/left/right, rstick up/down/left/right (0 =
++ * unbound). Lock-free; any thread. Returns
++ *   1 keyboard/mouse is the active device: codes = the primary keys (Windows
++ *     virtual-key codes);
++ *   2 an Xbox controller is: codes for cellPad_xbox_name (none for sticks);
++ *   0 show the original PS3 prompts (PlayStation controller active,
++ *     TJ_PROMPTS=0, bindings not loaded yet, or no Windows backend).
++ * *sig then identifies the kind and the codes (it changes when they do). */
+ #define CELL_PAD_PROMPT_ACTIONS 24
+-int cellPad_prompt_keys(unsigned long long* sig, int vks[CELL_PAD_PROMPT_ACTIONS]);
++int cellPad_prompt_keys(unsigned long long* sig, int codes[CELL_PAD_PROMPT_ACTIONS]);
++/* "A", "LB", "START"...; NULL when unbound. */
++const char* cellPad_xbox_name(int code);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/libs/input/pad_prompt_art.c b/libs/input/pad_prompt_art.c
+index d7b90fc..6042396 100644
+--- a/libs/input/pad_prompt_art.c
++++ b/libs/input/pad_prompt_art.c
+@@ -1,5 +1,5 @@
+ /*
+- * ps3recomp - PC key-cap art for PS3 button prompts (see pad_prompt_art.h)
++ * ps3recomp - PC key-cap and Xbox button art for PS3 button prompts (see pad_prompt_art.h)
+  *
+  * Every shape is drawn white-on-black into a 4x supersampled 32bpp DIB,
+  * box-filtered down to a coverage mask, and composited in software
+@@ -40,7 +40,6 @@
+ #define PPA_BORDER_ALPHA    0.95f
+ #define PPA_HILITE_ALPHA    0.16f
+ #define PPA_SHADOW_ALPHA    0.45f
+-#define PPA_HALO_ALPHA      0.60f      /* dark halo behind KEY_TEXT captions */
+ #define PPA_MIN_PX          9.0f       /* below this the compact label is tried */
+ #define PPA_MIN_PX_SMALL    8.0f       /* same, for D-pad arms */
+ #define PPA_ABS_MIN_PX      5.0f
+@@ -229,16 +228,10 @@ static void ppa_text_measure(HDC dc, const wchar_t* s, int n, float px, float* w
+     HGDIOBJ o = SelectObject(dc, f);
+     SIZE sz = {0, 0};
+     GetTextExtentPoint32W(dc, s, n, &sz);
+-    OUTLINETEXTMETRICW otm;
+-    memset(&otm, 0, sizeof(otm));
+-    otm.otmSize = sizeof(otm);
+-    float c = 0.70f * px;
+-    if (GetOutlineTextMetricsW(dc, sizeof(otm), &otm) && otm.otmsCapEmHeight)
+-        c = (float)otm.otmsCapEmHeight / (float)PPA_SS;
+     SelectObject(dc, o);
+     DeleteObject(f);
+     *width = (float)sz.cx / (float)PPA_SS;
+-    *cap = c;
++    *cap = 0.70f * px;   /* Segoe UI; otmsCapEmHeight gives the x-height instead */
+ }
+ 
+ /* Largest font size whose advance width fits box_w and cap height fits cap_h. */
+@@ -288,12 +281,10 @@ static void ppa_draw_arrow(PpaCanvas* c, int dir, float cx, float cy, float len)
+     ppa_fill_poly(c, xy, 7);
+ }
+ 
+-/* Draws a label centred at (cx, cy) inside box_w x cap_h (left-aligned at
+- * left_x when left_x >= 0). Falls back to the compact name when the full one
+- * would be smaller than min_px. */
++/* Draws a label centred at (cx, cy) inside box_w x cap_h. Falls back to the
++ * compact name when the full one would be smaller than min_px. */
+ static void ppa_draw_label(PpaCanvas* c, const char* full, const char* compact,
+-                           float cx, float cy, float box_w, float cap_h, float min_px,
+-                           float left_x)
++                           float cx, float cy, float box_w, float cap_h, float min_px)
+ {
+     int dir = ppa_arrow_dir(full);
+     if (dir) {
+@@ -317,8 +308,8 @@ static void ppa_draw_label(PpaCanvas* c, const char* full, const char* compact,
+     HFONT f = ppa_font(px);
+     HGDIOBJ o = SelectObject(c->dc, f);
+     SetTextColor(c->dc, RGB(255, 255, 255));
+-    SetTextAlign(c->dc, (left_x >= 0.f ? TA_LEFT : TA_CENTER) | TA_BASELINE);
+-    TextOutW(c->dc, ppa_s(left_x >= 0.f ? left_x : cx), ppa_s(cy + 0.5f * cap), ws, n);
++    SetTextAlign(c->dc, TA_CENTER | TA_BASELINE);
++    TextOutW(c->dc, ppa_s(cx), ppa_s(cy + 0.5f * cap), ws, n);
+     SelectObject(c->dc, o);
+     DeleteObject(f);
+ }
+@@ -447,25 +438,11 @@ static void ppa_draw_cap(PpaJob* j, const PpaCap* k)
+     const float iw = ix1 - ix0;
+     ppa_canvas_clear(&j->cv);
+     ppa_draw_label(&j->cv, k->full, k->compact, 0.5f * (ix0 + ix1), 0.5f * (iy0 + iy1),
+-                   k->label_w * iw, k->label_cap * ih, k->min_px, -1.f);
++                   k->label_w * iw, k->label_cap * ih, k->min_px);
+     ppa_canvas_take(&j->cv, j->cov);
+     ppa_over(j->acc, j->cov, j->n, k->dim ? k_dim_label : k_white, 1.f);
+ }
+ 
+-static void ppa_draw_caption(PpaJob* j, const char* text, float x0, float x1, float cy, float cap_h)
+-{
+-    if (!text || !text[0] || x1 - x0 < 2.f) return;
+-    ppa_canvas_clear(&j->cv);
+-    ppa_draw_label(&j->cv, text, NULL, 0.5f * (x0 + x1), cy, x1 - x0, cap_h, 0.f, x0);
+-    ppa_canvas_take(&j->cv, j->cov);
+-    memcpy(j->cov2, j->cov, sizeof(float) * (size_t)j->n);
+-    ppa_box_blur(j->cov2, j->tmp, j->w, j->h, 1);
+-    ppa_box_blur(j->cov2, j->tmp, j->w, j->h, 1);
+-    for (int i = 0; i < j->n; i++) j->cov2[i] = fminf(1.f, j->cov2[i] * 2.5f);
+-    ppa_over(j->acc, j->cov2, j->n, k_black, PPA_HALO_ALPHA);
+-    ppa_over(j->acc, j->cov, j->n, k_white, 1.f);
+-}
+-
+ static const char* ppa_label(const PadPromptLabels* l, int b, int compact)
+ {
+     if (b < 0 || b >= PAD_PROMPT_BUTTON_COUNT) return "?";
+@@ -500,7 +477,7 @@ int pad_prompt_art_render(const PadPromptArtSpec* spec, const PadPromptLabels* l
+         k->radius = 0.20f * side;
+         k->full = ppa_label(labels, spec->button, 0);
+         k->compact = ppa_label(labels, spec->button, 1);
+-        k->label_w = 0.86f; k->label_cap = 0.40f; k->min_px = PPA_MIN_PX;
++        k->label_w = 0.86f; k->label_cap = 0.56f; k->min_px = PPA_MIN_PX;
+         break;
+     }
+     case PAD_PROMPT_STYLE_PLATE: {
+@@ -510,18 +487,7 @@ int pad_prompt_art_render(const PadPromptArtSpec* spec, const PadPromptLabels* l
+         k->radius = 0.28f * (k->y1 - k->y0);
+         k->full = ppa_label(labels, spec->button, 0);
+         k->compact = ppa_label(labels, spec->button, 1);
+-        k->label_w = 0.84f; k->label_cap = 0.46f; k->min_px = PPA_MIN_PX;
+-        break;
+-    }
+-    case PAD_PROMPT_STYLE_KEY_TEXT: {
+-        float m = fmaxf(1.5f, 0.07f * fh), side = fh - 2.f * m;
+-        if (side > fw - 2.f * m) side = fw - 2.f * m;
+-        PpaCap* k = &caps[ncaps++];
+-        k->x0 = m; k->y0 = 0.5f * (fh - side); k->x1 = m + side; k->y1 = k->y0 + side;
+-        k->radius = 0.20f * side;
+-        k->full = ppa_label(labels, spec->button, 0);
+-        k->compact = ppa_label(labels, spec->button, 1);
+-        k->label_w = 0.86f; k->label_cap = 0.40f; k->min_px = PPA_MIN_PX;
++        k->label_w = 0.84f; k->label_cap = 0.64f; k->min_px = PPA_MIN_PX;
+         break;
+     }
+     case PAD_PROMPT_STYLE_DPAD: {
+@@ -546,7 +512,7 @@ int pad_prompt_art_render(const PadPromptArtSpec* spec, const PadPromptLabels* l
+                 k->radius = 0.20f * u;
+                 k->full = ppa_label(labels, first + a, 0);
+                 k->compact = ppa_label(labels, first + a, 1);
+-                k->label_w = 0.84f; k->label_cap = 0.50f; k->min_px = PPA_MIN_PX_SMALL;
++                k->label_w = 0.84f; k->label_cap = 0.70f; k->min_px = PPA_MIN_PX_SMALL;
+             }
+             break;
+         }
+@@ -571,7 +537,7 @@ int pad_prompt_art_render(const PadPromptArtSpec* spec, const PadPromptLabels* l
+         hub->hub = 1;
+         if (num) {
+             hub->full = hub->compact = "Num";
+-            hub->label_w = 0.92f; hub->label_cap = 0.40f; hub->min_px = 0.f;
++            hub->label_w = 0.92f; hub->label_cap = 0.56f; hub->min_px = 0.f;
+         }
+         for (int a = 0; a < 4; a++) {
+             PpaCap* k = &caps[ncaps++];
+@@ -585,7 +551,7 @@ int pad_prompt_art_render(const PadPromptArtSpec* spec, const PadPromptLabels* l
+             k->full = ppa_label(labels, first + a, 0);
+             k->compact = ppa_label(labels, first + a, 1);
+             if (num) k->full = k->compact = k->full + 3;    /* "8" */
+-            k->label_w = 0.88f; k->label_cap = num ? 0.60f : 0.50f; k->min_px = PPA_MIN_PX_SMALL;
++            k->label_w = 0.88f; k->label_cap = num ? 0.84f : 0.70f; k->min_px = PPA_MIN_PX_SMALL;
+         }
+         break;
+     }
+@@ -595,12 +561,6 @@ int pad_prompt_art_render(const PadPromptArtSpec* spec, const PadPromptLabels* l
+ 
+     ppa_draw_shadow(&j, caps, ncaps);
+     for (int i = 0; i < ncaps; i++) ppa_draw_cap(&j, &caps[i]);
+-    if (spec->style == PAD_PROMPT_STYLE_KEY_TEXT) {
+-        const PpaCap* k = &caps[0];
+-        float side = k->x1 - k->x0;
+-        float x0 = k->x1 + 0.16f * side, x1 = fw - 1.f;
+-        ppa_draw_caption(&j, spec->caption, x0, x1, 0.5f * (k->y0 + k->y1), 0.42f * side);
+-    }
+ 
+     /* Straight alpha out; transparent texels carry the plate colour. */
+     for (int i = 0; i < j.n; i++) {
+@@ -626,6 +586,74 @@ done:
+     return rc;
+ }
+ 
++int pad_prompt_art_relabel(PadPromptMark mark, const char* label, const char* compact,
++                           int w, int h, uint8_t* rgba)
++{
++    static const struct { char name; float rgb[3]; } xbox[] = {
++        {'A', {0x7A / 255.f, 0xD1 / 255.f, 0x4C / 255.f}}, {'B', {0xF0 / 255.f, 0x4B / 255.f, 0x45 / 255.f}},
++        {'X', {0x4C / 255.f, 0x9E / 255.f, 0xF7 / 255.f}}, {'Y', {0xF8 / 255.f, 0xC8 / 255.f, 0x34 / 255.f}},
++    };
++    static const float neon[3] = {0xA8 / 255.f, 0xFA / 255.f, 0xE0 / 255.f};
++    static const float grey[3] = {0xDE / 255.f, 0xDE / 255.f, 0xE2 / 255.f};
++    const int m = PAD_PROMPT_MARK_MARGIN;
++    if (!label || !label[0] || !rgba || w < 2 * m + 4 || h < 4 || w > 2048 || h > 2048) return -1;
++    const int round = mark == PAD_PROMPT_MARK_DISC || mark == PAD_PROMPT_MARK_NEON;
++    const float iw = (float)(w - 2 * m), fh = (float)h;
++
++    for (int y = 0; y < h; y++) {
++        float half = 0.5f * iw;
++        if (round) {
++            const float t = ((float)y + 0.5f - 0.5f * fh) / (0.5f * fh);
++            half *= sqrtf(1.f - t * t);
++        }
++        const int x0 = (int)lroundf(0.5f * (float)w - half), x1 = (int)lroundf(0.5f * (float)w + half);
++        uint8_t* row = rgba + (size_t)y * (size_t)w * 4u;
++        float edge[2][4];                 /* premultiplied mean of the texels just outside */
++        for (int e = 0; e < 2; e++) {
++            memset(edge[e], 0, sizeof(edge[e]));
++            for (int k = 0; k < m; k++) {
++                const uint8_t* p = row + 4 * (e ? x1 + k : x0 - 1 - k);
++                for (int c = 0; c < 3; c++) edge[e][c] += (float)p[c] * (float)p[3] / 255.f / (float)m;
++                edge[e][3] += (float)p[3] / (float)m;
++            }
++        }
++        for (int x = x0; x < x1; x++) {
++            const float t = ((float)(x - x0) + 0.5f) / (float)(x1 - x0);
++            const float a = edge[0][3] + (edge[1][3] - edge[0][3]) * t;
++            uint8_t* p = row + 4 * x;
++            for (int c = 0; c < 3; c++) {
++                const float v = edge[0][c] + (edge[1][c] - edge[0][c]) * t;
++                p[c] = a >= 1.f ? (uint8_t)lroundf(fminf(255.f, v * 255.f / a)) : (uint8_t)lroundf(k_plate[c] * 255.f);
++            }
++            p[3] = (uint8_t)lroundf(a);
++        }
++    }
++
++    const float* rgb = mark == PAD_PROMPT_MARK_NEON ? neon : grey;
++    if ((mark == PAD_PROMPT_MARK_DISC || mark == PAD_PROMPT_MARK_BARE) && !label[1])
++        for (size_t i = 0; i < sizeof(xbox) / sizeof(xbox[0]); i++)
++            if (xbox[i].name == label[0]) rgb = xbox[i].rgb;
++    PpaCanvas cv;
++    float* cov = (float*)malloc(sizeof(float) * (size_t)w * (size_t)h);
++    if (!cov || ppa_canvas_open(&cv, w, h) != 0) { free(cov); return -1; }
++    ppa_canvas_clear(&cv);
++    ppa_draw_label(&cv, label, compact, 0.5f * (float)w, 0.5f * fh, (round ? 0.80f : 0.96f) * iw,
++                   (round ? 0.64f : 0.78f) * fh, PPA_MIN_PX);
++    ppa_canvas_take(&cv, cov);
++    ppa_canvas_close(&cv);
++    for (int i = 0; i < w * h; i++) {
++        const float t = fminf(1.f, cov[i]);
++        if (t <= 0.f) continue;
++        uint8_t* p = rgba + 4 * i;
++        const float under = (float)p[3] / 255.f * (1.f - t), a = t + under;
++        for (int c = 0; c < 3; c++)
++            p[c] = (uint8_t)lroundf(fminf(255.f, (rgb[c] * 255.f * t + (float)p[c] * under) / a));
++        p[3] = (uint8_t)lroundf(a * 255.f);
++    }
++    free(cov);
++    return 0;
++}
++
+ #else  /* !PS3RECOMP_PROMPT_ART */
+ typedef int pad_prompt_art_disabled;   /* ISO C: a unit needs one declaration */
+ #endif
+diff --git a/libs/input/pad_prompt_art.h b/libs/input/pad_prompt_art.h
+index 07d4d2c..0cec437 100644
+--- a/libs/input/pad_prompt_art.h
++++ b/libs/input/pad_prompt_art.h
+@@ -1,9 +1,10 @@
+ /*
+- * ps3recomp - PC key-cap art for PS3 button prompts
++ * ps3recomp - PC key-cap and Xbox button art for PS3 button prompts
+  *
+  * Draws key caps that show the player's bound PC key where the game shows a
+- * PS3 button glyph (Cross, L1, D-pad, ...). libs/video/rsx_prompt_atlas.c
+- * uses it to rewrite the prompt cells of the game's DXT5 UI atlases.
++ * PS3 button glyph (Cross, L1, D-pad, ...), or puts the name of the Xbox
++ * button on the game's own picture. libs/video/rsx_prompt_atlas.c uses it to
++ * rewrite the prompt cells of the game's DXT5 UI atlases.
+  *
+  * GDI only (Windows fonts, no downloads). Each call creates and frees its own
+  * GDI objects, so it holds no global state and may run on any thread.
+@@ -45,7 +46,8 @@ typedef enum PadPromptStyle {
+     PAD_PROMPT_STYLE_DPAD,               /* cross of four small caps with lit arms ("Num"
+                                             hub + digits for numpad keys); a wide cell
+                                             with nothing lit gets the inverted-T block */
+-    PAD_PROMPT_STYLE_KEY_TEXT            /* cap + caption ("Hold", "NEXT") */
++    PAD_PROMPT_STYLE_LABEL               /* the game's own picture with other words on it
++                                            (pad_prompt_art_relabel) */
+ } PadPromptStyle;
+ 
+ /* DPAD style: arms drawn highlighted (the PS3 art lights the direction to press). */
+@@ -77,7 +79,6 @@ typedef struct PadPromptArtSpec {
+     PadPromptStyle style;
+     int button;                          /* PadPromptButton, or a group for DPAD */
+     unsigned lit;                        /* DPAD: PAD_PROMPT_LIT_* mask */
+-    const char* caption;                 /* KEY_TEXT: UTF-8 caption */
+ } PadPromptArtSpec;
+ 
+ /* Renders one prompt into rgba (w*h*4 bytes, R,G,B,A, straight alpha, rows
+@@ -87,6 +88,24 @@ typedef struct PadPromptArtSpec {
+ int pad_prompt_art_render(const PadPromptArtSpec* spec, const PadPromptLabels* labels,
+                           int w, int h, uint8_t* rgba);
+ 
++/* Where the symbol or the words of a button picture are, and the new ones' colour. */
++typedef enum PadPromptMark {
++    PAD_PROMPT_MARK_NONE,                /* no words to change (D-pad, sticks) */
++    PAD_PROMPT_MARK_DISC,                /* round button: Xbox colours on A, B, X, Y */
++    PAD_PROMPT_MARK_NEON,                /* round, in the light blue of the "NEXT" line */
++    PAD_PROMPT_MARK_BARE,                /* a symbol with nothing behind it: Xbox colours */
++    PAD_PROMPT_MARK_PLATE                /* words on a plate: light grey */
++} PadPromptMark;
++
++#define PAD_PROMPT_MARK_MARGIN 2         /* texels kept on the left and right of the mark */
++
++/* Replaces the symbol or words in a piece of the game's own picture with
++ * label. rgba (as above) holds the mark plus PAD_PROMPT_MARK_MARGIN columns
++ * on each side: each row is filled from those columns (for the round marks,
++ * from the edge of the circle), then the label is drawn in the middle. */
++int pad_prompt_art_relabel(PadPromptMark mark, const char* label, const char* compact,
++                           int w, int h, uint8_t* rgba);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 6e477c2..6769595 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -165,9 +165,9 @@ typedef struct VPTexSnapshot {
+     u16 tex_cache_slot_plus1;
+     u64 source_write_stamp; /* nonzero only after a tracked source observation */
+     RsxTextureWriteStampHint source_stamp_hint;
+-    /* PC key prompts (PS3RECOMP_PROMPT_ART, see tj_prompt_apply): the latched
++    /* Button prompts (PS3RECOMP_PROMPT_ART, see tj_prompt_apply): the latched
+      * bindings signature this snapshot was last checked against, and a WEAK
+-     * pointer to its key-cap override, valid only while prompt_sig equals the
++     * pointer to its redrawn copy, valid only while prompt_sig equals the
+      * latched signature (the atlas entry owns the override). */
+     u64 prompt_sig;
+     struct VPTexSnapshot* prompt_override;
+@@ -15150,12 +15150,12 @@ static int vp_capture_tex_snapshot(u32 off, u32 w, u32 h, u32 depth,
+ 
+ #ifdef PS3RECOMP_PROMPT_ART
+ /* ---------------------------------------------------------------------------
+- * PC key prompts in the game's UI atlases (rsx_prompt_atlas.c draws the key
+- * caps; cellPad_prompt_keys gives the bound keys).
++ * Button prompts in the game's UI atlases: the bound PC keys or the Xbox
++ * buttons (rsx_prompt_atlas.c draws them; cellPad_prompt_keys says which).
+  *
+  * Record time, fragment units only: when a captured snapshot's content hash
+  * is a known button atlas, the draw record gets an override snapshot instead:
+- * a copy of the atlas whose prompt cells show the bound PC keys, in the same
++ * a copy of the atlas whose prompt cells show those buttons, in the same
+  * guest format and byte layout. Replay, the upload cache and prefix
+  * ownership see an ordinary immutable snapshot; the new pointer misses
+  * VP_TEX_SLOT_EXACT_HIT once, uploads once, then hits.
+@@ -15164,7 +15164,7 @@ static int vp_capture_tex_snapshot(u32 off, u32 w, u32 h, u32 depth,
+  *  - an atlas entry holds a strong reference on the last matched original,
+  *    so the atlas is never copied and hashed again after the retention pool
+  *    evicts it, and on up to two override variants (current and previous
+- *    key set, so a keyboard/controller flip back costs no rebuild);
++ *    set, so a keyboard/controller flip back costs no rebuild);
+  *  - original->prompt_override is a WEAK cache, valid only while
+  *    original->prompt_sig equals the latched signature. Only an entry's
+  *    current original carries it; it is cleared when the entry lets that
+@@ -15183,7 +15183,6 @@ static int vp_capture_tex_snapshot(u32 off, u32 w, u32 h, u32 depth,
+  * -----------------------------------------------------------------------*/
+ #include "rsx_prompt_atlas.h"
+ 
+-#define TJ_PROMPT_MAX_ATLASES 8u
+ #define TJ_PROMPT_VARIANTS 2u
+ _Static_assert(PAD_PROMPT_BUTTON_COUNT == CELL_PAD_PROMPT_ACTIONS,
+                "pad_prompt_art and cellPad action order");
+@@ -15200,7 +15199,8 @@ typedef struct TjPromptEntry {
+ 
+ typedef struct TjPromptLatch {
+     volatile LONG64 sig;
+-    int vks[CELL_PAD_PROMPT_ACTIONS];
++    int kind;                                   /* cellPad_prompt_keys: 1 PC keys, 2 Xbox */
++    int codes[CELL_PAD_PROMPT_ACTIONS];
+ } TjPromptLatch;
+ 
+ static TjPromptEntry s_tj_prompt_entries[TJ_PROMPT_MAX_ATLASES];
+@@ -15211,23 +15211,29 @@ static u32 s_tj_prompt_latch_logs;
+ static u32 s_tj_prompt_presents;               /* final presents seen by the latch */
+ #define TJ_PROMPT_RETRY_PRESENTS 60u           /* wait after a budget/memory failure */
+ 
+-/* Other button-prompt atlases from the research inventory. Not redrawn yet;
+- * matched only to log (once each) that this US build really draws them. */
++/* Other button-prompt atlases from the research inventory: not redrawn, matched
++ * only to log (once each) that the game really draws them. */
+ static const struct { const char* name; u64 hash; u32 w, h; } k_tj_prompt_watch[] = {
+-    {"gameTexPack.pac[12] (round pause-window icons)", 0xBA5345544AC8043Cull, 1024u, 464u},
+     {"gameTexPack_EN.pac[12] (Controls screen)",       0x8979F38AD7A36B9Dull, 1280u, 720u},
+-    {"gameTexPack_EN.pac[2] (HUD SELECT/START plates)", 0xB938B14BE0E52850ull, 2048u, 1024u},
+-    {"gameTexPack_EN.pac[8] (NEXT)",                    0x71CF4B9F68FB48C6ull, 1024u, 2088u},
+-    {"gameTexPack_EN.pac[9] (item window icons)",       0xF9A4078C105B5285ull, 1024u, 1108u},
+     {"gameTexPack.pac[10] (JP action banners)",         0x7FC07FB666B78C84ull, 512u, 1408u},
+-    {"titleTexPack_EN.pac[2] (R1 Fast Forward)",        0x65FB2F122C9AE4FDull, 1920u, 1080u},
+     {"titleTexPack.pac[9] (Triangle, EXIT START)",      0x95E5723C87D71341ull, 512u, 512u},
+     {"titleTexPack.pac[12] (JP R1 plate)",              0xC41E4E2849DE819Full, 1024u, 768u},
+-    {"map_info_EN.gtf (map Triangle/L1/R1/D-pad)",      0x5D05224F82ED0B9Bull, 780u, 512u},
+-    {"map_info2_EN.gtf (map SELECT)",                   0x84EC2F5CC79D3846ull, 340u, 2000u},
+ };
+ static u8 s_tj_prompt_watch_logged[sizeof(k_tj_prompt_watch) / sizeof(k_tj_prompt_watch[0])];
+ 
++/* The labels of a set; an empty one keeps the original picture. */
++static void tj_prompt_labels(PadPromptLabels* out, int kind, const int codes[CELL_PAD_PROMPT_ACTIONS])
++{
++    if (kind == 1) { pad_prompt_labels_from_vks(out, codes); return; }
++    memset(out, 0, sizeof(*out));
++    for (u32 a = 0; a < CELL_PAD_PROMPT_ACTIONS; ++a) {
++        const char* n = cellPad_xbox_name(codes[a]);
++        if (!n || (a == PAD_PROMPT_START && !strcmp(n, "START"))) continue;
++        snprintf(out->full[a], sizeof(out->full[a]), "%s", n);
++        snprintf(out->compact[a], sizeof(out->compact[a]), "%s", n);
++    }
++}
++
+ static double tj_prompt_now_ms(void)
+ {
+     LARGE_INTEGER f, t;
+@@ -15245,14 +15251,16 @@ static void tj_prompt_latch(void)
+     ++s_tj_prompt_presents;
+     if (cellPad_overlay_is_open()) return;
+     unsigned long long sig = 0;
+-    int vks[CELL_PAD_PROMPT_ACTIONS];
+-    if (!cellPad_prompt_keys(&sig, vks)) sig = 0;
++    int codes[CELL_PAD_PROMPT_ACTIONS];
++    const int kind = cellPad_prompt_keys(&sig, codes);
++    if (!kind) sig = 0;
+     if ((u64)sig == (u64)s_tj_prompt_sig) return;
+     if (sig) {
+         const LONG next = (s_tj_prompt_latch_index + 1) & 1;
+         TjPromptLatch* slot = &s_tj_prompt_latches[next];
+         InterlockedExchange64(&slot->sig, 0);
+-        memcpy(slot->vks, vks, sizeof(vks));
++        slot->kind = kind;
++        memcpy(slot->codes, codes, sizeof(codes));
+         InterlockedExchange64(&slot->sig, (LONG64)sig);
+         InterlockedExchange(&s_tj_prompt_latch_index, next);
+     }
+@@ -15264,17 +15272,16 @@ static void tj_prompt_latch(void)
+             static const char* const names[] = {"cross", "circle", "square", "triangle", "l1",
+                                                 "r1", "l2", "r2", "start", "select", "up"};
+             char line[256];
+-            int n = snprintf(line, sizeof(line), "[tj-prompts] keyboard prompts sig=%016llX",
+-                             (unsigned long long)sig);
++            int n = snprintf(line, sizeof(line), "[tj-prompts] %s prompts sig=%016llX",
++                             kind == 1 ? "keyboard" : "Xbox", (unsigned long long)sig);
++            PadPromptLabels labels;
++            tj_prompt_labels(&labels, kind, codes);
+             for (u32 i = 0; i < sizeof(show) / sizeof(show[0]) && n > 0 &&
+-                            n < (int)sizeof(line); ++i) {
+-                char full[PAD_PROMPT_LABEL_MAX], compact[PAD_PROMPT_LABEL_MAX];
+-                pad_prompt_key_names(vks[show[i]], full, sizeof(full), compact, sizeof(compact));
+-                n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%s", names[i], full);
+-            }
++                            n < (int)sizeof(line); ++i)
++                n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%s", names[i], labels.full[show[i]]);
+             fprintf(stderr, "%s\n", line);
+         } else {
+-            fprintf(stderr, "[tj-prompts] original PS3 prompts (controller active)\n");
++            fprintf(stderr, "[tj-prompts] original PS3 prompts\n");
+         }
+     }
+ }
+@@ -15298,13 +15305,14 @@ static VPTexSnapshot* tj_prompt_build(const TjPromptAtlas* atlas,
+                                       int log_wait)
+ {
+     /* Keys of exactly this signature (the latch writes the other slot). */
+-    int vks[CELL_PAD_PROMPT_ACTIONS];
++    int kind = 0, codes[CELL_PAD_PROMPT_ACTIONS];
+     const TjPromptLatch* slot = NULL;
+     *retry = 0;
+     for (u32 i = 0; i < 2u && !slot; ++i)
+         if ((u64)s_tj_prompt_latches[i].sig == sig) slot = &s_tj_prompt_latches[i];
+     if (slot) {
+-        memcpy(vks, slot->vks, sizeof(vks));
++        kind = slot->kind;
++        memcpy(codes, slot->codes, sizeof(codes));
+         MemoryBarrier();
+     }
+     if (!slot || (u64)slot->sig != sig) {
+@@ -15329,10 +15337,10 @@ static VPTexSnapshot* tj_prompt_build(const TjPromptAtlas* atlas,
+     const double t0 = tj_prompt_now_ms();
+     memcpy(ov->data, original->data, bytes);
+     PadPromptLabels labels;
+-    pad_prompt_labels_from_vks(&labels, vks);
++    tj_prompt_labels(&labels, kind, codes);
+     TjPromptPatchInfo info;
+     const int rc = tj_prompt_atlas_patch(atlas, ov->data, bytes, atlas->w / 4u * 16u,
+-                                         &labels, 1, NULL, NULL, &info);
++                                         &labels, kind == 2, 1, NULL, NULL, &info);
+     if (rc != 0) {
+         if (rc == -3) *retry = 2;     /* out of memory inside the patcher */
+         if (rc != -3 || log_wait)
+@@ -15386,7 +15394,7 @@ static void tj_prompt_resolve(const D3D12DrawRecord* dr, u32 u, VPTexSnapshot* s
+             if (k_tj_prompt_watch[i].hash == snap->hash && !s_tj_prompt_watch_logged[i]) {
+                 s_tj_prompt_watch_logged[i] = 1;
+                 fprintf(stderr, "[tj-prompts] seen %s off=0x%08X %ux%u fmt=0x%02X bytes=%u "
+-                        "(PS3 art kept: not patched yet)\n", k_tj_prompt_watch[i].name,
++                        "(PS3 art kept)\n", k_tj_prompt_watch[i].name,
+                         dr->tex[u].off, dr->tex[u].w, dr->tex[u].h, dr->tex[u].fmt, snap->bytes);
+             }
+         return;
+@@ -16419,7 +16427,7 @@ static void vp_capture_draw_texture_snapshots(D3D12DrawRecord* dr)
+                 &dr->tex_snapshot[u]) != 0)
+             dr->tex_snapshot_fault_mask |= 1u << u;
+ #ifdef PS3RECOMP_PROMPT_ART
+-        /* PC key prompts: one compare unless this snapshot needs a decision
++        /* Button prompts: one compare unless this snapshot needs a decision
+          * for the latched signature or carries a key-cap override. */
+         else if (dr->tex_snapshot[u] &&
+                  (dr->tex_snapshot[u]->prompt_sig != (u64)s_tj_prompt_sig ||
+@@ -22419,9 +22427,10 @@ static void d3d12_options_register(void)
+                                     s_tj_fps_values, 2, tj_fps_get, tj_fps_set);
+     cellPad_overlay_register_option("Smoothing", "Softens jagged edges. SMAA keeps more detail than FXAA.",
+                                     s_tj_aa_values, 3, tj_aa_get, tj_aa_set);
+-    cellPad_overlay_register_option("Keyboard prompts",
+-                                    "With keyboard and mouse, the game shows your keys instead of PS3 buttons.",
+-                                    s_tj_fps_values, 2, cellPad_prompts_get, tj_prompts_set);
++    static const char* const prompt_values[] = {"PS3", "Auto"};
++    cellPad_overlay_register_option("Button prompts",
++                                    "Auto: your keys, or Xbox buttons with an Xbox controller. PS3: the original buttons.",
++                                    prompt_values, 2, cellPad_prompts_get, tj_prompts_set);
+     cellPad_overlay_register_option("Vibration", "Controller rumble.",
+                                     s_tj_fps_values, 2, cellPad_rumble_get, tj_rumble_set);
+     cellPad_overlay_register_option("Volume", "All game sound: music, effects and movies.",
+@@ -25191,7 +25200,7 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+         history_committed && s_d3d.scale <= 1
+             ? D3D12_RESOURCE_STATE_COPY_SOURCE : present_backbuffer_state;
+ #ifdef PS3RECOMP_PROMPT_ART
+-    /* PC key prompts: latch the bindings signature once per final present
++    /* Button prompts: latch the bindings signature once per final present
+      * (FIFO-prefix flushes returned above), held while F1/F2 is open. */
+     if (!s_d3d.prefix_owner_active) tj_prompt_latch();
+ #endif
+@@ -29632,7 +29641,7 @@ void rsx_d3d12_backend_shutdown(void)
+     ++s_d3d.vp_tex_snapshot_pool_suppress;
+     vp_snapshot_frame_reuse_invalidate(); /* TJ_SNAPSHOT_FRAME_REUSE table */
+ #ifdef PS3RECOMP_PROMPT_ART
+-    tj_prompt_release_all();   /* key-cap atlas entries: originals + overrides */
++    tj_prompt_release_all();   /* prompt atlas entries: originals + overrides */
+ #endif
+     vp_texture_snapshot_pool_drain(VP_TEX_SNAPSHOT_POOL_EVICT_SHUTDOWN);
+     for (u32 i = 0; i < 2; ++i) (void)d3d12_prefix_owner_destroy(i);
+diff --git a/libs/video/rsx_prompt_atlas.c b/libs/video/rsx_prompt_atlas.c
+index d996847..7d2517c 100644
+--- a/libs/video/rsx_prompt_atlas.c
++++ b/libs/video/rsx_prompt_atlas.c
+@@ -2,10 +2,10 @@
+  * ps3recomp - PC key prompts inside the game's DXT5 UI atlases
+  * (see rsx_prompt_atlas.h)
+  *
+- * Rects come from the decoded US (NPUA80523) packs: art rect = bbox of the
+- * glyph's connected alpha>0 component(s); clear rect = art + 2 px, clipped
+- * to the sprite's UV cell (ELF table 0x27D340, normalised to 1024x512) and
+- * to neighbouring art. Hashes are XXH64 seed 0 of the payload after the
++ * Rects come from the decoded packs: art rect = bbox of the glyph's
++ * connected alpha>0 component(s); clear rect = art + 2 px, clipped to the
++ * sprite's UV cell (ELF table 0x27D340, normalised to 1024x512) and to
++ * neighbouring art. Hashes are XXH64 seed 0 of the payload after the
+  * 16-byte TJPACK entry header.
+  *
+  * Compiled only when PS3RECOMP_PROMPT_ART is defined.
+@@ -36,75 +36,246 @@
+ #define K  PAD_PROMPT_STYLE_KEY
+ #define P  PAD_PROMPT_STYLE_PLATE
+ #define D  PAD_PROMPT_STYLE_DPAD
+-#define KT PAD_PROMPT_STYLE_KEY_TEXT
++#define LA PAD_PROMPT_STYLE_LABEL
+ #define LU PAD_PROMPT_LIT_UP
+ #define LD PAD_PROMPT_LIT_DOWN
+ #define LL PAD_PROMPT_LIT_LEFT
+ #define LR PAD_PROMPT_LIT_RIGHT
++#define NO PAD_PROMPT_MARK_NONE
++#define DI PAD_PROMPT_MARK_DISC
++#define NE PAD_PROMPT_MARK_NEON
++#define BA PAD_PROMPT_MARK_BARE
++#define PL PAD_PROMPT_MARK_PLATE
+ 
+-/* lang/EN/effectTexPack_EN.pac[0]: in-game key guide / tutorial atlas,
++/* lang/XX/effectTexPack_XX.pac[0]: in-game key guide / tutorial atlas,
+  * 1024x512 DXT5. Drawn through func_000FDD3C (ELF table 0x27D340). Not
+  * redrawn here: '+' idx26, arrow idx34, stick tilt frames idx37-48 and the
+- * mission banners. */
+-static const TjPromptCell k_effect_en0_cells[] = {
+-    /* name                         art rect           clear rect          style button                lit      caption */
+-    {"idx9 dpad (down lit)",        2, 131,  61, 189,   0, 129,  63, 191,  D,  PAD_PROMPT_GROUP_DPAD,  LD,      NULL},
+-    {"idx7 dpad (left+right lit)",  2, 197,  61, 255,   0, 195,  63, 256,  D,  PAD_PROMPT_GROUP_DPAD,  LL | LR, NULL},
+-    {"idx10 dpad (up+down lit)",    2, 262,  61, 320,   0, 260,  63, 320,  D,  PAD_PROMPT_GROUP_DPAD,  LU | LD, NULL},
+-    {"idx11 triangle",             67, 134, 122, 189,  65, 132, 124, 191,  K,  PAD_PROMPT_TRIANGLE,    0,       NULL},
+-    {"idx12 circle",              131, 133, 186, 188, 129, 131, 188, 190,  K,  PAD_PROMPT_CIRCLE,      0,       NULL},
+-    {"idx14 square",               68, 198, 123, 253,  66, 196, 125, 255,  K,  PAD_PROMPT_SQUARE,      0,       NULL},
+-    {"idx13 cross",               131, 198, 186, 253, 129, 196, 188, 255,  K,  PAD_PROMPT_CROSS,       0,       NULL},
+-    {"idx17/31 r1",               214, 140, 293, 180, 212, 138, 295, 182,  P,  PAD_PROMPT_R1,          0,       NULL},
+-    {"idx15 l1",                  212, 208, 292, 245, 210, 206, 294, 247,  P,  PAD_PROMPT_L1,          0,       NULL},
+-    {"idx19 right stick",         320, 135, 400, 188, 318, 133, 402, 190,  D,  PAD_PROMPT_GROUP_RSTICK, 0,      NULL},
+-    {"idx32 right stick (alt)",   414, 140, 492, 188, 412, 138, 494, 190,  D,  PAD_PROMPT_GROUP_RSTICK, 0,      NULL},
+-    {"idx20 select",               84, 274, 165, 309,  82, 272, 167, 311,  P,  PAD_PROMPT_SELECT,      0,       NULL},
+-    {"idx21 start",               216, 268, 293, 314, 214, 266, 295, 316,  P,  PAD_PROMPT_START,       0,       NULL},
+-    {"idx33 cross NEXT",          388, 331, 488, 376, 386, 329, 490, 378,  KT, PAD_PROMPT_CROSS,       0,       "NEXT"},
+-    {"idx27 triangle",            260, 390, 315, 445, 258, 388, 317, 447,  K,  PAD_PROMPT_TRIANGLE,    0,       NULL},
+-    {"idx28 circle",              323, 390, 378, 445, 321, 388, 380, 447,  K,  PAD_PROMPT_CIRCLE,      0,       NULL},
+-    {"idx29 cross",               386, 389, 441, 444, 384, 387, 443, 446,  K,  PAD_PROMPT_CROSS,       0,       NULL},
+-    {"idx30 square",              449, 390, 504, 445, 447, 388, 506, 447,  K,  PAD_PROMPT_SQUARE,      0,       NULL},
+-    {"idx16 l2",                   23, 464, 101, 504,  21, 462, 103, 506,  P,  PAD_PROMPT_L2,          0,       NULL},
+-    /* D-pad with DOWN lit and no table entry; its top margin stays at y451
+-     * because the FAIL... glow reaches y450. */
+-    {"dpad (down lit, untabled)", 128, 451, 189, 509, 126, 451, 189, 511,  D,  PAD_PROMPT_GROUP_DPAD,  LD,      NULL},
+-    {"idx8 dpad (up lit)",        190, 452, 252, 509, 189, 451, 253, 511,  D,  PAD_PROMPT_GROUP_DPAD,  LU,      NULL},
+-    {"idx18 r2",                  276, 465, 354, 502, 274, 463, 356, 504,  P,  PAD_PROMPT_R2,          0,       NULL},
+-    {"idx35 triangle Hold",       447, 455, 557, 510, 445, 453, 559, 512,  KT, PAD_PROMPT_TRIANGLE,    0,       "Hold"},
+-    {"idx36 circle Hold",         574, 454, 683, 509, 572, 452, 685, 511,  KT, PAD_PROMPT_CIRCLE,      0,       "Hold"},
++ * mission banners. "NEXT" and "Hold" are translated: the texture's own words
++ * stay; the NEXT button is further left where they are longer, and in Spanish
++ * the "Hold" buttons are on the right of the word. The d-pad
++ * at 128,451 has no table entry; its top margin stays at y451 because the
++ * FAIL... glow reaches y450. */
++static const TjPromptCell k_effect_cells[] = {
++    /* name                         art rect                 clear rect               style button                       lit      mark: words                 moves */
++    {"idx9 dpad (down lit)",          2,  131,   61,  189,     0,  129,   63,  191, D, PAD_PROMPT_GROUP_DPAD,   LD,      NO,    0,    0,    0,    0, 0},
++    {"idx7 dpad (left+right lit)",    2,  197,   61,  255,     0,  195,   63,  256, D, PAD_PROMPT_GROUP_DPAD,   LL | LR, NO,    0,    0,    0,    0, 0},
++    {"idx10 dpad (up+down lit)",      2,  262,   61,  320,     0,  260,   63,  320, D, PAD_PROMPT_GROUP_DPAD,   LU | LD, NO,    0,    0,    0,    0, 0},
++    {"idx11 triangle",               67,  134,  122,  189,    65,  132,  124,  191, K, PAD_PROMPT_TRIANGLE,     0,       DI,   77,  144,  112,  179, 0},
++    {"idx12 circle",                131,  133,  186,  188,   129,  131,  188,  190, K, PAD_PROMPT_CIRCLE,       0,       DI,  141,  143,  176,  178, 0},
++    {"idx14 square",                 68,  198,  123,  253,    66,  196,  125,  255, K, PAD_PROMPT_SQUARE,       0,       DI,   78,  208,  113,  243, 0},
++    {"idx13 cross",                 131,  198,  186,  253,   129,  196,  188,  255, K, PAD_PROMPT_CROSS,        0,       DI,  141,  208,  176,  243, 0},
++    {"idx17/31 r1",                 214,  140,  293,  180,   212,  138,  295,  182, P, PAD_PROMPT_R1,           0,       PL,  230,  147,  273,  172, 0},
++    {"idx15 l1",                    212,  208,  292,  245,   210,  206,  294,  247, P, PAD_PROMPT_L1,           0,       PL,  228,  213,  270,  238, 0},
++    {"idx19 right stick",           320,  135,  400,  188,   318,  133,  402,  190, D, PAD_PROMPT_GROUP_RSTICK, 0,       NO,    0,    0,    0,    0, 0},
++    {"idx32 right stick (alt)",     414,  140,  492,  188,   412,  138,  494,  190, D, PAD_PROMPT_GROUP_RSTICK, 0,       NO,    0,    0,    0,    0, 0},
++    {"idx20 select",                 84,  274,  165,  309,    82,  272,  167,  311, P, PAD_PROMPT_SELECT,       0,       PL,   91,  285,  162,  299, 0},
++    {"idx21 start",                 216,  268,  293,  314,   214,  266,  295,  316, P, PAD_PROMPT_START,        0,       PL,  219,  285,  280,  298, 0},
++    {"idx33 cross (NEXT)",          391,  334,  430,  373,   388,  331,  431,  376, K, PAD_PROMPT_CROSS,        0,       NE,  398,  341,  423,  366, 1},
++    {"idx27 triangle",              260,  390,  315,  445,   258,  388,  317,  447, K, PAD_PROMPT_TRIANGLE,     0,       DI,  270,  400,  305,  435, 0},
++    {"idx28 circle",                323,  390,  378,  445,   321,  388,  380,  447, K, PAD_PROMPT_CIRCLE,       0,       DI,  333,  400,  368,  435, 0},
++    {"idx29 cross",                 386,  389,  441,  444,   384,  387,  443,  446, K, PAD_PROMPT_CROSS,        0,       DI,  396,  399,  431,  434, 0},
++    {"idx30 square",                449,  390,  504,  445,   447,  388,  506,  447, K, PAD_PROMPT_SQUARE,       0,       DI,  459,  400,  494,  435, 0},
++    {"idx16 l2",                     23,  464,  101,  504,    21,  462,  103,  506, P, PAD_PROMPT_L2,           0,       PL,   41,  470,   84,  494, 0},
++    {"dpad (down lit, untabled)",   128,  451,  189,  509,   126,  451,  189,  511, D, PAD_PROMPT_GROUP_DPAD,   LD,      NO,    0,    0,    0,    0, 0},
++    {"idx8 dpad (up lit)",          190,  452,  252,  509,   189,  451,  253,  511, D, PAD_PROMPT_GROUP_DPAD,   LU,      NO,    0,    0,    0,    0, 0},
++    {"idx18 r2",                    276,  465,  354,  502,   274,  463,  356,  504, P, PAD_PROMPT_R2,           0,       PL,  293,  470,  336,  495, 0},
++    {"idx35 triangle (Hold)",       450,  459,  498,  507,   447,  453,  498,  512, K, PAD_PROMPT_TRIANGLE,     0,       DI,  458,  466,  491,  499, 2},
++    {"idx36 circle (Hold)",         577,  458,  624,  505,   574,  452,  624,  511, K, PAD_PROMPT_CIRCLE,       0,       DI,  585,  465,  618,  498, 2},
+ };
+ 
+-/* lang/EN/titleTexPack_EN.pac[3]: front-end glyph row, 1920x1920 DXT5
++/* lang/XX/titleTexPack_XX.pac[3]: front-end glyph row, 1920x1920 DXT5
+  * (stats L1/R1 tabs, OK/Back footers; matched by art, no UV source found). */
+-static const TjPromptCell k_title_en3_cells[] = {
+-    {"dpad",      406, 140,  468, 200,  404, 138,  470, 202,  D, PAD_PROMPT_GROUP_DPAD, 0, NULL},
+-    {"cross",     494, 141,  549, 196,  492, 139,  551, 198,  K, PAD_PROMPT_CROSS,      0, NULL},
+-    {"triangle",  580, 141,  634, 196,  578, 139,  636, 198,  K, PAD_PROMPT_TRIANGLE,   0, NULL},
+-    {"square",    667, 141,  722, 196,  665, 139,  724, 198,  K, PAD_PROMPT_SQUARE,     0, NULL},
+-    {"circle",    752, 141,  806, 196,  750, 139,  808, 198,  K, PAD_PROMPT_CIRCLE,     0, NULL},
+-    {"l1",        835, 150,  915, 188,  833, 148,  917, 190,  P, PAD_PROMPT_L1,         0, NULL},
+-    {"r1",        941, 149, 1020, 187,  939, 147, 1022, 189,  P, PAD_PROMPT_R1,         0, NULL},
+-    {"select",   1064, 151, 1145, 186, 1062, 149, 1147, 188,  P, PAD_PROMPT_SELECT,     0, NULL},
+-    {"start",    1216, 145, 1296, 191, 1214, 143, 1298, 193,  P, PAD_PROMPT_START,      0, NULL},
++static const TjPromptCell k_title3_cells[] = {
++    {"dpad",                        406,  140,  468,  200,   404,  138,  470,  202, D, PAD_PROMPT_GROUP_DPAD,   0,       NO,    0,    0,    0,    0, 0},
++    {"cross",                       494,  141,  549,  196,   492,  139,  551,  198, K, PAD_PROMPT_CROSS,        0,       DI,  504,  151,  539,  186, 0},
++    {"triangle",                    580,  141,  634,  196,   578,  139,  636,  198, K, PAD_PROMPT_TRIANGLE,     0,       DI,  590,  151,  624,  186, 0},
++    {"square",                      667,  141,  722,  196,   665,  139,  724,  198, K, PAD_PROMPT_SQUARE,       0,       DI,  677,  151,  712,  186, 0},
++    {"circle",                      752,  141,  806,  196,   750,  139,  808,  198, K, PAD_PROMPT_CIRCLE,       0,       DI,  762,  151,  796,  186, 0},
++    {"l1",                          835,  150,  915,  188,   833,  148,  917,  190, P, PAD_PROMPT_L1,           0,       PL,  854,  155,  897,  180, 0},
++    {"r1",                          941,  149, 1020,  187,   939,  147, 1022,  189, P, PAD_PROMPT_R1,           0,       PL,  958,  155, 1001,  180, 0},
++    {"select",                     1064,  151, 1145,  186,  1062,  149, 1147,  188, P, PAD_PROMPT_SELECT,       0,       PL, 1071,  162, 1140,  176, 0},
++    {"start",                      1216,  145, 1296,  191,  1214,  143, 1298,  193, P, PAD_PROMPT_START,        0,       PL, 1220,  162, 1281,  175, 0},
++};
++
++/* lang/XX/titleTexPack_XX.pac[2]: "R1 Fast Forward" in the replay */
++static const TjPromptCell k_title2_cells[] = {
++    {"r1 (Fast Forward)",            44,  588,   86,  617,    44,  588,   86,  617, LA, PAD_PROMPT_R1,           0,       PL,   46,  590,   84,  615, 1},
++};
++
++/* gameTexPack.pac[12]: pause window. Its D-pads stay. */
++static const TjPromptCell k_pause_cells[] = {
++    {"circle",                      354,  332,  401,  379,   352,  330,  403,  381, K, PAD_PROMPT_CIRCLE,       0,       DI,  358,  336,  397,  375, 0},
++    {"cross",                       422,  332,  469,  379,   420,  330,  471,  381, K, PAD_PROMPT_CROSS,        0,       DI,  426,  336,  465,  375, 0},
++    {"triangle",                    355,  403,  402,  450,   353,  401,  404,  452, K, PAD_PROMPT_TRIANGLE,     0,       DI,  359,  407,  398,  446, 0},
++    {"square",                      423,  403,  470,  450,   421,  401,  472,  452, K, PAD_PROMPT_SQUARE,       0,       DI,  427,  407,  466,  446, 0},
++};
++
++/* lang/XX/gameTexPack_XX.pac[2], [8], [9]: HUD plates, "NEXT", item window */
++static const TjPromptCell k_game2_cells[] = {
++    {"select",                     1730,  778, 1865,  837,  1728,  776, 1867,  839, P, PAD_PROMPT_SELECT,       0,       PL, 1747,  797, 1849,  818, 0},
++    {"start",                      1872,  769, 2003,  846,  1870,  767, 2005,  848, P, PAD_PROMPT_START,        0,       PL, 1883,  797, 1970,  818, 0},
++};
++static const TjPromptCell k_game8_cells[] = {
++    {"cross (NEXT)",                631,  190,  670,  229,   628,  187,  671,  232, K, PAD_PROMPT_CROSS,        0,       NE,  638,  197,  663,  222, 0},
++};
++static const TjPromptCell k_game9_cells[] = {
++    {"circle",                      686,  611,  727,  652,   684,  609,  729,  654, K, PAD_PROMPT_CIRCLE,       0,       DI,  691,  616,  722,  647, 0},
++    {"square",                      737,  611,  778,  652,   735,  609,  780,  654, K, PAD_PROMPT_SQUARE,       0,       DI,  742,  616,  773,  647, 0},
++    {"cross",                       789,  611,  830,  652,   787,  609,  832,  654, K, PAD_PROMPT_CROSS,        0,       DI,  794,  616,  825,  647, 0},
++};
++
++/* lang/XX/map_info_XX.gtf, map_info2_XX.gtf. The map's D-pad stays. */
++static const TjPromptCell k_map_cells[] = {
++    {"triangle",                    697,    4,  745,   44,   697,    4,  745,   44, K, PAD_PROMPT_TRIANGLE,     0,       BA,  699,    5,  743,   43, 0},
++    {"l1",                           36,  450,  130,  499,    34,  448,  132,  501, P, PAD_PROMPT_L1,           0,       PL,   63,  456,  110,  490, 0},
++    {"r1",                          141,  450,  234,  499,   139,  448,  236,  501, P, PAD_PROMPT_R1,           0,       PL,  158,  456,  208,  490, 0},
++};
++static const TjPromptCell k_map2_cells[] = {
++    {"select",                      188,    8,  248,   35,   186,    6,  250,   37, P, PAD_PROMPT_SELECT,       0,       PL,  192,   15,  244,   28, 0},
+ };
+ 
+ #undef K
+ #undef P
+ #undef D
+-#undef KT
++#undef LA
+ #undef LU
+ #undef LD
+ #undef LL
+ #undef LR
++#undef NO
++#undef DI
++#undef NE
++#undef BA
++#undef PL
++
++/* Every language of the US (EN, FC, PU, SU) and European copies: the
++ * buttons are at the same place, the hash and the words around them differ. */
++#define ATLAS(name, hash, w, h, cells, dx, dx2) \
++    {name, hash, (w) * (h), w, h, 0x88u, cells, (uint32_t)(sizeof(cells) / sizeof(cells[0])), dx, dx2}
++#define EFFECT(lang, hash, dx, dx2) ATLAS("effectTexPack[0] " lang, hash, 1024u, 512u, k_effect_cells, dx, dx2)
++#define TITLE3(lang, hash)     ATLAS("titleTexPack[3] " lang, hash, 1920u, 1920u, k_title3_cells, 0, 0)
++#define TITLE2(lang, hash, dx) ATLAS("titleTexPack[2] " lang, hash, 1920u, 1080u, k_title2_cells, dx, 0)
++#define PAUSE(hash)            ATLAS("gameTexPack.pac[12]", hash, 1024u, 464u, k_pause_cells, 0, 0)
++#define GAME2(lang, hash)      ATLAS("gameTexPack[2] " lang, hash, 2048u, 1024u, k_game2_cells, 0, 0)
++#define GAME8(lang, hash)      ATLAS("gameTexPack[8] " lang, hash, 1024u, 2088u, k_game8_cells, 0, 0)
++#define GAME9(lang, hash)      ATLAS("gameTexPack[9] " lang, hash, 1024u, 1108u, k_game9_cells, 0, 0)
++#define MAP(lang, hash)        ATLAS("map_info " lang, hash, 780u, 512u, k_map_cells, 0, 0)
++#define MAP2(lang, hash)       ATLAS("map_info2 " lang, hash, 340u, 2000u, k_map2_cells, 0, 0)
+ 
+ static const TjPromptAtlas k_atlases[] = {
+-    {"effectTexPack_EN.pac[0]", 0x8C81BB63DB97BBB4ull, 1024u * 512u, 1024u, 512u, 0x88u,
+-     k_effect_en0_cells, (uint32_t)(sizeof(k_effect_en0_cells) / sizeof(k_effect_en0_cells[0]))},
+-    {"titleTexPack_EN.pac[3]", 0xE13FEE561726C941ull, 1920u * 1920u, 1920u, 1920u, 0x88u,
+-     k_title_en3_cells, (uint32_t)(sizeof(k_title_en3_cells) / sizeof(k_title_en3_cells[0]))},
++    PAUSE(0xBA5345544AC8043Cull),
++    EFFECT("EN", 0x8C81BB63DB97BBB4ull, 0, 0),
++    EFFECT("FC/FR", 0xD8352CF19DDC7F18ull, -4, 0),
++    EFFECT("PU/PR", 0x4E175B84A3E88FC9ull, -8, 0),
++    EFFECT("SU/SP", 0x87F379F2BF2914EDull, -4, 59),
++    EFFECT("DA", 0x1957CB2DDB749EAFull, -8, 0),
++    EFFECT("DU", 0xF45D56ECAE51CC24ull, -8, 0),
++    EFFECT("FI", 0x566E4B07A7D03714ull, -8, 0),
++    EFFECT("GE", 0xDDD330A27EC083FBull, -8, 0),
++    EFFECT("IT", 0x1A96A3B76E4AF012ull, -8, 0),
++    EFFECT("NO", 0x01C0812967FAAD10ull, -8, 0),
++    EFFECT("PO", 0xFCD1A5D76CA85701ull, -8, 0),
++    EFFECT("RU", 0x5F7496D9A2A3B2B0ull, -4, 0),
++    EFFECT("SW", 0x151BD5A5FF95C680ull, -8, 0),
++    EFFECT("UK", 0xAA414A4BC9C72785ull, 0, 0),
++    TITLE3("EN/UK", 0xE13FEE561726C941ull),
++    TITLE3("FC/FR", 0x98D608B577841EE2ull),
++    TITLE3("PU/IT/PR", 0xDDFB78C8111BBC2Aull),
++    TITLE3("SU/SP", 0xCB335B35EFCB7374ull),
++    TITLE3("DA", 0xEDA4E08E5F67D033ull),
++    TITLE3("DU", 0x18EA0598B8CC64E4ull),
++    TITLE3("FI", 0xD323FC4F344BE493ull),
++    TITLE3("GE", 0xE9A76DA813907FEAull),
++    TITLE3("NO", 0xEB18672112C39246ull),
++    TITLE3("PO", 0xA1A2BA62DCC6DA3Dull),
++    TITLE3("RU", 0xDAE29681CD57C036ull),
++    TITLE3("SW", 0x8D0F9B41500589C9ull),
++    TITLE2("EN", 0x65FB2F122C9AE4FDull, 0),
++    TITLE2("FC/FR", 0xC887B290901DF431ull, 0),
++    TITLE2("PU/PR", 0xDFEFDE51B2C793E6ull, 0),
++    TITLE2("SU/SP", 0x88E088CBCDCCD713ull, 0),
++    TITLE2("DA", 0x7575B4161D624F01ull, 0),
++    TITLE2("DU", 0x119CF9D370306EB7ull, 0),
++    TITLE2("FI", 0xE7F450C99BC70919ull, 0),
++    TITLE2("GE", 0x7FD28D9CEC8FFA0Cull, 0),
++    TITLE2("IT", 0x342B7431B4F0CB21ull, 0),
++    TITLE2("NO", 0xD8986749FFF5CD56ull, 0),
++    TITLE2("PO", 0x451A5A90C6E22D5Eull, 0),
++    TITLE2("RU", 0x9F09856B78807214ull, 0),
++    TITLE2("SW", 0x2D118A0159B95B60ull, -10),
++    TITLE2("UK", 0x0A98B9F944158025ull, 0),
++    GAME2("EN/UK", 0xB938B14BE0E52850ull),
++    GAME2("FC", 0xDF3022AAAAAF77D1ull),
++    GAME2("PU/PR", 0xDD5EB94A5ECD66DFull),
++    GAME2("SU/SP", 0x2872FE9CB37BD73Full),
++    GAME2("DA", 0x716C7DA51768B385ull),
++    GAME2("DU", 0x6C9391C7FE256458ull),
++    GAME2("FI", 0xA12BBEC3C5C0E2BEull),
++    GAME2("FR", 0x25A5E54CA24A7462ull),
++    GAME2("GE", 0x54B2590505E3F1E4ull),
++    GAME2("IT", 0xB29D12C6C8879861ull),
++    GAME2("NO", 0x4E7D030AA85ED72Eull),
++    GAME2("PO", 0x7D0D23512F84D9E5ull),
++    GAME2("RU", 0x026935FAAF169DF7ull),
++    GAME2("SW", 0xD67F2A78CA7B141Aull),
++    GAME8("EN", 0x71CF4B9F68FB48C6ull),
++    GAME8("FC", 0x2D4F155A370F3B96ull),
++    GAME8("PU", 0xE8B4916D998B1371ull),
++    GAME8("SU", 0xB9FD3386119B91EFull),
++    GAME8("DA", 0x5379AA75568FCB07ull),
++    GAME8("DU", 0xC539E35BC85BF33Full),
++    GAME8("FI", 0x249471390F60720Cull),
++    GAME8("FR", 0x15F576EC8AE51C69ull),
++    GAME8("GE", 0x1A8CE7476AFC69ACull),
++    GAME8("IT", 0x24DF39C4E377ED7Bull),
++    GAME8("NO", 0xAB717E7432D22AD0ull),
++    GAME8("PO", 0xE209FC639EE49DB6ull),
++    GAME8("PR", 0x57E96CDA952B49B3ull),
++    GAME8("RU", 0x85A34D8CE42ECD76ull),
++    GAME8("SP", 0x249157BEF39B6F42ull),
++    GAME8("SW", 0xA3BD82B62733C50Eull),
++    GAME8("UK", 0xEF4BFFBCE460CD16ull),
++    GAME9("EN/UK", 0xF9A4078C105B5285ull),
++    GAME9("FC/FR", 0x063846CB41817B65ull),
++    GAME9("PU/PR", 0x7AC96A5BDBFA252Bull),
++    GAME9("SU/SP", 0xF16C8D9A5FA340CAull),
++    GAME9("DA", 0xCED730C791813954ull),
++    GAME9("DU", 0xB670A43BFB2EEE23ull),
++    GAME9("FI", 0x325A2F47F3B7A85Bull),
++    GAME9("GE", 0x87B9300BB967582Bull),
++    GAME9("IT", 0xDA461D79F812867Eull),
++    GAME9("NO", 0x3DC00872BBB119C1ull),
++    GAME9("PO", 0xC47D1D6185F0E5BCull),
++    GAME9("RU", 0x15D9DC189B249A97ull),
++    GAME9("SW", 0x5EF48DB8294A5C46ull),
++    MAP("EN/UK", 0x5D05224F82ED0B9Bull),
++    MAP("FC/FR", 0x3EB265D8553C169Aull),
++    MAP("PU/PR", 0xB5E913DDA9CECEF1ull),
++    MAP("SU/SP", 0x973B4F4B9A938DFEull),
++    MAP("DA", 0x935FC7B03F704FE8ull),
++    MAP("DU", 0x434CFF3869C97066ull),
++    MAP("FI", 0xA1C113278A98A338ull),
++    MAP("GE", 0xDFF5978092AE9EE5ull),
++    MAP("IT", 0x6CBF6FAF0FFFDDFEull),
++    MAP("NO", 0x3EE8A42634B3ABC2ull),
++    MAP("PO", 0xBF27B937DF73459Dull),
++    MAP("RU", 0x08135E269E38C745ull),
++    MAP("SW", 0x51CF3CD78DD66379ull),
++    MAP2("EN/UK", 0x84EC2F5CC79D3846ull),
++    MAP2("FC/FR", 0x0336CB7B0AADE207ull),
++    MAP2("PU/PR", 0x24621D86AAA7347Aull),
++    MAP2("SU/SP", 0xB33DB346956A8C32ull),
++    MAP2("DA", 0x4A70352FD10A452Dull),
++    MAP2("DU", 0xA10B28502628CB6Eull),
++    MAP2("FI", 0xF78B1D88FD3A9B9Dull),
++    MAP2("GE", 0x094F9718405AC21Eull),
++    MAP2("IT", 0x1FEF265F05916840ull),
++    MAP2("NO", 0xC5A0D50CA320AA30ull),
++    MAP2("PO", 0xEFB59D3487BC2014ull),
++    MAP2("RU", 0xA73D1FD209FE7EF7ull),
++    MAP2("SW", 0xE34894F31E2F954Cull),
+ };
++_Static_assert(sizeof(k_atlases) / sizeof(k_atlases[0]) <= TJ_PROMPT_MAX_ATLASES, "TJ_PROMPT_MAX_ATLASES");
+ 
+ const TjPromptAtlas* tj_prompt_atlas_table(uint32_t* count)
+ {
+@@ -121,24 +292,39 @@ const TjPromptAtlas* tj_prompt_atlas_find(uint64_t hash, size_t bytes, uint32_t
+     return NULL;
+ }
+ 
++/* The cell's rects in this atlas: art, clear and mark (with its margin). */
++typedef struct TpaRects { int a[4], c[4], m[4]; } TpaRects;
++static TpaRects tpa_rects(const TjPromptAtlas* atlas, const TjPromptCell* c)
++{
++    const int dx = c->moves == 1 ? atlas->dx : c->moves == 2 ? atlas->dx2 : 0;
++    const TpaRects r = {{c->ax0 + dx, c->ay0, c->ax1 + dx, c->ay1}, {c->cx0 + dx, c->cy0, c->cx1 + dx, c->cy1},
++                        {c->mx0 + dx - PAD_PROMPT_MARK_MARGIN, c->my0, c->mx1 + dx + PAD_PROMPT_MARK_MARGIN, c->my1}};
++    return r;
++}
++
++/* in: the smaller rect, not empty and inside out */
++static int tpa_inside(const int in[4], const int out[4])
++{
++    return in[0] >= out[0] && in[1] >= out[1] && in[2] <= out[2] && in[3] <= out[3] && in[0] < in[2] && in[1] < in[3];
++}
++
+ int tj_prompt_atlas_validate(const TjPromptAtlas* atlas, char* err, size_t err_cap)
+ {
++    const int all[4] = {0, 0, (int)atlas->w, (int)atlas->h};
+     for (uint32_t i = 0; i < atlas->cell_count; i++) {
+         const TjPromptCell* c = &atlas->cells[i];
+-        if (c->cx0 < 0 || c->cy0 < 0 || c->cx1 > (int)atlas->w || c->cy1 > (int)atlas->h ||
+-            c->cx0 >= c->cx1 || c->cy0 >= c->cy1) {
+-            snprintf(err, err_cap, "%s: clear rect outside the texture", c->name);
+-            return -1;
+-        }
+-        if (c->ax0 < c->cx0 || c->ay0 < c->cy0 || c->ax1 > c->cx1 || c->ay1 > c->cy1 ||
+-            c->ax0 >= c->ax1 || c->ay0 >= c->ay1) {
+-            snprintf(err, err_cap, "%s: art rect not inside clear rect", c->name);
++        const TpaRects r = tpa_rects(atlas, c);
++        const char* bad = !tpa_inside(r.c, all) ? "clear rect outside the texture"
++                        : !tpa_inside(r.a, r.c) ? "art rect not inside clear rect"
++                        : c->mark != PAD_PROMPT_MARK_NONE && !tpa_inside(r.m, r.a) ? "mark not inside art rect" : NULL;
++        if (bad) {
++            snprintf(err, err_cap, "%s: %s", c->name, bad);
+             return -1;
+         }
+         for (uint32_t j = i + 1; j < atlas->cell_count; j++) {
+-            const TjPromptCell* d = &atlas->cells[j];
+-            if (c->cx0 < d->cx1 && d->cx0 < c->cx1 && c->cy0 < d->cy1 && d->cy0 < c->cy1) {
+-                snprintf(err, err_cap, "%s overlaps %s", c->name, d->name);
++            const TpaRects d = tpa_rects(atlas, &atlas->cells[j]);
++            if (r.c[0] < d.c[2] && d.c[0] < r.c[2] && r.c[1] < d.c[3] && d.c[1] < r.c[3]) {
++                snprintf(err, err_cap, "%s overlaps %s", c->name, atlas->cells[j].name);
+                 return -1;
+             }
+         }
+@@ -431,8 +617,11 @@ static double tpa_now_ms(void)
+ #endif
+ }
+ 
++/* One redrawn rect: its new pixels, and the margin around them to clear. */
++typedef struct TpaJob { int a[4], c[4]; uint8_t* art; } TpaJob;
++
+ int tj_prompt_atlas_patch(const TjPromptAtlas* atlas, uint8_t* bc3, size_t bytes,
+-                          uint32_t pitch, const PadPromptLabels* labels, int quality,
++                          uint32_t pitch, const PadPromptLabels* labels, int xbox, int quality,
+                           uint8_t* intended, uint8_t* touched, TjPromptPatchInfo* info)
+ {
+     if (info) memset(info, 0, sizeof(*info));
+@@ -444,24 +633,45 @@ int tj_prompt_atlas_patch(const TjPromptAtlas* atlas, uint8_t* bc3, size_t bytes
+ 
+     int rc = 0;
+     double t0 = tpa_now_ms();
+-    uint8_t** art = (uint8_t**)calloc(atlas->cell_count, sizeof(uint8_t*));
++    uint32_t count = 0;
++    TpaJob* jobs = (TpaJob*)calloc(atlas->cell_count, sizeof(TpaJob));
+     uint8_t* tb = touched ? touched : (uint8_t*)malloc((size_t)bw * bh);
+-    if (!art || !tb) { rc = -3; goto done; }
++    if (!jobs || !tb) { rc = -3; goto done; }
+     memset(tb, 0, (size_t)bw * bh);
+ 
+     for (uint32_t i = 0; i < atlas->cell_count; i++) {
+         const TjPromptCell* c = &atlas->cells[i];
+-        int aw = c->ax1 - c->ax0, ah = c->ay1 - c->ay0;
+-        art[i] = (uint8_t*)malloc((size_t)aw * (size_t)ah * 4u);
+-        if (!art[i]) { rc = -3; goto done; }
+-        PadPromptArtSpec spec;
+-        spec.style = (PadPromptStyle)c->style;
+-        spec.button = c->button;
+-        spec.lit = c->lit;
+-        spec.caption = c->caption;
+-        if (pad_prompt_art_render(&spec, labels, aw, ah, art[i]) != 0) { rc = -2; goto done; }
+-        for (int by = c->cy0 / 4; by <= (c->cy1 - 1) / 4; by++)
+-            for (int bx = c->cx0 / 4; bx <= (c->cx1 - 1) / 4; bx++)
++        const TpaRects r = tpa_rects(atlas, c);
++        const int relabel = xbox || c->style == PAD_PROMPT_STYLE_LABEL;
++        if (relabel && (c->mark == PAD_PROMPT_MARK_NONE || !labels->full[c->button][0])) continue;
++        TpaJob* j = &jobs[count++];
++        memcpy(j->a, relabel ? r.m : r.a, sizeof(j->a));
++        memcpy(j->c, relabel ? r.m : r.c, sizeof(j->c));   /* the rest of the picture stays */
++        const int aw = j->a[2] - j->a[0], ah = j->a[3] - j->a[1];
++        j->art = (uint8_t*)malloc((size_t)aw * (size_t)ah * 4u);
++        if (!j->art) { rc = -3; goto done; }
++        if (relabel) {
++            for (int by = j->a[1] / 4; by <= (j->a[3] - 1) / 4; by++)
++                for (int bx = j->a[0] / 4; bx <= (j->a[2] - 1) / 4; bx++) {
++                    uint8_t px[64];
++                    tj_bc3_decode_block(bc3 + (size_t)by * pitch + (size_t)bx * 16u, px);
++                    for (int t = 0; t < 16; t++) {
++                        const int x = bx * 4 + (t & 3) - j->a[0], y = by * 4 + (t >> 2) - j->a[1];
++                        if (x >= 0 && x < aw && y >= 0 && y < ah)
++                            memcpy(j->art + 4u * ((size_t)y * (size_t)aw + (size_t)x), px + 4 * t, 4);
++                    }
++                }
++            if (pad_prompt_art_relabel((PadPromptMark)c->mark, labels->full[c->button],
++                                       labels->compact[c->button], aw, ah, j->art) != 0) { rc = -2; goto done; }
++        } else {
++            PadPromptArtSpec spec;
++            spec.style = (PadPromptStyle)c->style;
++            spec.button = c->button;
++            spec.lit = c->lit;
++            if (pad_prompt_art_render(&spec, labels, aw, ah, j->art) != 0) { rc = -2; goto done; }
++        }
++        for (int by = j->c[1] / 4; by <= (j->c[3] - 1) / 4; by++)
++            for (int bx = j->c[0] / 4; bx <= (j->c[2] - 1) / 4; bx++)
+                 tb[(size_t)by * bw + (size_t)bx] = 1;
+     }
+     double t1 = tpa_now_ms();
+@@ -475,13 +685,13 @@ int tj_prompt_atlas_patch(const TjPromptAtlas* atlas, uint8_t* bc3, size_t bytes
+             tj_bc3_decode_block(blk, px);
+             for (int t = 0; t < 16; t++) {
+                 int X = (int)bx * 4 + (t & 3), Y = (int)by * 4 + (t >> 2);
+-                for (uint32_t i = 0; i < atlas->cell_count; i++) {
+-                    const TjPromptCell* c = &atlas->cells[i];
+-                    if (X < c->cx0 || X >= c->cx1 || Y < c->cy0 || Y >= c->cy1) continue;
++                for (uint32_t i = 0; i < count; i++) {
++                    const TpaJob* j = &jobs[i];
++                    if (X < j->c[0] || X >= j->c[2] || Y < j->c[1] || Y >= j->c[3]) continue;
+                     uint8_t* d = px + 4 * t;
+-                    if (X >= c->ax0 && X < c->ax1 && Y >= c->ay0 && Y < c->ay1) {
+-                        const uint8_t* s = art[i] + 4u * ((size_t)(Y - c->ay0) * (size_t)(c->ax1 - c->ax0) +
+-                                                          (size_t)(X - c->ax0));
++                    if (X >= j->a[0] && X < j->a[2] && Y >= j->a[1] && Y < j->a[3]) {
++                        const uint8_t* s = j->art + 4u * ((size_t)(Y - j->a[1]) * (size_t)(j->a[2] - j->a[0]) +
++                                                          (size_t)(X - j->a[0]));
+                         memcpy(d, s, 4);
+                     } else {
+                         d[0] = TPA_CLEAR_R; d[1] = TPA_CLEAR_G; d[2] = TPA_CLEAR_B; d[3] = 0;
+@@ -498,16 +708,16 @@ int tj_prompt_atlas_patch(const TjPromptAtlas* atlas, uint8_t* bc3, size_t bytes
+         }
+     double t2 = tpa_now_ms();
+     if (info) {
+-        info->cells = atlas->cell_count;
++        info->cells = count;
+         info->blocks = blocks;
+         info->ms_art = t1 - t0;
+         info->ms_encode = t2 - t1;
+     }
+ 
+ done:
+-    if (art)
+-        for (uint32_t i = 0; i < atlas->cell_count; i++) free(art[i]);
+-    free(art);
++    if (jobs)
++        for (uint32_t i = 0; i < count; i++) free(jobs[i].art);
++    free(jobs);
+     if (tb && tb != touched) free(tb);
+     return rc;
+ }
+diff --git a/libs/video/rsx_prompt_atlas.h b/libs/video/rsx_prompt_atlas.h
+index 05749e9..fcd455a 100644
+--- a/libs/video/rsx_prompt_atlas.h
++++ b/libs/video/rsx_prompt_atlas.h
+@@ -1,10 +1,11 @@
+ /*
+- * ps3recomp - PC key prompts inside the game's DXT5 UI atlases
++ * ps3recomp - PC key and Xbox button prompts inside the game's DXT5 UI atlases
+  *
+- * Table of the Tokyo Jungle (NPUA80523) texture atlases that hold PS3 button
+- * glyphs, keyed by the renderer's content hash (rsx_stream_hash64, XXH64
++ * Table of the Tokyo Jungle texture atlases that hold PS3 button glyphs (US and
++ * European copies, every language), keyed by the renderer's content hash (rsx_stream_hash64, XXH64
+  * seed 0, of the whole single-mip BC3 payload), plus an in-place patcher that
+- * redraws each glyph cell as a PC key cap (libs/input/pad_prompt_art.c).
++ * redraws each glyph cell as a PC key cap, or writes the Xbox button's name on
++ * it (libs/input/pad_prompt_art.c).
+  *
+  * Patching rules
+  *  - Each cell has an art rect (the original glyph's alpha bbox) and a clear
+@@ -13,10 +14,12 @@
+  *    the clear rect are REPLACED (art inside the art rect, transparent in the
+  *    margin), pixels outside it keep their decoded value, and the block is
+  *    re-encoded. Blocks no clear rect touches are left byte-identical.
++ *  - For an Xbox name only the mark rect (the symbol or the words) is replaced;
++ *    the rest of the button is the game's own.
+  *  - The encoder always writes colour endpoints c0 > c1 (or c0 == c1 with all
+  *    indices 0), so DXT1-style 3-colour decoders give the same result.
+  *
+- * This step covers effectTexPack_EN.pac[0] and titleTexPack_EN.pac[3] only.
++ * Not covered: the game's Controls screen, which draws a whole PS3 controller.
+  * Compiled only when PS3RECOMP_PROMPT_ART is defined (every .c file in libs/video is
+  * globbed into ps3recomp_runtime; without the define this unit is empty).
+  */
+@@ -40,7 +43,9 @@ typedef struct TjPromptCell {
+     uint8_t style;               /* PadPromptStyle */
+     uint8_t button;              /* PadPromptButton, or a PAD_PROMPT_GROUP_* */
+     uint8_t lit;                 /* DPAD: PAD_PROMPT_LIT_* */
+-    const char* caption;         /* KEY_TEXT caption, else NULL */
++    uint8_t mark;                /* PadPromptMark: how the Xbox name goes on the game's picture */
++    int16_t mx0, my0, mx1, my1;  /* the symbol or words it replaces (inside the art rect) */
++    uint8_t moves;               /* 1 or 2: moved by TjPromptAtlas.dx or .dx2 (translated captions) */
+ } TjPromptCell;
+ 
+ typedef struct TjPromptAtlas {
+@@ -51,8 +56,11 @@ typedef struct TjPromptAtlas {
+     uint32_t rsx_fmt;            /* 0x88 = DXT45 (match with fmt & 0x9F) */
+     const TjPromptCell* cells;
+     uint32_t cell_count;
++    int dx, dx2;                 /* texels to the right, for the cells that move */
+ } TjPromptAtlas;
+ 
++#define TJ_PROMPT_MAX_ATLASES 128u
++
+ /* All known atlases. */
+ const TjPromptAtlas* tj_prompt_atlas_table(uint32_t* count);
+ 
+@@ -60,8 +68,8 @@ const TjPromptAtlas* tj_prompt_atlas_table(uint32_t* count);
+ const TjPromptAtlas* tj_prompt_atlas_find(uint64_t hash, size_t bytes, uint32_t w, uint32_t h);
+ 
+ /* Checks that every rect lies inside the texture, art rects lie inside their
+- * clear rects and no two clear rects overlap. Returns 0 when valid; err gets
+- * the first problem. */
++ * clear rects, marks (with their margin) inside the art rects and no two
++ * clear rects overlap. Returns 0 when valid; err gets the first problem. */
+ int tj_prompt_atlas_validate(const TjPromptAtlas* atlas, char* err, size_t err_cap);
+ 
+ /* BC3 (DXT5) block codec. rgba = 16 texels row-major, R,G,B,A.
+@@ -72,11 +80,13 @@ void tj_bc3_encode_block(const uint8_t rgba[64], uint8_t dst[16], int quality);
+ typedef struct TjPromptPatchInfo {
+     uint32_t cells;              /* cells redrawn */
+     uint32_t blocks;             /* 4x4 blocks re-encoded */
+-    double ms_art;               /* key-cap rendering */
++    double ms_art;               /* drawing the new pictures */
+     double ms_encode;            /* decode + merge + encode */
+ } TjPromptPatchInfo;
+ 
+-/* Rewrites the prompt cells of a BC3 payload in place.
++/* Rewrites the prompt cells of a BC3 payload in place: with key caps, or
++ * (xbox) with the Xbox names on the game's own pictures. An empty label
++ * keeps the original picture.
+  *   bc3/bytes/pitch: the copy to patch; pitch must be the tight row pitch
+  *                    (w/4*16) and bytes == pitch * h/4, otherwise -1.
+  *   intended:        optional w*h*4 RGBA; receives the merged pixels the
+@@ -84,7 +94,7 @@ typedef struct TjPromptPatchInfo {
+  *   touched:         optional (w/4)*(h/4) bytes; set to 1 per touched block.
+  * Returns 0 on success, -1 bad arguments, -2 art rendering failed, -3 no memory. */
+ int tj_prompt_atlas_patch(const TjPromptAtlas* atlas, uint8_t* bc3, size_t bytes,
+-                          uint32_t pitch, const PadPromptLabels* labels, int quality,
++                          uint32_t pitch, const PadPromptLabels* labels, int xbox, int quality,
+                           uint8_t* intended, uint8_t* touched, TjPromptPatchInfo* info);
+ 
+ #ifdef __cplusplus

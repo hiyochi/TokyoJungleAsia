@@ -64,6 +64,16 @@
       "defaults": { "game/show_fps": "0" }
     },
     {
+      "id": "intro",
+      "label": "Intro",
+      "help": "The logos and the title animation before the title screen. Also in the game's Options (F1).",
+      "choices": [
+        { "label": "Play", "set": { "game/skip_intro": "0" } },
+        { "label": "Skip", "set": { "game/skip_intro": "1" } }
+      ],
+      "defaults": { "game/skip_intro": "0" }
+    },
+    {
       "id": "window",
       "label": "Settings Window",
       "help": "The game's own window before it starts. Hold Shift while starting to see it anyway.",

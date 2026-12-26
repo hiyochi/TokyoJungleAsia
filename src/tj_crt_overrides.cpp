@@ -492,6 +492,20 @@ void tj_signal_spu_task_group(uint32_t manager_ea)
     tj_finish_spu_task_group_publish(manager_ea);
 }
 
+/* Options (F1) "Skip intro": screen 10 step 1 is the intro (four logo pages, then
+ * the title animation). Step 0xB is where the game itself goes when a button is
+ * pressed after the logos: fade out, then the "press any button" title. The save,
+ * DLC and trophy checks are an earlier screen and still run. */
+extern "C" int tj_skip_intro_get(void);
+static void tj_title_skip_intro(uint32_t menu_ea)
+{
+    if (!menu_ea || !tj_skip_intro_get() || vm_read32(menu_ea + 0x2C) != 10 ||
+        vm_read32(menu_ea + 0x30) != 1) return;
+    vm_write32(menu_ea + 0x30, 0xB);
+    vm_write32(menu_ea + 0x34, 0);
+    fprintf(stderr, "[tj-intro] skipped\n");
+}
+
 /* TJ_TITLE_STATE=1: report post-update changes in the title/menu controller
  * reached by func_001E7404. The fields are raw observations, deliberately not
  * named as menu states until an input-free trace correlates guest behavior.
@@ -502,6 +516,7 @@ void tj_signal_spu_task_group(uint32_t manager_ea)
 void tj_title_menu_state_trace(ppu_context* ctx, uint32_t menu_ea,
                                uint32_t result)
 {
+    tj_title_skip_intro(menu_ea);
     static const bool trace_state = getenv("TJ_TITLE_STATE") != nullptr;
     static const bool title_gate = getenv("TJ_TITLE_GATE") != nullptr;
     if (trace_state && ctx && ctx->thread_id != 1 &&

@@ -1,0 +1,40 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 6769595..d0cfc56 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -22398,6 +22398,14 @@ static int tj_rumble_set(int on) { cellPad_rumble_set(on); return tj_option_save
+ static const char* const s_tj_volume_values[] = {"0%", "25%", "50%", "75%", "100%"};
+ static int tj_volume_get(void) { return (cellAudio_volume_percent() + 12) / 25; }
+ static int tj_volume_set(int i) { cellAudio_set_volume_percent(i * 25); return tj_option_save("volume", i * 25); }
++/* Skip intro: the title hook in the port's src/tj_crt_overrides.cpp reads it. */
++static volatile LONG s_tj_skip_intro;
++int tj_skip_intro_get(void) { return (int)s_tj_skip_intro; }
++static int tj_skip_intro_set(int on)
++{
++    InterlockedExchange(&s_tj_skip_intro, on != 0);
++    return tj_option_save("skip_intro", on != 0);
++}
+ /* Quit to desktop: the same WM_CLOSE as the close button and Alt+F4. */
+ static const char* const s_tj_quit_values[] = {"Quit"};
+ static int tj_quit_get(void) { return 0; }
+@@ -22421,8 +22429,9 @@ static void d3d12_options_register(void)
+     if (!getenv("TJ_PROMPTS")) cellPad_prompts_set(tj_option_load("key_prompts", 1));  /* env wins (tests) */
+     cellPad_rumble_set(tj_option_load("vibration", 1));
+     cellAudio_set_volume_percent(tj_option_load("volume", 100));
+-    fprintf(stderr, "[tj-options] smoothing=%d key_prompts=%d vibration=%d volume=%d\n", (int)s_tj_aa_mode,
+-            cellPad_prompts_get(), cellPad_rumble_get(), cellAudio_volume_percent());
++    s_tj_skip_intro = tj_option_load("skip_intro", 0) != 0;
++    fprintf(stderr, "[tj-options] smoothing=%d key_prompts=%d vibration=%d volume=%d skip_intro=%d\n", (int)s_tj_aa_mode,
++            cellPad_prompts_get(), cellPad_rumble_get(), cellAudio_volume_percent(), tj_skip_intro_get());
+     cellPad_overlay_register_option("FPS counter", "Frames per second in the top-left corner.",
+                                     s_tj_fps_values, 2, tj_fps_get, tj_fps_set);
+     cellPad_overlay_register_option("Smoothing", "Softens jagged edges. SMAA keeps more detail than FXAA.",
+@@ -22435,6 +22444,8 @@ static void d3d12_options_register(void)
+                                     s_tj_fps_values, 2, cellPad_rumble_get, tj_rumble_set);
+     cellPad_overlay_register_option("Volume", "All game sound: music, effects and movies.",
+                                     s_tj_volume_values, 5, tj_volume_get, tj_volume_set);
++    cellPad_overlay_register_option("Skip intro", "Goes straight to the title screen when the game starts.",
++                                    s_tj_fps_values, 2, tj_skip_intro_get, tj_skip_intro_set);
+     cellPad_overlay_register_option("Quit to desktop", "Closes the game. Anything not saved yet is lost.",
+                                     s_tj_quit_values, 1, tj_quit_get, tj_quit_set);
+ }

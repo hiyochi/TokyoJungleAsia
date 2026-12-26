@@ -54,7 +54,7 @@
 #define MAXP 1024
 
 enum { ID_RES_720 = 101, ID_RES_2K, ID_RES_4K, ID_WINDOWED, ID_FULLSCREEN, ID_LANG, ID_FPS,
-       ID_SKIP, ID_SAVES, ID_LOGS, ID_QUIT, ID_PLAY,
+       ID_INTRO, ID_SKIP, ID_SAVES, ID_LOGS, ID_QUIT, ID_PLAY,
        ID_FOLDER, ID_RAP, ID_BUILD, ID_BUILDLOG,   /* the setup screen */
        ID_LAST };
 
@@ -63,6 +63,7 @@ typedef struct {
     int fullscreen;  /* 0: window, 1: borderless full screen */
     int skip;        /* 1: start directly next time */
     int show_fps;    /* 1: FPS counter in the game ([game] show_fps; F1 in game saves it too) */
+    int skip_intro;  /* 1: no logos before the title ([game] skip_intro; F1 in game saves it too) */
     int language;    /* PS3 system language (CELL_SYSUTIL_LANG_*), -1: not chosen yet */
 } Settings;
 
@@ -228,6 +229,7 @@ static void load_settings(void) {
     g_settings.skip = GetPrivateProfileIntW(L"launcher", L"dont_ask", 0, g_ini) != 0;
     g_settings.language = GetPrivateProfileIntW(L"game", L"language", -1, g_ini);
     g_settings.show_fps = GetPrivateProfileIntW(L"game", L"show_fps", 0, g_ini) != 0;
+    g_settings.skip_intro = GetPrivateProfileIntW(L"game", L"skip_intro", 0, g_ini) != 0;
 }
 
 static void save_settings(void) {
@@ -237,6 +239,7 @@ static void save_settings(void) {
     WritePrivateProfileStringW(L"video", L"fullscreen", g_settings.fullscreen ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"launcher", L"dont_ask", g_settings.skip ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"game", L"show_fps", g_settings.show_fps ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"game", L"skip_intro", g_settings.skip_intro ? L"1" : L"0", g_ini);
     if (g_settings.language >= 0) {
         wchar_t v[8];
         swprintf(v, 8, L"%d", g_settings.language);
@@ -305,7 +308,7 @@ static int g_y_folder, g_y_rap, g_y_build;   /* setup screen */
 
 static const wchar_t* const g_names[ID_LAST - ID_RES_720] = {
     L"1280 \x00D7 720", L"2560 \x00D7 1440", L"3840 \x00D7 2160", L"Window", L"Full screen", L"Language",
-    L"Show the FPS counter (also in the game's Options, F1)",
+    L"Show the FPS counter", L"Skip the intro",
     L"Start the game directly next time (hold Shift to see this window)",
     L"Saves", L"Logs", L"Quit", L"Play",
     L"Game folder", L"License", L"Build the game", L"Build log",
@@ -336,6 +339,7 @@ static int is_on(int id) {
     case ID_FULLSCREEN: return g_settings.fullscreen;
     case ID_SKIP:       return g_settings.skip;
     case ID_FPS:        return g_settings.show_fps;
+    case ID_INTRO:      return g_settings.skip_intro;
     }
     return 0;
 }
@@ -350,7 +354,7 @@ static void refresh_choices(HWND hwnd) {
             const int i = lang_index();
             swprintf(text, 160, L"Language: %ls", i >= 0 ? g_langs[i]->name : L"");
         } else {
-            const wchar_t* state = id == ID_SKIP || id == ID_FPS ? (is_on(id) ? L", on" : L", off")
+            const wchar_t* state = id >= ID_FPS ? (is_on(id) ? L", on" : L", off")
                                                  : (is_on(id) ? L", selected" : L"");
             swprintf(text, 160, L"%ls%ls", g_names[id - ID_RES_720], state);
         }
@@ -555,7 +559,7 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
     SetBkMode(mem, TRANSPARENT);
     const wchar_t* name = g_names[id - ID_RES_720];
 
-    if (id == ID_SKIP || id == ID_FPS) {
+    if (id >= ID_FPS && id <= ID_SKIP) {
         /* A check box: square, then the text. */
         const int box = S(18), by = (r.bottom - box) / 2;
         RECT b = { 0, by, box, by + box };
@@ -1041,7 +1045,8 @@ static int layout(HWND hwnd) {
         y += TOGGLE_H + 8 + LANG_HINT_H + 14;
     }
     y += 2;
-    add(hwnd, ID_FPS, MARGIN, y, WIN_W - 2 * MARGIN, SKIP_H);
+    add(hwnd, ID_FPS, MARGIN, y, half, SKIP_H);
+    add(hwnd, ID_INTRO, MARGIN + half + GAP, y, half, SKIP_H);
     y += SKIP_H + 6;
     add(hwnd, ID_SKIP, MARGIN, y, WIN_W - 2 * MARGIN, SKIP_H);
     y += SKIP_H + 22;
@@ -1140,6 +1145,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case ID_SKIP:       g_settings.skip = !g_settings.skip; break;
         case ID_FPS:        g_settings.show_fps = !g_settings.show_fps; break;
+        case ID_INTRO:      g_settings.skip_intro = !g_settings.skip_intro; break;
         case ID_SAVES:      open_folder(g_saves); break;
         case ID_LOGS:       open_folder(g_logs); break;
         case ID_FOLDER: {

@@ -1,5 +1,5 @@
-/* Which host pad plays as player 1 and gets its vibration (libs/input/cellPad.c), with made-up
- * XInput slots and PlayStation pads. */
+/* Which host pad plays as player 1 and gets its vibration, and whose button names are shown
+ * (libs/input/cellPad.c), with made-up XInput slots and PlayStation pads. */
 #include <windows.h>
 #include <xinput.h>
 
@@ -50,6 +50,17 @@ static void poll_and_rumble(u8 large)
     pad_state_unlock();
 }
 
+/* The prompts with a controller in hand: 2 Xbox names, 0 the game's own PlayStation buttons. */
+static int s_codes[CELL_PAD_PROMPT_ACTIONS];
+static int controller_prompts(void)
+{
+    unsigned long long sig;
+    s_prompt_device = 1;
+    const int kind = cellPad_prompt_keys(&sig, s_codes);
+    CHECK(!strcmp(pad_xi_label(XINPUT_GAMEPAD_A), kind ? "A" : "Cross"));   /* the F2 screen agrees */
+    return kind;
+}
+
 int main(void)
 {
     /* Steam's case: the real pad is in slot 2 and slots 0 and 1 are empty. */
@@ -58,6 +69,12 @@ int main(void)
     CHECK(s_host_state[0].connected && s_host_state[0].buttons == CELL_PAD_CTRL_CROSS);
     CHECK(!s_host_state[2].connected);
     CHECK(s_xi_motor[2] == 200);
+    CHECK(controller_prompts() == 2 && !strcmp(cellPad_xbox_name(s_codes[PAD_ACT_CROSS]), "A"));
+    CHECK(!strcmp(cellPad_xbox_name(s_codes[PAD_ACT_L2]), "LT") && !cellPad_xbox_name(s_codes[PAD_ACT_LS_UP]));
+    unsigned long long pad_sig = 0, key_sig = 0;
+    cellPad_prompt_keys(&pad_sig, NULL);
+    s_prompt_device = 0;
+    CHECK(cellPad_prompt_keys(&key_sig, s_codes) == 1 && s_codes[PAD_ACT_CROSS] == VK_SPACE && key_sig != pad_sig);
     cellPad_rumble_set(0);              /* Options > Vibration off, and closing the game */
     CHECK(s_xi_motor[2] == 0);
     cellPad_rumble_set(1);
@@ -67,6 +84,7 @@ int main(void)
     s_buttons[2] = 0;
     poll_and_rumble(100);
     CHECK(!s_host_state[0].buttons && s_xi_motor[2] == 100 && s_sony_motor[0] == 0);
+    CHECK(controller_prompts() == 2);
     s_sony_buttons[0] = XINPUT_GAMEPAD_Y;
     poll_and_rumble(100);
     CHECK(!s_host_state[0].buttons);
@@ -77,9 +95,13 @@ int main(void)
     s_sony_buttons[0] = 0;
     poll_and_rumble(100);
     CHECK(s_use_sony);                  /* at rest it stays the one in use */
+    CHECK(controller_prompts() == 0);
     s_buttons[2] = XINPUT_GAMEPAD_A;
     poll_and_rumble(80);                /* the Xbox one takes over at once */
     CHECK(s_host_state[0].buttons == CELL_PAD_CTRL_CROSS && s_xi_motor[2] == 80 && s_sony_motor[0] == 0);
+    Sleep(80);
+    poll_and_rumble(80);                /* its names follow when it is clearly alone */
+    CHECK(controller_prompts() == 2);
 
     /* Steam Input, DS4Windows: the same press on both, a little later on XInput. It never plays twice. */
     for (int k = 0; k < 6; k++) {
@@ -89,6 +111,7 @@ int main(void)
         s_buttons[2] = XINPUT_GAMEPAD_A;
         poll_and_rumble(0);
         CHECK(!s_use_sony && s_host_state[0].buttons == CELL_PAD_CTRL_CROSS && !s_host_state[1].connected);
+        CHECK(controller_prompts() == 0);   /* a PlayStation pad all the same */
         Sleep(40);
         poll_and_rumble(0);
         s_sony_buttons[0] = 0;
@@ -112,6 +135,9 @@ int main(void)
     s_buttons[0] = XINPUT_GAMEPAD_B;
     poll_and_rumble(70);
     CHECK(s_host_state[0].buttons == CELL_PAD_CTRL_CIRCLE && s_xi_motor[0] == 70);
+    s_sony_on[0] = s_sony_on[1] = 0;
+    poll_and_rumble(0);
+    CHECK(controller_prompts() == 2);
     if (!s_failed) puts("pad_slots: ok");
     return s_failed;
 }
