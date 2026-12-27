@@ -59,6 +59,32 @@ $Releases = [ordered]@{
 $Launcher = $env:RECOMPLAUNCHER -eq '1'
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 
+# Shared, auto-flushed logging: piping to `Add-Content` keeps build.log open with a lock that
+# blocks readers for the ENTIRE pipeline (so Notepad fails with "in use by another process"
+# throughout the whole compile). Open with FileShare.ReadWrite and flush every line instead,
+# so players can open Build log in Notepad / VS Code at any time during a build.
+function Write-LogLine([string]$text) {
+    $fs = [IO.File]::Open($Log, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try {
+        $sw = New-Object IO.StreamWriter($fs, [Text.Encoding]::UTF8)
+        try { $sw.WriteLine($text) } finally { $sw.Dispose() }
+    } finally { $fs.Dispose() }
+}
+function Add-LogStream {
+    [CmdletBinding()]
+    param([Parameter(ValueFromPipeline = $true)]$InputObject)
+    begin {
+        $fs = [IO.File]::Open($Log, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+        $sw = New-Object IO.StreamWriter($fs, [Text.Encoding]::UTF8)
+        $sw.AutoFlush = $true
+    }
+    process { $sw.WriteLine("$InputObject") }
+    end {
+        if ($sw) { $sw.Dispose() }
+        if ($fs) { $fs.Dispose() }
+    }
+}
+
 $script:At = 0.0
 function Say-Progress([double]$at, $text) {
     if (-not $Progress) { return }
@@ -68,14 +94,14 @@ function Say-Progress([double]$at, $text) {
 function Say($text, [double]$at = -1) {
     Write-Host ''
     Write-Host "==> $text" -ForegroundColor Cyan
-    Add-Content -LiteralPath $Log -Value "==> $text"
+    Write-LogLine "==> $text"
     Say-Progress $at $text
 }
 function Fail($text) {
     Write-Host ''
     Write-Host "ERROR: $text" -ForegroundColor Red
     Write-Host "Details in: $Log"
-    Add-Content -LiteralPath $Log -Value "ERROR: $text"
+    Write-LogLine "ERROR: $text"
     Say-Progress -1 "ERROR: $text"
     exit 1
 }
@@ -87,7 +113,7 @@ function Fail-Input($text, $id = 'game') {
 }
 # Run a native command, log everything, stop on failure.
 function Run($what, [scriptblock]$cmd) {
-    & $cmd *>&1 | ForEach-Object { "$_" } | Add-Content -LiteralPath $Log
+    & $cmd *>&1 | ForEach-Object { "$_" } | Add-LogStream
     if ($LASTEXITCODE) { Fail "$what (exit code $LASTEXITCODE)" }
 }
 # Adds what installers put in Windows' PATH. It keeps the folders this build put in front (the zip's
@@ -101,11 +127,11 @@ function Refresh-Path {
 }
 function Winget-Install($id, $extra) {
     # Under RecompLauncher nothing is installed: the caller then says what is missing.
-    if ($Launcher) { Add-Content -LiteralPath $Log -Value "    not installing $id (RecompLauncher)"; return }
+    if ($Launcher) { Write-LogLine "    not installing $id (RecompLauncher)"; return }
     Say "Installing $id (winget)"
     $wargs = @('install', '-e', '--id', $id, '--silent', '--accept-package-agreements',
               '--accept-source-agreements', '--disable-interactivity') + $extra
-    & winget @wargs *>&1 | ForEach-Object { "$_" } | Add-Content -LiteralPath $Log
+    & winget @wargs *>&1 | ForEach-Object { "$_" } | Add-LogStream
     Refresh-Path
 }
 function Find-7Zip {
@@ -140,7 +166,7 @@ function Expand-TjIso($isoPath) {
         if ($Bundled -and (Test-Path (Join-Path $Tools 'python\python.exe'))) { $sysPy = Join-Path $Tools 'python\python.exe' }
         else { $c = Get-Command python.exe -ErrorAction SilentlyContinue; if ($c) { $sysPy = $c.Source } }
         if (-not $sysPy) { Fail 'python.exe on PATH is needed to extract the ISO (or pass an already extracted game folder with -Game)' }
-        & $sysPy -I $extractor $item.FullName $dest *>&1 | Add-Content -LiteralPath $Log
+        & $sysPy -I $extractor $item.FullName $dest *>&1 | Add-LogStream
         if ($LASTEXITCODE -or -not (Test-Path -LiteralPath (Join-Path $dest 'USRDIR\EBOOT.BIN'))) {
             Fail-Input "could not extract PS3_GAME from $($item.FullName)"
         }
@@ -347,7 +373,7 @@ if (-not $libHasShell32 -or -not $libHasUcrt) {
         $libDirs = @('ucrt\x64', 'um\x64') | ForEach-Object { Join-Path $sdkRoot "Lib\$sdkVer\$_" }
         $env:INCLUDE = (@($incDirs) + @($env:INCLUDE -split ';' | Where-Object { $_ })) -join ';'
         $env:LIB = (@($libDirs) + @($env:LIB -split ';' | Where-Object { $_ })) -join ';'
-        Add-Content -LiteralPath $Log -Value "    Windows SDK paths added from $sdkRoot ($sdkVer)"
+        Write-LogLine "    Windows SDK paths added from $sdkRoot ($sdkVer)"
     }
 }
 Run 'pip install' { & $py -m pip install -q --disable-pip-version-check -r (Join-Path $Repo 'requirements.txt') }
@@ -427,7 +453,7 @@ function Get-Rpcs3 {
     # Windows' own tar opens this .7z only on recent builds; older Windows 10
     # fails with "LZMA codec is unsupported". Then use 7-Zip (installed if missing).
     # Windows' own by its full path: a tar from MSYS2 or Git earlier in PATH reads "D:" as a host.
-    & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $dir *>&1 | ForEach-Object { "$_" } | Add-Content -LiteralPath $Log
+    & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $dir *>&1 | ForEach-Object { "$_" } | Add-LogStream
     if ($LASTEXITCODE -or -not (Test-Path (Join-Path $dir 'rpcs3.exe'))) {
         $sevenZip = Find-7Zip
         if (-not $sevenZip) { Winget-Install '7zip.7zip' @(); $sevenZip = Find-7Zip }
@@ -439,7 +465,7 @@ function Get-Rpcs3 {
 # Decrypts EBOOT.BIN and tj.edat into $Dec with $exe; true when both came out. RPCS3's own
 # lines about it go to build.log, so a failure there says why.
 function Invoke-Decrypt($exe) {
-    Add-Content -LiteralPath $Log -Value "    RPCS3: $exe"
+    Write-LogLine "    RPCS3: $exe"
     $exdata = Join-Path (Split-Path $exe) 'dev_hdd0\home\00000001\exdata'
     # A new RPCS3 writes no log on its first run unless log\ is already there.
     New-Item -ItemType Directory -Force -Path $exdata, (Join-Path (Split-Path $exe) 'log') | Out-Null
@@ -467,7 +493,7 @@ function Invoke-Decrypt($exe) {
             $lines = @(Get-Content -LiteralPath $rlog.FullName -Encoding UTF8 -ErrorAction SilentlyContinue)
             if ($lines) {
                 @($lines[0]) + @($lines | Where-Object { $_ -match 'DECRYPT:|EDAT:|SELF:|^\S[EF] ' }) |
-                    ForEach-Object { "    $_" } | Add-Content -LiteralPath $Log
+                    ForEach-Object { Write-LogLine ("    " + $_) }
             }
         }
     }
@@ -562,7 +588,7 @@ if ($Rebuild -or $stale -or -not (Test-Path $Exe)) {
                 if ($p -gt $script:At) { Say-Progress $p "Compiling the game ($($matches[1])/$($matches[2]))" }
             }
             $line
-        } | Add-Content -LiteralPath $Log
+        } | Add-LogStream
         if ($LASTEXITCODE) { Fail "cmake build (exit code $LASTEXITCODE)" }
     } else {
         Run 'cmake build' { cmake --build $BuildDir @jobs }

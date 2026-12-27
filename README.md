@@ -293,7 +293,7 @@ set to PS3 always keeps the original ones. The pause menu's own Controls page st
 
 | Problem | What to do |
 |---|---|
-| The build stops with an error | Press **Build log** and read its last lines. Press **Build the game** again after fixing it; finished steps are skipped. |
+| The build stops with an error | Press **Build log** and read its last lines. Press **Build the game** again after fixing it; finished steps are skipped. (You can also open **Build log** mid-build without a "file in use" error; Notepad shows the text as it was when opened, so close and reopen it for newer lines, or view in VS Code for auto-refresh.) |
 | "the license is missing" (US/EU only; Asian releases never need a `.rap`) | Put your `.rap` in the game folder, or add it with the button. If you play the game on RPCS3, RPCS3 keeps it in its `dev_hdd0\home\00000001\exdata` folder; the launcher finds it there by itself when RPCS3 is in `C:\Emulator\PS3`, `Program Files\RPCS3` or Scoop, or has a shortcut named RPCS3 on the Desktop or in the Start menu. |
 | "has no USRDIR\EBOOT.BIN and PARAM.SFO" | Choose the extracted game folder itself, the one with `PARAM.SFO` and `USRDIR` inside. |
 | "RPCS3 did not decrypt the EBOOT" | US/EU: the `.rap` isn't this copy's license (`UP9000-NPUA80523_00-TOKYOJUNGLE00001` or `EP9000-NPEA00275_00-00000020120613AR`). Asia: pass the v1.00 Asian copy's `EBOOT.BIN` (its disc SELF needs no `.rap`). |
