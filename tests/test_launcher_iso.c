@@ -148,6 +148,63 @@ int main(int argc, char** argv) {
         RemoveDirectoryW(iniDir);
     }
 
+    /* UTF-8 chunk conversion (cross-chunk Chinese multibyte carry + CRLF normalization). */
+    {
+        const wchar_t* raw = L"开始abc\r\n繁體中文123\n结束";
+        const wchar_t* want = L"开始abc\r\n繁體中文123\r\n结束";
+        int raw_len = (int)wcslen(raw);
+        unsigned char u8[512];
+        int u8n = WideCharToMultiByte(CP_UTF8, 0, raw, raw_len, (char*)u8, sizeof u8, NULL, NULL);
+        if (u8n <= 0) { printf("FAIL WideCharToMultiByte\n"); return 1; }
+
+        for (int split = 0; split <= u8n; split++) {
+            unsigned char carry[8] = {0};
+            int cn = 0, prev_cr = 0;
+            wchar_t *w1 = NULL, *w2 = NULL;
+            int n1 = utf8_chunk_to_wide_crlf(u8, split, carry, &cn, &prev_cr, &w1);
+            int n2 = utf8_chunk_to_wide_crlf(u8 + split, u8n - split, carry, &cn, &prev_cr, &w2);
+            if (cn != 0 || n1 < 0 || n2 < 0) {
+                printf("FAIL leftover carry or error at split %d (cn=%d)\n", split, cn);
+                free(w1); free(w2); return 1;
+            }
+            wchar_t joined[512];
+            wcsncpy(joined, w1 ? w1 : L"", 511);
+            joined[511] = 0;
+            wcsncat(joined, w2 ? w2 : L"", 511 - wcslen(joined));
+            if (wcscmp(joined, want)) {
+                int j = 0; while (joined[j] && want[j] && joined[j] == want[j]) j++;
+                printf("FAIL chunk concat mismatch at split %d (len %zu vs %zu, first diff idx %d: got U+%04X want U+%04X)\n",
+                       split, wcslen(joined), wcslen(want), j, joined[j], want[j]);
+                free(w1); free(w2); return 1;
+            }
+            free(w1); free(w2);
+        }
+
+        /* Byte-by-byte feed: every 3-byte CJK character is split into 3 pieces. */
+        {
+            unsigned char carry[8] = {0};
+            int cn = 0, prev_cr = 0;
+            wchar_t acc[512] = L"";
+            for (int i = 0; i < u8n; i++) {
+                wchar_t* w = NULL;
+                utf8_chunk_to_wide_crlf(u8 + i, 1, carry, &cn, &prev_cr, &w);
+                if (!w) { printf("FAIL null chunk at byte %d\n", i); return 1; }
+                wcsncat(acc, w, 511 - wcslen(acc));
+                free(w);
+            }
+            if (cn != 0 || wcscmp(acc, want)) {
+                printf("FAIL byte-by-byte mismatch (cn=%d): %ls\n", cn, acc);
+                return 1;
+            }
+        }
+    }
+    /* Auto-follow threshold: follow only when near bottom. */
+    if (!log_should_follow(0, 10, 20) || log_should_follow(50, 100, 20) ||
+        !log_should_follow(78, 100, 20) || !log_should_follow(0, 0, 10)) {
+        printf("FAIL log_should_follow logic\n");
+        return 1;
+    }
+
     printf("OK launcher iso tests passed\n");
     return 0;
 }

@@ -188,7 +188,7 @@ powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
 | **Show the FPS counter（显示帧率）** | 左上角显示 FPS；游戏内按 **F1** 选项菜单也可切换，两处设置互通。 |
 | **Skip the intro（跳过开场）** | 直接进入标题画面，跳过 logo 和片头动画；游戏内 **F1** 菜单也有此项。 |
 | **Start the game directly next time（下次直接启动游戏）** | 跳过启动器窗口。启动时按住 **Shift** 可再次显示该窗口。 |
-| **Saves** · **Logs** | 打开存档目录（`engine\savedata`）和上次运行日志目录（`logs\`）。 |
+| **Saves** · **Logs** | **Saves（存档）** 打开存档目录（`engine\savedata`）；**Logs（日志）** 在启动器内置日志界面直接查看上次运行日志（默认 `logs\stdout.log`，可切换 `build.log` / `stderr.log` 标签，也可点“打开目录”用资源管理器打开 `logs\`）。 |
 
 窗口内按 Enter 开始游戏，Esc 退出，Tab 切换按钮焦点。
 
@@ -259,7 +259,7 @@ Start 对应 Options。两类手柄同时连接时，以最后使用的那个为
 
 | 问题 | 解决方法 |
 |---|---|
-| 构建中途报错停止 | 点击 **Build log** 查看末尾几行。排除问题后再点一次 **Build the game**，已完成的步骤会自动跳过。构建过程中也可以直接点 **Build log**（不会报“文件被占用”）；记事本只显示打开那一刻的快照，想看新进度关掉重开一次即可（用 VS Code 打开则会自动刷新）。 |
+| 构建中途报错停止 | 点击 **构建日志（Build log）** 直接在启动器内置日志界面查看（每秒自动刷新，只读共享打开，不会报“文件被占用”、也不会弹出外部记事本；上翻阅读时暂停自动跟随，点“跳到最新”恢复）。排除问题后返回点 **Build the game**，已完成的步骤会自动跳过。 |
 | 提示“找不到授权文件 license is missing”（仅限美/欧版） | 把对应 `.rap` 放进游戏目录或点按钮添加。若你在 RPCS3 里玩过该游戏，授权文件通常在 RPCS3 的 `dev_hdd0\home\00000001\exdata` 目录；当 RPCS3 装在常见位置或桌面/开始菜单有名为 RPCS3 的快捷方式时，启动器会自动找到。亚版永远不会缺 `.rap`。 |
 | 提示“没有 USRDIR\EBOOT.BIN 和 PARAM.SFO” | 选择解包出来的游戏根目录（内部包含 `PARAM.SFO` 与 `USRDIR`），或其外层 `PS3_GAME` 目录。 |
 | 提示“RPCS3 未能解密 EBOOT” | 美/欧版：`.rap` 不是这份拷贝的授权文件（文件名应为 `UP9000-NPUA80523_00-TOKYOJUNGLE00001` 或 `EP9000-NPEA00275_00-00000020120613AR`）。亚版：确认传入的是 v1.00 亚版 `EBOOT.BIN`（光盘 SELF 无需 `.rap`）。 |

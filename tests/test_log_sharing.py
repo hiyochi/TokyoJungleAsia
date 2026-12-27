@@ -39,6 +39,10 @@ class BuildLogSourceTest(unittest.TestCase):
         c = (ROOT / "tools" / "launcher" / "launcher.c").read_text(encoding="utf-8")
         self.assertNotIn('ForEach-Object { \\"$_\\" } | Add-Content', c)
         self.assertIn("[IO.FileShare]::ReadWrite", c)
+        # Built-in live log view replaces external Notepad for Build log.
+        self.assertIn("case ID_BUILDLOG:   log_view_enter(hwnd, 0); return 0;", c)
+        self.assertIn('L"RICHEDIT50W"', c)
+        self.assertIn("FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE", c)
 
 
 @unittest.skipUnless(IS_WINDOWS, "Windows file sharing semantics test")

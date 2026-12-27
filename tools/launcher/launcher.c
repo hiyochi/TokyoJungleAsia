@@ -53,6 +53,7 @@
 #include <wincodec.h>
 #include <shobjidl.h>
 #include <shlobj.h>
+#include <richedit.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,7 +65,11 @@
 enum { ID_RES_720 = 101, ID_RES_2K, ID_RES_4K, ID_WINDOWED, ID_FULLSCREEN, ID_LANG, ID_FPS,
        ID_INTRO, ID_SKIP, ID_SAVES, ID_LOGS, ID_QUIT, ID_PLAY,
        ID_FOLDER, ID_RAP, ID_BUILD, ID_BUILDLOG,   /* the setup screen */
+       /* built-in live log view (replaces opening build.log in an external editor) */
+       ID_LOG_BACK, ID_LOG_TAB_BUILD, ID_LOG_TAB_STDOUT, ID_LOG_TAB_STDERR,
+       ID_LOG_LATEST, ID_LOG_FOLDER, ID_LOG_EDIT, ID_LOG_INFO,
        ID_LAST };
+#define ID_TIMER_LOG 2
 
 typedef struct {
     int scale;       /* 1: 1280x720, 2: 2560x1440, 3: 3840x2160 (full screen on a 4K monitor) */
@@ -129,6 +134,19 @@ static wchar_t g_build_step[256], g_build_error[512];
 static ULONGLONG g_build_start;
 #define WM_BUILD_PROGRESS (WM_APP + 1)  /* wp: fraction x 1000, lp: malloc'd wide text */
 #define WM_BUILD_DONE     (WM_APP + 2)  /* wp: the build's exit code */
+
+/* Built-in live log view state (shared by draw_button, settings_proc and log helpers). */
+static int g_log_view;               /* 1: log view controls are shown */
+static int g_log_source;             /* 0: build.log, 1: logs\stdout.log, 2: logs\stderr.log */
+static HWND g_log_edit;
+static unsigned long long g_log_off; /* file bytes consumed so far */
+static unsigned char g_log_carry[8]; /* incomplete trailing UTF-8 sequence bytes */
+static int g_log_carry_n;
+static int g_log_prev_cr;
+static int g_log_follow = 1;
+static RECT g_log_prev_rect;
+static HFONT g_log_font;
+static HBRUSH g_log_edit_brush;
 
 /* The commit of this repository the launcher builds: the release and build scripts pass
  * -DTJ_COMMIT=<sha>. A launcher compiled by hand has none: it builds the latest code and
@@ -345,6 +363,7 @@ typedef enum {
     S_ERR_SETUP_PS1, S_FMT_ERR_PS_LAUNCH, S_STOP_BUILD_Q,
     S_FMT_BUILD_ERR_PREFIX, S_FMT_BUILD_ERR_CODE, S_MENU_PICK_ISO, S_MENU_PICK_FOLDER,
     S_ERR_COPY_RAP, S_MISSING_FOLDER, S_NOT_BUILT, S_ERR_START_GAME, S_CRASH_MSG,
+    S_LOG_TITLE, S_LOG_BACK, S_LOG_LATEST, S_LOG_FOLDER, S_FMT_LOG_INFO, S_LOG_EMPTY,
     S_COUNT
 } StrId;
 
@@ -391,7 +410,10 @@ static const wchar_t* const g_str_en[S_COUNT] = {
     L"Could not start the game:",
     L"Tokyo Jungle closed unexpectedly (error 0x%08lX).\n\n"
     L"To report it, attach stderr.log, stdout.log and any crash-*.dmp from:\n%ls\n\n"
-    L"Open the logs folder?"
+    L"Open the logs folder?",
+    L"Live log", L"Back", L"Go to latest", L"Open folder",
+    L"%ls  (%llu KB)  ·  auto-refresh 1s, Esc to go back",
+    L"No log file yet (it appears once the build or game starts writing)."
 };
 
 static const wchar_t* const g_str_zh[S_COUNT] = {
@@ -437,7 +459,10 @@ static const wchar_t* const g_str_zh[S_COUNT] = {
     L"无法启动游戏：",
     L"东京丛林异常退出（错误 0x%08lX）。\n\n"
     L"反馈问题时请附上该目录下的 stderr.log、stdout.log 和 crash-*.dmp 文件：\n%ls\n\n"
-    L"是否打开日志文件夹？"
+    L"是否打开日志文件夹？",
+    L"实时日志", L"返回", L"跳到最新", L"打开目录",
+    L"%ls（%llu KB）· 每秒自动刷新，Esc 返回",
+    L"还没有日志文件（构建或游戏开始写入后会出现）。"
 };
 _Static_assert(sizeof(g_str_en) / sizeof(g_str_en[0]) == S_COUNT, "en string table size");
 _Static_assert(sizeof(g_str_zh) / sizeof(g_str_zh[0]) == S_COUNT, "zh string table size");
@@ -467,6 +492,12 @@ static const wchar_t* btn_name(int id) {
     case ID_RAP:        return ui_str(S_BTN_LICENSE);
     case ID_BUILD:      return ui_str(S_BTN_BUILD);
     case ID_BUILDLOG:   return ui_str(S_BTN_BUILDLOG);
+    case ID_LOG_BACK:       return ui_str(S_LOG_BACK);
+    case ID_LOG_TAB_BUILD:  return L"build.log";
+    case ID_LOG_TAB_STDOUT: return L"stdout.log";
+    case ID_LOG_TAB_STDERR: return L"stderr.log";
+    case ID_LOG_LATEST:     return ui_str(S_LOG_LATEST);
+    case ID_LOG_FOLDER:     return ui_str(S_LOG_FOLDER);
     }
     return L"";
 }
@@ -611,6 +642,17 @@ static void paint(HWND hwnd, HDC dc) {
     HBITMAP mb = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
     HGDIOBJ old = SelectObject(mem, mb);
     FillRect(mem, &rc, g_bg);
+    if (g_log_view) {
+        SetBkMode(mem, TRANSPARENT);
+        text_at(mem, g_f_play, C_TEXT, S(MARGIN), S(12), S(210), S(30), L"TOKYO JUNGLE", DT_LEFT | DT_SINGLELINE);
+        text_at(mem, g_f_sub, C_DIM, S(MARGIN) + S(200), S(16), rc.right - S(2 * MARGIN) - S(200), S(24),
+                ui_str(S_LOG_TITLE), DT_LEFT | DT_SINGLELINE);
+        BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(mb);
+        DeleteDC(mem);
+        return;
+    }
     if (g_banner) {
         HDC bd = CreateCompatibleDC(dc);
         HGDIOBJ ob = SelectObject(bd, g_banner);
@@ -807,7 +849,9 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
         DrawTextW(mem, text, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_PATH_ELLIPSIS);
     } else {
         const int off = (d->itemState & ODS_DISABLED) != 0;
-        const int accent = !off && (id == ID_PLAY || id == ID_BUILD || is_on(id));
+        const int log_tab_on = g_log_view && id >= ID_LOG_TAB_BUILD && id <= ID_LOG_TAB_STDERR &&
+                               g_log_source == id - ID_LOG_TAB_BUILD;
+        const int accent = !off && (id == ID_PLAY || id == ID_BUILD || log_tab_on || is_on(id));
         COLORREF fill = accent ? (hot || down ? C_ACCENT_HOT : C_ACCENT)
                                : (!off && (hot || down) ? C_PANEL_HOT : C_PANEL);
         fill_round(mem, &r, fill, fill, S(10));
@@ -1386,6 +1430,302 @@ static int stop_build_ok(HWND hwnd) {
     return 1;
 }
 
+/* ---- built-in live log view -------------------------------------------------- */
+
+static int utf8_expected_len(unsigned char c) {
+    if (c < 0x80) return 1;
+    if ((c & 0xE0) == 0xC0) return 2;
+    if ((c & 0xF0) == 0xE0) return 3;
+    if ((c & 0xF8) == 0xF0) return 4;
+    return 1;   /* stray byte: let MultiByteToWideChar skip/replace it */
+}
+
+/* Convert UTF-8 bytes to a malloc'd wide string normalized to CRLF (for multiline EDIT).
+ * An incomplete trailing UTF-8 sequence is carried into carry/carry_n for the next chunk. */
+static int utf8_chunk_to_wide_crlf(const unsigned char* chunk, int n,
+                                   unsigned char* carry, int* carry_n, int* prev_cr,
+                                   wchar_t** out_wide) {
+    *out_wide = NULL;
+    int cn = (*carry_n >= 0 && *carry_n <= 7) ? *carry_n : 0;
+    int total = cn + n;
+    unsigned char* buf = (unsigned char*)malloc(total > 0 ? (size_t)total : 1);
+    wchar_t* tmp = (wchar_t*)malloc(((size_t)total * 2 + 4) * sizeof(wchar_t));
+    wchar_t* out = (wchar_t*)malloc(((size_t)total * 3 + 4) * sizeof(wchar_t));
+    if (!buf || !tmp || !out) {
+        free(buf); free(tmp); free(out);
+        *carry_n = 0;
+        return -1;
+    }
+    if (cn) memcpy(buf, carry, (size_t)cn);
+    if (n > 0) memcpy(buf + cn, chunk, (size_t)n);
+
+    int complete = 0;
+    while (complete < total) {
+        int need = utf8_expected_len(buf[complete]);
+        if (total - complete < need) break;   /* incomplete sequence at chunk end */
+        complete += need;
+    }
+    int rem = total - complete;
+    if (rem > 7) { complete = total - 7; rem = 7; }
+    if (rem > 0) memcpy(carry, buf + complete, (size_t)rem);
+    *carry_n = rem;
+
+    int wn = 0;
+    if (complete > 0) {
+        wn = MultiByteToWideChar(CP_UTF8, 0, (const char*)buf, complete, tmp, complete * 2 + 2);
+        if (wn < 0) wn = 0;
+    }
+    int wout = 0;
+    for (int i = 0; i < wn; i++) {
+        if (tmp[i] == L'\n') {
+            if (!*prev_cr) out[wout++] = L'\r';
+            out[wout++] = tmp[i];
+            *prev_cr = 0;
+        } else {
+            out[wout++] = tmp[i];
+            *prev_cr = tmp[i] == L'\r' ? 1 : 0;
+        }
+    }
+    out[wout] = 0;
+    free(buf);
+    free(tmp);
+    *out_wide = out;
+    return wout;
+}
+
+/* Follow to bottom while within the last 2 lines; stop following when scrolled up. */
+static int log_should_follow(int first_visible, int total_lines, int visible_lines) {
+    if (total_lines <= 0) return 1;
+    return first_visible + (visible_lines > 0 ? visible_lines : 1) >= total_lines - 2;
+}
+
+static void log_target_path(wchar_t* out) {
+    if (g_log_source == 0) {
+        join(out, g_base, L"build.log");
+    } else {
+        wchar_t ldir[MAXP];
+        join(ldir, g_base, L"logs");
+        join(out, ldir, g_log_source == 1 ? L"stdout.log" : L"stderr.log");
+    }
+}
+
+static int log_line_height(void) {
+    HDC dc = GetDC(g_log_edit);
+    HFONT old = g_log_font ? (HFONT)SelectObject(dc, g_log_font) : NULL;
+    TEXTMETRICW tm;
+    GetTextMetricsW(dc, &tm);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(g_log_edit, dc);
+    return tm.tmHeight + tm.tmExternalLeading > 0 ? tm.tmHeight + tm.tmExternalLeading : S(16);
+}
+
+static void log_layout(HWND hwnd) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    const int m = S(MARGIN), bh = S(TOGGLE_H), gap = S(8);
+    int x = m, y = S(50);
+    static const struct { int id, w; } left_btns[] = {
+        { ID_LOG_BACK, 80 }, { ID_LOG_TAB_BUILD, 116 }, { ID_LOG_TAB_STDOUT, 118 }, { ID_LOG_TAB_STDERR, 118 }
+    };
+    for (size_t i = 0; i < sizeof left_btns / sizeof left_btns[0]; i++) {
+        MoveWindow(GetDlgItem(hwnd, left_btns[i].id), x, y, S(left_btns[i].w), bh, TRUE);
+        x += S(left_btns[i].w) + gap;
+    }
+    const int rw = 124;
+    const int fx = rc.right - m - S(rw);
+    const int lx = fx - gap - S(rw);
+    MoveWindow(GetDlgItem(hwnd, ID_LOG_LATEST), lx, y, S(rw), bh, TRUE);
+    MoveWindow(GetDlgItem(hwnd, ID_LOG_FOLDER), fx, y, S(rw), bh, TRUE);
+
+    const int info_y = y + bh + S(10);
+    MoveWindow(GetDlgItem(hwnd, ID_LOG_INFO), m, info_y, rc.right - 2 * m, S(20), TRUE);
+    const int edit_y = info_y + S(28);
+    MoveWindow(g_log_edit, m, edit_y, rc.right - 2 * m, rc.bottom - edit_y - m, TRUE);
+}
+
+static void log_tick(HWND hwnd) {
+    if (!g_log_view || !g_log_edit) return;
+    wchar_t path[MAXP], info[512];
+    log_target_path(path);
+    HWND info_hwnd = GetDlgItem(hwnd, ID_LOG_INFO);
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        SetWindowTextW(info_hwnd, ui_str(S_LOG_EMPTY));
+        return;
+    }
+    LARGE_INTEGER fsize;
+    GetFileSizeEx(f, &fsize);
+    unsigned long long size = fsize.QuadPart < 0 ? 0 : (unsigned long long)fsize.QuadPart;
+
+    /* A new build rewrites build.log from scratch: smaller size means restart from byte 0. */
+    if (size < g_log_off) {
+        SendMessageW(g_log_edit, WM_SETREDRAW, FALSE, 0);
+        SetWindowTextW(g_log_edit, L"");
+        SendMessageW(g_log_edit, WM_SETREDRAW, TRUE, 0);
+        g_log_off = 0;
+        g_log_carry_n = 0;
+        g_log_prev_cr = 0;
+    }
+
+    RECT client;
+    GetClientRect(g_log_edit, &client);
+    const int vis_lines = (client.bottom - client.top) / log_line_height();
+    const int old_first = (int)SendMessageW(g_log_edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+    const int old_total = (int)SendMessageW(g_log_edit, EM_GETLINECOUNT, 0, 0);
+    const int follow = log_should_follow(old_first, old_total, vis_lines);
+
+    int appended = 0;
+    unsigned long long budget = 8ULL * 1024 * 1024;   /* at most 8 MB per 1s tick */
+    if (size > g_log_off) {
+        LARGE_INTEGER pos;
+        pos.QuadPart = (LONGLONG)g_log_off;
+        SetFilePointerEx(f, pos, NULL, FILE_BEGIN);
+        SendMessageW(g_log_edit, WM_SETREDRAW, FALSE, 0);
+        unsigned char buf[262144];
+        while (g_log_off < size && budget > 0) {
+            DWORD want = (DWORD)((size - g_log_off) < sizeof buf ? (size - g_log_off) : sizeof buf);
+            if (want > budget) want = (DWORD)budget;
+            DWORD got = 0;
+            if (!ReadFile(f, buf, want, &got, NULL) || !got) break;
+            unsigned long long advance = got;
+            const unsigned char* p = buf;
+            int pn = (int)got;
+            /* Strip UTF-8 BOM only at byte 0 of the file (unless still incomplete carry). */
+            if (g_log_off == 0 && pn >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) {
+                p += 3;
+                pn -= 3;
+            }
+            wchar_t* wide = NULL;
+            int wn = utf8_chunk_to_wide_crlf(p, pn, g_log_carry, &g_log_carry_n, &g_log_prev_cr, &wide);
+            if (wn > 0 && wide) {
+                int end = GetWindowTextLengthW(g_log_edit);
+                SendMessageW(g_log_edit, EM_SETSEL, end, end);
+                SendMessageW(g_log_edit, EM_REPLACESEL, FALSE, (LPARAM)wide);
+                appended = 1;
+            }
+            free(wide);
+            g_log_off += advance;
+            budget -= advance;
+        }
+        SendMessageW(g_log_edit, WM_SETREDRAW, TRUE, 0);
+    }
+    CloseHandle(f);
+
+    if (appended) {
+        RedrawWindow(g_log_edit, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
+        if (follow || g_log_off == 0) {
+            int end = GetWindowTextLengthW(g_log_edit);
+            SendMessageW(g_log_edit, EM_SETSEL, end, end);
+            SendMessageW(g_log_edit, EM_SCROLLCARET, 0, 0);
+        } else {
+            /* Keep the user's reading position when scrolled up. */
+            int cur_first = (int)SendMessageW(g_log_edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+            if (cur_first != old_first)
+                SendMessageW(g_log_edit, EM_LINESCROLL, 0, old_first - cur_first);
+        }
+    }
+    g_log_follow = follow;
+    swprintf(info, 512, ui_str(S_FMT_LOG_INFO), path, size / 1024);
+    SetWindowTextW(info_hwnd, info);
+}
+
+static void create_log_controls(HWND hwnd) {
+#ifndef EM_SETLIMITTEXT
+#define EM_SETLIMITTEXT 0x04C5
+#endif
+    for (int id = ID_LOG_BACK; id <= ID_LOG_FOLDER; id++) add(hwnd, id, 0, 0, 80, 30);
+    HWND info = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_ENDELLIPSIS,
+                                0, 0, 100, 20, hwnd, (HMENU)(INT_PTR)ID_LOG_INFO,
+                                GetModuleHandleW(NULL), NULL);
+    (void)info;
+    /* Create font and background brush BEFORE the EDIT window so even its very first
+     * WM_CTLCOLOREDIT during creation gets a valid opaque dark brush. */
+    if (!g_log_font)
+        g_log_font = CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    if (!g_log_edit_brush) g_log_edit_brush = CreateSolidBrush(RGB(0x1B, 0x1E, 0x24));
+    /* RICHEDIT50W (Msftedit.dll, system DLL kept loaded for process lifetime) with explicit
+     * opaque background color: plain ES_READONLY EDIT can paint transparently over stale
+     * sibling pixels in custom-painted windows. */
+    static HMODULE s_richedit_dll;
+    if (!s_richedit_dll) s_richedit_dll = LoadLibraryW(L"Msftedit.dll");
+    g_log_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"RICHEDIT50W", L"",
+                                 WS_CHILD | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_TABSTOP,
+                                 0, 0, 100, 100, hwnd, (HMENU)(INT_PTR)ID_LOG_EDIT,
+                                 GetModuleHandleW(NULL), NULL);
+    SendMessageW(g_log_edit, EM_SETTEXTMODE, TM_PLAINTEXT, 0);
+    SendMessageW(g_log_edit, EM_SETLIMITTEXT, 16 * 1024 * 1024, 0);
+    SendMessageW(g_log_edit, EM_SETBKGNDCOLOR, 0, (LPARAM)RGB(0x1B, 0x1E, 0x24));
+    if (g_log_font) SendMessageW(g_log_edit, WM_SETFONT, (WPARAM)g_log_font, TRUE);
+    {
+        CHARFORMAT2W cf;
+        ZeroMemory(&cf, sizeof cf);
+        cf.cbSize = sizeof cf;
+        cf.dwMask = CFM_COLOR;
+        cf.crTextColor = C_TEXT;
+        SendMessageW(g_log_edit, EM_SETCHARFORMAT, SCF_DEFAULT, (LPARAM)&cf);
+    }
+    for (int id = ID_LOG_BACK; id <= ID_LOG_INFO; id++) ShowWindow(GetDlgItem(hwnd, id), SW_HIDE);
+}
+
+static void log_view_load_fresh(HWND hwnd) {
+    SendMessageW(g_log_edit, WM_SETREDRAW, FALSE, 0);
+    SetWindowTextW(g_log_edit, L"");
+    SendMessageW(g_log_edit, WM_SETREDRAW, TRUE, 0);
+    g_log_off = 0;
+    g_log_carry_n = 0;
+    g_log_prev_cr = 0;
+    g_log_follow = 1;
+    log_tick(hwnd);
+}
+
+static void log_view_enter(HWND hwnd, int source) {
+    if (g_log_view) return;
+    GetWindowRect(hwnd, &g_log_prev_rect);
+    g_log_source = source;
+    g_log_view = 1;
+
+    for (int id = ID_RES_720; id < ID_LAST; id++)
+        if (id < ID_LOG_BACK || id > ID_LOG_INFO)
+            ShowWindow(GetDlgItem(hwnd, id), SW_HIDE);
+    for (int id = ID_LOG_BACK; id <= ID_LOG_INFO; id++)
+        ShowWindow(GetDlgItem(hwnd, id), SW_SHOW);
+
+    /* Bigger client area for log lines, centred on the monitor's work area. */
+    RECT wr;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wr, 0);
+    RECT r = { 0, 0, S(900), S(620) };
+    AdjustWindowRect(&r, (DWORD)GetWindowLongW(hwnd, GWL_STYLE), FALSE);
+    int w = r.right - r.left, h = r.bottom - r.top;
+    if (w > wr.right - wr.left) w = wr.right - wr.left;
+    if (h > wr.bottom - wr.top) h = wr.bottom - wr.top;
+    int x = (wr.left + wr.right - w) / 2, y = (wr.top + wr.bottom - h) / 2;
+    SetWindowPos(hwnd, NULL, x, y, w, h, SWP_NOZORDER);
+    log_layout(hwnd);
+    log_view_load_fresh(hwnd);
+    SetTimer(hwnd, ID_TIMER_LOG, 1000, NULL);
+    SetFocus(g_log_edit);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void log_view_leave(HWND hwnd) {
+    if (!g_log_view) return;
+    KillTimer(hwnd, ID_TIMER_LOG);
+    g_log_view = 0;
+    for (int id = ID_LOG_BACK; id <= ID_LOG_INFO; id++)
+        ShowWindow(GetDlgItem(hwnd, id), SW_HIDE);
+    for (int id = ID_RES_720; id < ID_LAST; id++)
+        if (id < ID_LOG_BACK || id > ID_LOG_INFO)
+            ShowWindow(GetDlgItem(hwnd, id), SW_SHOW);
+    SetWindowPos(hwnd, NULL, g_log_prev_rect.left, g_log_prev_rect.top,
+                 g_log_prev_rect.right - g_log_prev_rect.left,
+                 g_log_prev_rect.bottom - g_log_prev_rect.top, SWP_NOZORDER);
+    if (g_setup) setup_refresh(hwnd);
+    else refresh_choices(hwnd);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
 static int layout_setup(HWND hwnd) {
     const int full = WIN_W - 2 * MARGIN;
     int y = BANNER_H + 22;
@@ -1450,7 +1790,9 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_CREATE: {
         /* Size the window to the layout, centred on the screen. */
-        RECT r = { 0, 0, S(WIN_W), S(layout(hwnd)) };
+        const int client_h = layout(hwnd);
+        create_log_controls(hwnd);
+        RECT r = { 0, 0, S(WIN_W), S(client_h) };
         AdjustWindowRect(&r, (DWORD)GetWindowLongW(hwnd, GWL_STYLE), FALSE);
         const int w = r.right - r.left, h = r.bottom - r.top;
         SetWindowPos(hwnd, NULL, (GetSystemMetrics(SM_CXSCREEN) - w) / 2,
@@ -1496,8 +1838,21 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         setup_refresh(hwnd);
         return 0;
     case WM_TIMER:
-        InvalidateRect(hwnd, NULL, FALSE);
+        if (wp == ID_TIMER_LOG) log_tick(hwnd);
+        else InvalidateRect(hwnd, NULL, FALSE);
         return 0;
+    case WM_SIZE:
+        if (g_log_view) log_layout(hwnd);
+        return 0;
+    case WM_CTLCOLOREDIT:
+        SetTextColor((HDC)wp, C_TEXT);
+        SetBkColor((HDC)wp, RGB(0x1B, 0x1E, 0x24));
+        return (LRESULT)g_log_edit_brush;
+    case WM_CTLCOLORSTATIC:
+        SetTextColor((HDC)wp, C_DIM);
+        SetBkColor((HDC)wp, C_BG);
+        SetBkMode((HDC)wp, OPAQUE);
+        return (LRESULT)g_bg;   /* opaque background: never let stale pixels show through */
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -1512,6 +1867,40 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return TRUE;
     case WM_COMMAND: {
         const int id = LOWORD(wp);
+        if (g_log_view) {
+            switch (id) {
+            case ID_LOG_BACK:
+            case ID_QUIT:
+            case IDCANCEL:          /* Esc returns to the settings/setup screen, not quit */
+                log_view_leave(hwnd);
+                return 0;
+            case ID_LOG_TAB_BUILD:
+            case ID_LOG_TAB_STDOUT:
+            case ID_LOG_TAB_STDERR:
+                if (g_log_source != id - ID_LOG_TAB_BUILD) {
+                    g_log_source = id - ID_LOG_TAB_BUILD;
+                    log_view_load_fresh(hwnd);
+                    for (int t = ID_LOG_TAB_BUILD; t <= ID_LOG_TAB_STDERR; t++)
+                        InvalidateRect(GetDlgItem(hwnd, t), NULL, FALSE);
+                }
+                return 0;
+            case ID_LOG_LATEST: {
+                g_log_follow = 1;
+                int end = GetWindowTextLengthW(g_log_edit);
+                SendMessageW(g_log_edit, EM_SETSEL, end, end);
+                SendMessageW(g_log_edit, EM_SCROLLCARET, 0, 0);
+                return 0;
+            }
+            case ID_LOG_FOLDER: {
+                wchar_t dir[MAXP];
+                if (g_log_source == 0) wcscpy(dir, g_base);
+                else join(dir, g_base, L"logs");
+                open_folder(dir);
+                return 0;
+            }
+            default: return 0;      /* ignore Edit notifications and hidden buttons (incl. Enter) */
+            }
+        }
         switch (id) {
         case ID_RES_720:    g_settings.scale = 1; break;
         case ID_RES_2K:     g_settings.scale = 2; break;
@@ -1536,7 +1925,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case ID_FPS:        g_settings.show_fps = !g_settings.show_fps; break;
         case ID_INTRO:      g_settings.skip_intro = !g_settings.skip_intro; break;
         case ID_SAVES:      open_folder(g_saves); break;
-        case ID_LOGS:       open_folder(g_logs); break;
+        case ID_LOGS:       log_view_enter(hwnd, 1); break;
         case ID_FOLDER: {
             if (g_building) return 0;
             HWND btn = GetDlgItem(hwnd, ID_FOLDER);
@@ -1586,12 +1975,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (!g_building && can_build()) build_start(hwnd);
             setup_refresh(hwnd);
             return 0;
-        case ID_BUILDLOG: {
-            wchar_t log[MAXP];
-            join(log, g_base, L"build.log");
-            ShellExecuteW(hwnd, L"open", exists(log) ? log : g_base, NULL, NULL, SW_SHOWNORMAL);
-            return 0;
-        }
+        case ID_BUILDLOG:   log_view_enter(hwnd, 0); return 0;
         case IDOK:                 /* Enter: Build on the setup screen, else Play */
             if (g_setup) {
                 SendMessageW(hwnd, WM_COMMAND, ID_BUILD, 0);
@@ -1616,6 +2000,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (stop_build_ok(hwnd)) DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        KillTimer(hwnd, ID_TIMER_LOG);
         PostQuitMessage(0);
         return 0;
     }
@@ -1679,6 +2064,10 @@ static int show_settings(HINSTANCE inst) {
     HFONT fonts[] = { g_f_title, g_f_sub, g_f_label, g_f_button, g_f_play, g_f_hint, g_f_arrow };
     for (size_t i = 0; i < sizeof fonts / sizeof fonts[0]; i++) DeleteObject(fonts[i]);
     if (g_banner) { DeleteObject(g_banner); g_banner = NULL; }
+    if (g_log_font) { DeleteObject(g_log_font); g_log_font = NULL; }
+    if (g_log_edit_brush) { DeleteObject(g_log_edit_brush); g_log_edit_brush = NULL; }
+    g_log_edit = NULL;
+    g_log_view = 0;
     g_hot = NULL;
     return g_setup ? g_build_ok : g_play;
 }
