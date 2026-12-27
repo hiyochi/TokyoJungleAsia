@@ -16,6 +16,7 @@ def main():
         "static int tj_title_save_probe_request("))
     source = r'''
 #include <windows.h>
+#include "tj_region.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,7 +90,7 @@ int main(void) {
     with tempfile.TemporaryDirectory(prefix="tj-title-save-probe-") as temp:
         cpp, exe = Path(temp) / "probe.cpp", Path(temp) / "probe.exe"
         cpp.write_text(source, encoding="utf-8")
-        subprocess.run([compiler, "-std=c++17", "-O2", "-D_CRT_SECURE_NO_WARNINGS",
+        subprocess.run([compiler, "-std=c++17", "-O2", "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(ROOT / "src"),
                         str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 

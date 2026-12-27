@@ -21,7 +21,9 @@ corrected source rewrites the same values.
 import re, struct, sys
 
 import os
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'ps3recomp', 'tools'))
+sys.path.insert(0, os.environ.get('PS3RECOMP_TOOLS') or
+                (os.path.join(os.environ['PS3RECOMP_DIR'], 'tools') if os.environ.get('PS3RECOMP_DIR')
+                 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'ps3recomp', 'tools')))
 from nid_database import get_default_db
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tj_region import addr  # noqa: E402

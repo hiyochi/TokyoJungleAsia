@@ -452,7 +452,7 @@ static void hle_sysutil_get_param_int(ppu_context* ctx) {
     switch (id) {
         case 0x101: val = 1; break;  // (kept as it was; the language id is 0x111 below)
         case 0x111: val = tj_system_language(); break;  // CELL_SYSUTIL_SYSTEMPARAM_ID_LANG
-        case 0x102: val = 0; break;  // CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN
+        case 0x112: val = tj_enter_button_assign(); break;  // CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN
         default: break;
     }
     if (val_ea) vm_write32(val_ea, (uint32_t)val);

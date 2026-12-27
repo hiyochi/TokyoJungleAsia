@@ -84,6 +84,7 @@ def check_prerequisites() -> bool:
         print("Supported releases (v1.00, no update):")
         print("  NPUA80523 (NA Digital)")
         print("  NPEA00275 (EU Digital; set TJ_REGION=EU)")
+        print("  NPHA80203 / BCAS20233 (Asia PSN/Disc; set TJ_REGION=AS)")
         return False
 
     # Check file size sanity (PS3 ELFs are typically several MB)

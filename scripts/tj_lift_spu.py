@@ -8,12 +8,15 @@ are the ones in ../ps3recomp/tools (with patches/ps3recomp/tj-build-fixes.patch)
 """
 from pathlib import Path
 import json
+import os
 import re
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ROOT.parent / "ps3recomp" / "tools"
+TOOLS = (Path(os.environ["PS3RECOMP_TOOLS"]) if os.environ.get("PS3RECOMP_TOOLS")
+         else Path(os.environ["PS3RECOMP_DIR"]) / "tools" if os.environ.get("PS3RECOMP_DIR")
+         else ROOT.parent / "ps3recomp" / "tools")
 IMAGES = ROOT / "generated" / "spu_images"
 OUT = ROOT / "generated" / "spu_lifted"
 WORK = ROOT / "generated" / "spu_work"

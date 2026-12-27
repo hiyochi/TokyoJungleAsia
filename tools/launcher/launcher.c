@@ -89,6 +89,8 @@ static const Language g_all_langs[] = {
     { L"DA", L"Dansk",                   14, LANG_DANISH },
     { L"NO", L"Norsk",                   15, LANG_NORWEGIAN },
     { L"PO", L"Polski",                  16, LANG_POLISH },
+    { L"CH", L"\x7E41\x9AD4\x4E2D\x6587",   10, LANG_CHINESE },   /* Traditional Chinese (Asia) */
+    { L"KO", L"\xD55C\xAD6D\xC5B4",          9, LANG_KOREAN },    /* Korean (Asia) */
 };
 #define MAX_LANGS (sizeof g_all_langs / sizeof g_all_langs[0])
 static const Language* g_langs[MAX_LANGS];  /* the ones in the game folder */
@@ -149,7 +151,7 @@ static const char k_setup_ps1[] =
     "    & powershell.exe @a\r\n"
     "    exit $LASTEXITCODE\r\n"
     "}\r\n"
-    "$repo = if ($env:TJ_REPO) { $env:TJ_REPO } else { 'https://github.com/sumeriangod/TokyoJungleRecomp.git' }\r\n"
+    "$repo = if ($env:TJ_REPO) { $env:TJ_REPO } else { 'https://github.com/hiyochi/TokyoJungleAsia.git' }\r\n"
     "function Stop-Setup($t) {\r\n"
     "    Write-Host \"progress 0 ERROR: $t\"\r\n"
     "    Add-Content -LiteralPath $log -Value \"ERROR: $t\"\r\n"
@@ -487,9 +489,20 @@ static void fill_round(HDC dc, const RECT* r, COLORREF fill, COLORREF line, int 
     DeleteObject(p);
 }
 
+/* Asian releases carry a disc SELF EBOOT.BIN and no tj.edat: no .rap needed. */
+static int needs_license(const wchar_t* release) {
+    return release && wcscmp(release, L"NPHA80203") && wcscmp(release, L"BCAS20233");
+}
+static int needs_edat(const wchar_t* release) {
+    return release && wcscmp(release, L"NPHA80203") && wcscmp(release, L"BCAS20233");
+}
 static const wchar_t* release_rap(const wchar_t* release) {
-    return release && !wcscmp(release, L"NPEA00275") ? L"EP9000-NPEA00275_00-00000020120613AR.rap"
-                                                     : L"UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap";
+    if (!needs_license(release)) return NULL;
+    return !wcscmp(release, L"NPEA00275") ? L"EP9000-NPEA00275_00-00000020120613AR.rap"
+                                          : L"UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap";
+}
+static int can_build(void) {
+    return g_release && (g_rap[0] || !needs_license(g_release));
 }
 
 /* The setup screen's labels, hints and progress bar (the buttons draw themselves). */
@@ -502,6 +515,8 @@ static void paint_setup(HDC mem, int m, int w) {
             !g_game[0] ? L"The folder you extracted from your PKG, with PARAM.SFO and USRDIR inside."
             : bad_folder ? L"Not Tokyo Jungle: choose the folder with PARAM.SFO and USRDIR inside."
             : !wcscmp(g_release, L"NPEA00275") ? L"European release (NPEA00275)."
+            : !wcscmp(g_release, L"NPHA80203") ? L"Asian PSN release (NPHA80203)."
+            : !wcscmp(g_release, L"BCAS20233") ? L"Asian disc release (BCAS20233)."
                                                : L"North American release (NPUA80523).", one);
 
     wchar_t rap_hint[160];
@@ -509,6 +524,8 @@ static void paint_setup(HDC mem, int m, int w) {
         swprintf(rap_hint, 160, wcsstr(g_rap, L"\\dev_hdd0\\home\\")
                  ? L"Found in RPCS3: it unlocks your copy for the build."
                  : L"Found: it unlocks your copy for the build.");
+    else if (g_release && !needs_license(g_release))
+        swprintf(rap_hint, 160, L"Not needed for the Asian release: its EBOOT decrypts without a license.");
     else if (g_release)   /* the button names the file */
         swprintf(rap_hint, 160, L"Not found. RPCS3 keeps it in dev_hdd0\\home\\00000001\\exdata.");
     else swprintf(rap_hint, 160, L"Your copy's .rap file.");
@@ -601,7 +618,8 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
                    !off && (hot || down) ? C_PANEL_HOT : C_PANEL, S(10));
         const wchar_t* rap_name = wcsrchr(g_rap, L'\\');
         wchar_t add_rap[96];
-        if (g_release) swprintf(add_rap, 96, L"Add %ls\x2026", release_rap(g_release));
+        if (!needs_license(g_release)) wcscpy(add_rap, L"License not required");
+        else if (release_rap(g_release)) swprintf(add_rap, 96, L"Add %ls\x2026", release_rap(g_release));
         else wcscpy(add_rap, L"Add your license file (.rap)\x2026");
         const wchar_t* text = id == ID_FOLDER
             ? (g_game[0] ? g_game : L"Choose the extracted game folder\x2026")
@@ -683,24 +701,45 @@ static void add(HWND parent, int id, int x, int y, int w, int h) {
 
 /* ---- setup screen: game folder, license, build ---------------------------- */
 
-/* L"NPUA80523" or L"NPEA00275" when dir is an extracted Tokyo Jungle (PARAM.SFO and
- * USRDIR\EBOOT.BIN), else NULL. The build checks the version (v1.00) itself. */
-static const wchar_t* game_release(const wchar_t* dir) {
-    wchar_t p[MAXP];
+/* Title ID string from a PARAM.SFO path, or NULL when it isn't a supported release. */
+static const wchar_t* sfo_release_id(const wchar_t* sfo_path) {
     char sfo[4096];
     DWORD n = 0;
-    swprintf(p, MAXP, L"%ls\\USRDIR\\EBOOT.BIN", dir);
-    if (!dir[0] || !exists(p)) return NULL;
-    swprintf(p, MAXP, L"%ls\\PARAM.SFO", dir);
-    HANDLE f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    HANDLE f = CreateFileW(sfo_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return NULL;
     ReadFile(f, sfo, sizeof sfo, &n, NULL);
     CloseHandle(f);
     for (DWORD i = 0; i + 9 <= n; i++) {
         if (!memcmp(sfo + i, "NPUA80523", 9)) return L"NPUA80523";
         if (!memcmp(sfo + i, "NPEA00275", 9)) return L"NPEA00275";
+        if (!memcmp(sfo + i, "NPHA80203", 9)) return L"NPHA80203";
+        if (!memcmp(sfo + i, "BCAS20233", 9)) return L"BCAS20233";
     }
     return NULL;
+}
+
+/* Accept an ISO extraction's outer folder (holding PS3_GAME) in place too:
+ * rewrites dir in place to dir\PS3_GAME when the inner folder holds the game. */
+static void normalize_game_dir(wchar_t* dir) {
+    wchar_t p[MAXP], inner[MAXP];
+    if (!dir[0]) return;
+    join(p, dir, L"USRDIR");
+    if (exists(p)) return;
+    join(inner, dir, L"PS3_GAME");
+    join(p, inner, L"USRDIR");
+    if (exists(p)) wcscpy(dir, inner);
+}
+
+static const wchar_t* game_release(const wchar_t* dir) {
+    wchar_t p[MAXP], norm[MAXP];
+    if (!dir[0]) return NULL;
+    wcsncpy(norm, dir, MAXP - 1);
+    norm[MAXP - 1] = 0;
+    normalize_game_dir(norm);
+    swprintf(p, MAXP, L"%ls\\USRDIR\\EBOOT.BIN", norm);
+    if (!exists(p)) return NULL;
+    swprintf(p, MAXP, L"%ls\\PARAM.SFO", norm);
+    return sfo_release_id(p);
 }
 
 /* Whether engine\ was built from this launcher's version of the code: engine\version.txt,
@@ -786,7 +825,7 @@ static void rap_from_shortcuts(const wchar_t* dir, const wchar_t* name, int dept
 static void find_rap(void) {
     wchar_t dirs[3][MAXP], pattern[MAXP];
     g_rap[0] = 0;
-    if (!g_release) return;
+    if (!g_release || !needs_license(g_release)) return;
     wcscpy(dirs[0], g_game);
     wcscpy(dirs[1], g_game);
     wchar_t* slash = wcsrchr(dirs[1], L'\\');
@@ -828,12 +867,13 @@ static void setup_refresh(HWND hwnd) {
     g_release = game_release(g_game);
     find_rap();
     EnableWindow(GetDlgItem(hwnd, ID_FOLDER), !g_building);
-    EnableWindow(GetDlgItem(hwnd, ID_RAP), !g_building && g_release);
-    EnableWindow(GetDlgItem(hwnd, ID_BUILD), !g_building && g_release && g_rap[0]);
+    EnableWindow(GetDlgItem(hwnd, ID_RAP), !g_building && needs_license(g_release));
+    EnableWindow(GetDlgItem(hwnd, ID_BUILD), !g_building && can_build());
     wchar_t text[MAXP + 32];
     swprintf(text, MAXP + 32, L"Game folder: %ls", g_game[0] ? g_game : L"not chosen");
     SetWindowTextW(GetDlgItem(hwnd, ID_FOLDER), text);
-    swprintf(text, MAXP + 32, L"License: %ls", g_rap[0] ? g_rap : L"not found");
+    if (g_release && !needs_license(g_release)) wcscpy(text, L"License: not required for this release");
+    else swprintf(text, MAXP + 32, L"License: %ls", g_rap[0] ? g_rap : L"not found");
     SetWindowTextW(GetDlgItem(hwnd, ID_RAP), text);
     for (int id = ID_FOLDER; id <= ID_BUILDLOG; id++) InvalidateRect(GetDlgItem(hwnd, id), NULL, FALSE);
     InvalidateRect(hwnd, NULL, FALSE);
@@ -1068,7 +1108,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                      (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, SWP_NOZORDER);
         if (g_setup) {
             setup_refresh(hwnd);
-            SetFocus(GetDlgItem(hwnd, g_release && g_rap[0] ? ID_BUILD : ID_FOLDER));
+            SetFocus(GetDlgItem(hwnd, can_build() ? ID_BUILD : ID_FOLDER));
         } else {
             refresh_choices(hwnd);
             SetFocus(GetDlgItem(hwnd, ID_PLAY));
@@ -1152,6 +1192,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             wchar_t path[MAXP];
             if (!g_building && pick_path(hwnd, 1, path)) {
                 wcscpy(g_game, path);
+                normalize_game_dir(g_game);
                 join(g_art, g_game, L"PIC1.PNG");     /* the banner follows the folder */
                 if (g_banner) DeleteObject(g_banner);
                 g_banner = load_banner(g_art, S(WIN_W), S(BANNER_H));
@@ -1172,7 +1213,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         case ID_BUILD:
-            if (!g_building && g_release && g_rap[0]) build_start(hwnd);
+            if (!g_building && can_build()) build_start(hwnd);
             setup_refresh(hwnd);
             return 0;
         case ID_BUILDLOG: {
@@ -1290,9 +1331,14 @@ static int already_built(const wchar_t* game) {
     if (!g_commit[0] || g_rebuild) return 0;
     wchar_t engine[MAXP], p[MAXP], q[MAXP];
     join(engine, g_base, L"engine");
-    const wchar_t* need[] = { L"tokyojungle.exe", L"input\\EBOOT.ELF", L"input\\PARAM.SFO", L"tj.edat" };
+    const wchar_t* need[] = { L"tokyojungle.exe", L"input\\EBOOT.ELF", L"input\\PARAM.SFO" };
     for (size_t i = 0; i < sizeof need / sizeof need[0]; i++) {
         join(p, engine, need[i]);
+        if (!exists(p)) return 0;
+    }
+    join(p, engine, L"input\\PARAM.SFO");
+    if (needs_edat(sfo_release_id(p))) {
+        join(p, engine, L"tj.edat");
         if (!exists(p)) return 0;
     }
     if (!engine_current(engine)) return 0;
@@ -1310,6 +1356,7 @@ static int prepare(const wchar_t* game) {
         wcsncpy(g, game, MAXP - 1);
         g[MAXP - 1] = 0;
         strip_trailing_slashes(g);  /* "C:\x\" would end the quoted argument early */
+        normalize_game_dir(g);
     }
     if (already_built(g)) {
         static const char msg[] = "progress 1 Already built\n";
@@ -1428,6 +1475,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         strip_trailing_slashes(game_dir);
         if (is_absolute(game_dir)) wcscpy(game, game_dir);
         else join(game, g_base, game_dir);
+        normalize_game_dir(game);
         join(tmp, game, L"USRDIR");
         const int game_ok = exists(tmp);
         if (built && game_ok) break;
@@ -1478,7 +1526,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
      * player's game folder (tj-edat-file.patch reads it from there). */
     wchar_t edat[MAXP];
     join(edat, engine, L"tj.edat");
-    if (exists(edat)) SetEnvironmentVariableW(L"TJ_EDAT_FILE", edat);
+    SetEnvironmentVariableW(L"TJ_EDAT_FILE", exists(edat) ? edat : NULL);
+    {
+        wchar_t eb[8];
+        GetPrivateProfileStringW(L"game", L"enter_button", L"0", eb, 8, g_ini);
+        if (eb[0] == L'0' || eb[0] == L'1') {
+            wchar_t enter_v[8] = { eb[0], L'\0' };
+            SetEnvironmentVariableW(L"TJ_ENTER_BUTTON_ASSIGN", enter_v);
+        }
+    }
 
     static const wchar_t* recommended[][2] = {
         { L"TJ_AUDIO_BUFFER_MS", L"60" },       { L"TJ_AUDIO_MMCSS", L"1" },

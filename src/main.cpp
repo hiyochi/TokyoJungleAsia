@@ -182,6 +182,7 @@ extern "C" int ppu_fs_guest_to_host(const char* guest, char* out, size_t cap);
 extern "C" void cellfs_set_root_path(const char* root);
 extern "C" void cellfs_add_path_mapping(const char* ps3_prefix, const char* host_path);
 extern "C" void cellGame_init_from_paramsfo(const char* sfo_path);
+extern "C" const char* cellGame_get_title_id(void);
 extern "C" int32_t sceNpDrmIsAvailable(const uint8_t* k_licensee, const char* drm_path);
 #define TJ_FONT_LIBRARY_EA 0x03F00000u
 
@@ -758,7 +759,7 @@ static void tj_cellSailCompleteStoppedPlayback(uint32_t player_ea,
      * completion state once no further frames can arrive. The USA ELF's fixed
      * TOC owns the fade singleton pointer at +0x1328. */
     constexpr uint32_t tj_toc_ea = 0x00359220u;
-    const uint32_t fade_ea = vm_read32(tj_toc_ea + 0x1328u);
+    const uint32_t fade_ea = vm_read32(tj_toc_ea + TJ_TOC_OFF(0x1328u));
     if (fade_ea) {
         const uint8_t old_done = vm_read8(fade_ea + 0x2Cu);
         vm_write8(fade_ea + 0x2Cu, 1);
@@ -794,7 +795,7 @@ static int64_t tj_sys_ppu_thread_join(ppu_context* ctx)
      * 001EFC5C return hook, so their movies otherwise wait forever after EOS.
      * Observe successful completion of the real join; unrelated joins and
      * failed waits must not release the movie/loader completion latch. */
-    const bool scene_loader_join = ctx->lr == 0x001F0EBCu;
+    const bool scene_loader_join = ctx->lr == TJ_ADDR(0x001F0EBCu);
     const int64_t result = sys_ppu_thread_join(ctx);
     if (result == CELL_OK && scene_loader_join)
         tj_cellSailCompleteNoMediaAfterLoad();
@@ -2978,6 +2979,25 @@ int main(int argc, char* argv[])
         cellfs_add_path_mapping("/dev_hdd0/game/" TJ_TITLE_ID "/", "");
         cellfs_add_path_mapping("/app_home/", "");
         cellGame_init_from_paramsfo("input/PARAM.SFO");
+#if defined(TJ_REGION_AS)
+        /* The Asia disc (BCAS20233) checks its HDD game-data directory under
+         * NPHA80203; map every title id of the release onto the extracted root
+         * so the disc-install flow is skipped (see tj-asia.patch). */
+        cellfs_add_path_mapping("/dev_hdd0/game/NPHA80203/", "");
+        cellfs_add_path_mapping("/dev_hdd0/game/BCAS20233/", "");
+        if (const char* sfo_tid = cellGame_get_title_id(); sfo_tid && *sfo_tid) {
+            char prefix[64];
+            snprintf(prefix, sizeof prefix, "/dev_hdd0/game/%s/", sfo_tid);
+            cellfs_add_path_mapping(prefix, "");
+        }
+        if (!getenv("PS3_HDD_GAME_ALIASES")) {
+#ifdef _WIN32
+            _putenv_s("PS3_HDD_GAME_ALIASES", "NPHA80203,BCAS20233");
+#else
+            setenv("PS3_HDD_GAME_ALIASES", "NPHA80203,BCAS20233", 0);
+#endif
+        }
+#endif
         printf("[TJ] VFS root=\"%s\" (package/disc roots configured)\n", vfs);
     }
 

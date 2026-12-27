@@ -2,17 +2,22 @@
 from pathlib import Path
 import argparse
 import hashlib
+import os
 import struct
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tj_region import addr, tr  # noqa: E402  (US addresses below, shifted for TJ_REGION=EU)
+import tj_region  # noqa: E402
+from tj_region import addr, tr  # noqa: E402  (US addresses below, shifted for TJ_REGION)
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = Path(__file__).resolve().parents[2] / "ps3recomp" / "tools"
+TOOLS = Path(os.environ.get("PS3RECOMP_TOOLS") or (Path(os.environ["PS3RECOMP_DIR"]) / "tools"
+            if os.environ.get("PS3RECOMP_DIR") else Path(__file__).resolve().parents[2] / "ps3recomp" / "tools"))
 ELF = Path(__file__).resolve().parents[1] / "input" / "EBOOT.ELF"
 START, END = addr(0x1F8C4C), addr(0x1F8CCC)
-ORIGINAL_HASH = "bfb0087c4e776fa9130330322ce845cf4af569c53fa764d6f660753a536d36fa"
+ORIGINAL_HASH = ("26f5ad56dd06dabbb6037ffadefee56e801ed74568ef9c1a30ec63b5352ef3d8"
+                 if tj_region.REGION == "AS" else
+                 "bfb0087c4e776fa9130330322ce845cf4af569c53fa764d6f660753a536d36fa")
 STUB = tr(b"void func_001F8C4C(ppu_context* ctx) { /* OVERRIDE: lv2 wait-for-state spin (sys_timer_usleep + poll) */ ctx->gpr[3] = 0; }")
 
 

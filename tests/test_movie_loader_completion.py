@@ -22,6 +22,7 @@ def main():
     registered = "lv2_syscall_register(&g_lv2_syscalls, SYS_PPU_THREAD_JOIN, tj_sys_ppu_thread_join);" in text
     source = r'''
 #include <atomic>
+#include "tj_region.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -112,7 +113,7 @@ int main() {
     with tempfile.TemporaryDirectory(prefix="tj-movie-loader-") as temp:
         cpp, exe = Path(temp) / "loader.cpp", Path(temp) / "loader.exe"
         cpp.write_text(source, encoding="utf-8")
-        subprocess.run([compiler, "-std=c++17", "-O2", str(cpp), "-o", str(exe)], check=True)
+        subprocess.run([compiler, "-std=c++17", "-O2", "-I" + str(ROOT / "src"), str(cpp), "-o", str(exe)], check=True)
         result = subprocess.run([str(exe)], text=True, capture_output=True)
         print(result.stdout, end="")
         if result.returncode:

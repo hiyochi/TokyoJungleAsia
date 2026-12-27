@@ -3,7 +3,7 @@
 ## Game Information
 
 - **Title:** Tokyo Jungle
-- **Game IDs:** NPUA80523 (NA), BCAS20219 (JP), NPEA00421 (EU)
+- **Game IDs:** NPUA80523 (NA PSN), NPEA00275 (EU PSN), NPHA80203 (Asia PSN) / BCAS20233 (Asia disc, same EBOOT), BCAS20219 (JP disc)
 - **Content ID:** UP9000-NPUA80523_00-TOKYOJUNGLE00001
 - **Developer:** Crispy's / Japan Studio
 - **Engine:** Unknown / proprietary

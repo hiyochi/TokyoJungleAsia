@@ -46,3 +46,37 @@ sha256sum -c path/to/docs/GAME_INPUT_usa-extracted.sha256
 ```
 
 The list file itself has SHA-256 `5da0aa53192ffa401593385ab8bcc415d6215c384fe659b65934ade811fa256f`.
+
+## Asian release (`NPHA80203` PSN / `BCAS20233` disc, `APP_VER 01.00`)
+
+The Asian release (`TJ_REGION=AS`) has `lang/CH` (Traditional Chinese) and `lang/KO` (Korean)
+data under `USRDIR/DATA` (`region/ASIA`), and **no `tj.edat`**. Its `EBOOT.BIN` is a disc SELF
+(`c7624ac8…`) that RPCS3 decrypts **without a `.rap`**; the PSN data folder's `TITLE_ID` is
+`NPHA80203` while disc media is `BCAS20233`, and both share the same decrypted `EBOOT.ELF`
+and the embedded save directory prefix `BCAS20233-AUTO-`.
+
+Verified from the local disc ISO `Tokyo Jungle (Asia) (Zh,Ko).iso`:
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| `Tokyo Jungle (Asia) (Zh,Ko).iso` (source disc ISO) | 2,342,518,784 | `111b0fa64431d944f4fd02c7983f666a9adb8d2d01f66d5d0e5803997e13f3d2` |
+| `PS3_GAME/USRDIR/EBOOT.BIN` (encrypted disc SELF) | 3,878,904 | `c7624ac80a1f9301c951f637bb95e87aac69e9c523003428b656607269e591d9` |
+| `EBOOT.ELF` (decrypted; the binary that is recompiled) | 3,876,472 | `3bd39981ea90e504e29276855c3abc8a0dbf697ba4d7d3cd49547c70b44236c3` |
+| `PS3_GAME/PARAM.SFO` (`BCAS20233`, `APP_VER 01.00`) | 1,040 | `91fd535a57725376b5940c022533cd2b8580cdef74b461f1d52a50d909ffa706` |
+
+Also verified from the second Asian disc image `NPHA80203.iso` (Chinese title `港版-東京叢林[動作類]`,
+2,088,239,104 bytes, ISO SHA-256 `cd56c3b24cdd9b8c30c71b2f468fa02b24a54282732e7230fd641ca2e3f4ece4`):
+
+- `PS3_GAME/USRDIR/EBOOT.BIN`: same `c7624ac80a1f9301c951f637bb95e87aac69e9c523003428b656607269e591d9` (decrypts to the same `3bd39981…` `EBOOT.ELF`).
+- `PS3_GAME/PARAM.SFO` (`TITLE_ID BCAS20233`, `APP_VER 01.00`, 1,040 bytes): `fd2ff36d89a369c93f9060e2d4eae045085942131fc0097427f9b0be3c1ae8a6`.
+
+Despite the `NPHA80203.iso` file name, its `PS3_GAME/PARAM.SFO` carries `TITLE_ID BCAS20233`;
+both Asian Title IDs are accepted and map to `TJ_REGION=AS`. Other Asia `PARAM.SFO` layouts
+(`TITLE_ID NPHA80203`) are accepted too as long as the decrypted `EBOOT.ELF` matches the SHA-256 above. The 18 embedded SPU images are byte-identical
+to the NA release and sit `0x580` bytes earlier in the file.
+
+To extract `PS3_GAME` from the ISO without third-party tools (Python 3.10+, stdlib only):
+
+```bash
+python -I scripts/extract_iso.py "Tokyo Jungle (Asia) (Zh,Ko).iso" gamedata/Asia
+```

@@ -15,6 +15,24 @@ Every result here comes from someone actually playing the game, not from a scrip
 | 2026-10-13 | ~14 min full run | No freeze; game saved during play |
 | **2026-10-14** | **2 h 10 min, 102 in-game years** | **30.0 FPS average, 99.7% of frames on time, no crash or freeze** |
 
+### Asian release checks (`NPHA80203` / `BCAS20233`, `TJ_REGION=AS`) — 2026-12-28
+
+Scripted verification runs (key-driven sessions with window captures and log inspection,
+not a long human play-through), from `Tokyo Jungle (Asia) (Zh,Ko).iso` (`BCAS20233`, v1.00):
+
+| Check | Result |
+|-------|--------|
+| ISO extraction & decryption (`scripts/extract_iso.py` + RPCS3 `--decrypt`, no `.rap`) | `EBOOT.ELF` SHA-256 `3bd39981…`, `fix_import_slots.py` 318 names resolved (58 slots already right, 0 unknown), 18/18 SPU fingerprints matched and lifted/fused, `post_lift.py` 25/25 hooks applied |
+| Address map (`tests/test_asia_region.py`) | All 578 vector-compare PCs map to the exact compare instruction and registers on the Asian ELF; Python and C tables match; `TJ_REGION_AS` `cellMsgDialog` semantics test passes |
+| End-to-end build (`scripts/tj_build_all.ps1`) | Two clean builds (incl. fresh `ps3recomp` at `d7fff845` + 15 patches) produced `engine\tokyojungle.exe` and `TokyoJungle.exe`; `TokyoJungle.exe -play` started the game and exited cleanly (`rc=0`) |
+| Boot, title and Survival (`TJ_SYSTEM_LANGUAGE=10`) | Booted to title at 60 FPS, loaded `lang/CH` data, intro CG rendered Chinese subtitle "人類，消失了。", Survival tutorial (`教學模式`) and playable city gameplay ran at ~57–60 FPS with no model spikes (18 lifted SPU programs working) and `cellFont` Chinese objective text ("在不被狼發現的情況下移動到指定的地點") rendered cleanly via `msjh.ttc` |
+| Confirm button (`○`/`×`) | Cross (`Space`) did not confirm on the main menu; Circle (`F`) confirmed into Survival — native Asian `○` confirm |
+| Korean (`TJ_SYSTEM_LANGUAGE=9`) | Loaded `lang/KO` (`clg_txtHAN.pac`); Hangul `cellFont` objective text ("늑대에게 들키지 말고 지정된 포인트까지 이동하라.") rendered cleanly via the `malgun.ttf` companion face |
+| Saves and runtime errors | `BCAS20233-AUTO-` first save created atomically (`SYS-DATA` 228,832 bytes + `ICON0.PNG` + `PARAM.SFO`); zero `failed to sync file`, zero `cellMsgDialogClose` retry loop and zero unimplemented-import errors across sessions; graceful `WM_CLOSE` exits with code 0 |
+| Launcher (`TokyoJungle.exe`) | Normal settings screen shows `PIC1.PNG` and `繁體中文` in the language selector; setup screen labels the disc `Asian disc release (BCAS20233).`, disables the `.rap` row ("License not required") and enables **Build the game** without a `.rap` |
+
+Long multi-year Survival runs, Story mode completion and v1.01 updated binaries were not tested on the Asian build.
+
 Between the hands-on runs, every build was also checked with an automated hidden
 run: boot, menus, into Survival, frame rate and error checks.
 

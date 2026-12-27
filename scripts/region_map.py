@@ -19,7 +19,8 @@ import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.environ["TJ_REGION"] = "EU"
+# Defaults to EU; TJ_REGION=AS also works (e.g. check with the Asian ELF as target).
+os.environ["TJ_REGION"] = os.environ.get("TJ_REGION", "EU")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import tj_region  # noqa: E402
 

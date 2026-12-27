@@ -12,7 +12,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # =============================================================================
 # ps3recomp runtime
 # =============================================================================
+if(DEFINED ENV{PS3RECOMP_DIR} AND NOT "$ENV{PS3RECOMP_DIR}" STREQUAL "")
+set(PS3RECOMP_DIR "$ENV{PS3RECOMP_DIR}" CACHE PATH "Path to ps3recomp")
+else()
 set(PS3RECOMP_DIR "${CMAKE_SOURCE_DIR}/../ps3recomp" CACHE PATH "Path to ps3recomp")
+endif()
 
 if(NOT EXISTS "${PS3RECOMP_DIR}/CMakeLists.txt")
     message(FATAL_ERROR
@@ -64,13 +68,13 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TJ_SMAA_DIR}/S
 target_include_directories(ps3recomp_runtime PRIVATE "${CMAKE_BINARY_DIR}/tj_smaa" "${TJ_SMAA_DIR}")
 target_compile_definitions(ps3recomp_runtime PRIVATE TJ_SMAA)
 
-# Game release: US = NPUA80523 (North America), EU = NPEA00275 (Europe). The port's
-# hand-written guest addresses are the US ones; src/tj_region.h shifts them for EU (TJ_ADDR)
+# Game release: US = NPUA80523, EU = NPEA00275, AS = NPHA80203 / BCAS20233. The port's
+# hand-written guest addresses are the US ones; src/tj_region.h shifts them for EU/AS (TJ_ADDR)
 # and is force-included (/FI for clang-cl/MSVC, -include for zig) in the runtime and the game.
-set(TJ_REGION "US" CACHE STRING "Game release: US (NPUA80523) or EU (NPEA00275)")
-set_property(CACHE TJ_REGION PROPERTY STRINGS US EU)
-if(NOT TJ_REGION MATCHES "^(US|EU)$")
-    message(FATAL_ERROR "TJ_REGION must be US or EU, not ${TJ_REGION}")
+set(TJ_REGION "US" CACHE STRING "Game release: US (NPUA80523), EU (NPEA00275) or AS (NPHA80203/BCAS20233)")
+set_property(CACHE TJ_REGION PROPERTY STRINGS US EU AS)
+if(NOT TJ_REGION MATCHES "^(US|EU|AS)$")
+    message(FATAL_ERROR "TJ_REGION must be US, EU or AS, not ${TJ_REGION}")
 endif()
 if(MSVC)
     set(TJ_REGION_INCLUDE "$<$<COMPILE_LANGUAGE:C,CXX>:/FI${CMAKE_SOURCE_DIR}/src/tj_region.h>")
@@ -81,6 +85,8 @@ endif()
 target_compile_options(ps3recomp_runtime PRIVATE ${TJ_REGION_INCLUDE})
 if(TJ_REGION STREQUAL "EU")
     target_compile_definitions(ps3recomp_runtime PRIVATE TJ_REGION_EU)
+elseif(TJ_REGION STREQUAL "AS")
+    target_compile_definitions(ps3recomp_runtime PRIVATE TJ_REGION_AS)
 endif()
 
 # =============================================================================
@@ -397,6 +403,8 @@ target_compile_definitions(tokyojungle PRIVATE PS3RECOMP_SPU_MAIN_WRITE_GATE)
 target_compile_options(tokyojungle PRIVATE ${TJ_REGION_INCLUDE})
 if(TJ_REGION STREQUAL "EU")
     target_compile_definitions(tokyojungle PRIVATE TJ_REGION_EU)
+elseif(TJ_REGION STREQUAL "AS")
+    target_compile_definitions(tokyojungle PRIVATE TJ_REGION_AS)
 endif()
 
 if(PS3RECOMP_BUILD_TESTS)

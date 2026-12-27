@@ -10,8 +10,11 @@ emulated at run time.
 
 ![Tokyo Jungle running natively, the title screen](assets/title-screen.gif)
 
-- **Both PSN releases**: North America and Europe, with the European release's 13 languages
+- **US and European PSN releases**: North America and Europe, with the European release's 13 languages
   (Italian, French, German, Spanish...) and a language choice for both
+- **Asian release (this fork)**: Asian PSN (`NPHA80203`) and Asian disc (`BCAS20233`) v1.00, with
+  Traditional Chinese and Korean text, CJK font fallback plus a Korean glyph companion face, and
+  no `.rap` license file or `tj.edat` needed
 - **60 FPS, 2K and 4K**, with SMAA or FXAA smoothing and an FPS counter
 - **PC controls**: keyboard, mouse buttons, Xbox and PlayStation controllers, remappable in the
   game; menus show your keys instead of PS3 buttons
@@ -32,9 +35,10 @@ the port started by [sp00nznet](https://github.com/sp00nznet), and is now develo
 
 ## Play it
 
-You need Windows 10/11 (64-bit), about 10 GB free, and **your own copy** of Tokyo Jungle with its
-license file (`.rap`): the North American (`NPUA80523`) or the European (`NPEA00275`) PSN release,
-v1.00 (without the 1.01 update).
+You need Windows 10/11 (64-bit), about 10 GB free, and **your own copy** of Tokyo Jungle, v1.00
+(without the 1.01 update): the North American (`NPUA80523`) or European (`NPEA00275`) PSN release
+with its license file (`.rap`), or the Asian release (`NPHA80203` PSN / `BCAS20233` disc), whose
+disc `EBOOT.BIN` decrypts through RPCS3 **without a `.rap`** and has no `tj.edat`.
 
 Download `TokyoJungle-Recomp-<version>-Windows-x64.zip` from the
 [latest release](https://github.com/sumeriangod/TokyoJungleRecomp/releases/latest) and unzip it in a
@@ -47,7 +51,7 @@ new folder. Then:
    `TokyoJungle.exe`, or in RPCS3 if you play the game there (see
    [Troubleshooting](#troubleshooting)); otherwise add it with the button:
    `UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap` (North America) or
-   `EP9000-NPEA00275_00-00000020120613AR.rap` (Europe).
+   `EP9000-NPEA00275_00-00000020120613AR.rap` (Europe). The Asian release skips this step.
 4. **Build the game** and wait. The first build takes **5–30 minutes**; the window shows the step
    it is on. When it's done, the normal [launcher window](#the-launcher) appears: pick the
    resolution and press **Play**.
@@ -60,6 +64,19 @@ and settings stay.
 game folder (put the `.rap` inside it). The launcher runs the same build on its setup screen, and Play
 opens the game's own launcher window. In RecompLauncher's big-picture mode the game starts straight
 away in full screen, with the choices last saved in that window.
+
+**Building directly from an ISO or PowerShell (this fork):** from the repository root you can pass
+a PS3 disc `.iso` straight to the build script — it extracts `PS3_GAME` with `scripts/extract_iso.py`
+(standard-library Python only) into `gamedata\<iso name>` and builds without needing a `.rap`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
+    -Root (Get-Location) -Iso "Tokyo Jungle (Asia) (Zh,Ko).iso" -Rpcs3 <path-to-rpcs3.exe-or-folder>
+```
+
+`-Game <folder>` also accepts an extracted game folder (any name), a `PS3_GAME` folder, or a parent
+folder containing `PS3_GAME`. For this Fork's repository URL the setup script clones
+`hiyochi/TokyoJungleAsia` (override with `TJ_REPO`).
 
 **If something goes wrong,** press **Build log** (a build problem) or **Logs** (a game problem), and
 see [Troubleshooting](#troubleshooting). Still stuck?
@@ -100,7 +117,7 @@ opens a window before the game, with your copy's own `PIC1.PNG` art on top:
 |---|---|
 | **Resolution** | 1280×720 (the PS3's, lighter) · 2560×1440 (2K, sharper; on a 1080p screen it acts as supersampling) · 3840×2160 (4K, full screen; listed only on a monitor with at least 3840×2160 pixels). See [Resolution and smoothing](#resolution-and-smoothing). |
 | **Display** | Window · Full screen (any monitor) |
-| **Language** | The languages your copy has: English, French, Spanish, Portuguese (North America); English, French, German, Italian, Spanish, Dutch, Portuguese, Russian, Finnish, Swedish, Danish, Norwegian, Polish (Europe). Starts on your Windows language when the game has it. |
+| **Language** | The languages your copy has: English, French, Spanish, Portuguese (North America); English, French, German, Italian, Spanish, Dutch, Portuguese, Russian, Finnish, Swedish, Danish, Norwegian, Polish (Europe); Traditional Chinese (`lang/CH`) and Korean (`lang/KO`) (Asia). Starts on your Windows language when the game has it. |
 | **Show the FPS counter** | Frames per second in the top-left corner. In the game, **F1** (Options) turns it on and off too; both places keep the same choice. |
 | **Skip the intro** | Goes straight to the title screen, without the logos and the title animation. Also in the game's Options (**F1**). |
 | **Start the game directly next time** | Skips the window. Hold **Shift** while opening it to see the window again. |
@@ -181,10 +198,12 @@ set to PS3 always keeps the original ones. The pause menu's own Controls page st
 | Problem | What to do |
 |---|---|
 | The build stops with an error | Press **Build log** and read its last lines. Press **Build the game** again after fixing it; finished steps are skipped. |
-| "the license is missing" | Put your `.rap` in the game folder, or add it with the button. If you play the game on RPCS3, RPCS3 keeps it in its `dev_hdd0\home\00000001\exdata` folder; the launcher finds it there by itself when RPCS3 is in `C:\Emulator\PS3`, `Program Files\RPCS3` or Scoop, or has a shortcut named RPCS3 on the Desktop or in the Start menu. |
+| "the license is missing" (US/EU only; Asian releases never need a `.rap`) | Put your `.rap` in the game folder, or add it with the button. If you play the game on RPCS3, RPCS3 keeps it in its `dev_hdd0\home\00000001\exdata` folder; the launcher finds it there by itself when RPCS3 is in `C:\Emulator\PS3`, `Program Files\RPCS3` or Scoop, or has a shortcut named RPCS3 on the Desktop or in the Start menu. |
 | "has no USRDIR\EBOOT.BIN and PARAM.SFO" | Choose the extracted game folder itself, the one with `PARAM.SFO` and `USRDIR` inside. |
-| "RPCS3 did not decrypt the EBOOT" | The `.rap` isn't this copy's license (`UP9000-NPUA80523_00-TOKYOJUNGLE00001` or `EP9000-NPEA00275_00-00000020120613AR`). |
-| "the decrypted EBOOT is not the supported one" | A different game version: only v1.00 of `NPUA80523` or `NPEA00275` is supported, without the 1.01 update. |
+| "RPCS3 did not decrypt the EBOOT" | US/EU: the `.rap` isn't this copy's license (`UP9000-NPUA80523_00-TOKYOJUNGLE00001` or `EP9000-NPEA00275_00-00000020120613AR`). Asia: pass the v1.00 Asian copy's `EBOOT.BIN` (its disc SELF needs no `.rap`). |
+| "the decrypted EBOOT is not the supported one" | A different game version: supported are v1.00 of `NPUA80523`, `NPEA00275` and Asian `NPHA80203`/`BCAS20233` without updates. |
+| Chinese/Korean text missing or blank | The Asian build tries `msjh.ttc` / `msyh.ttc` / `simsun.ttc` and a `malgun.ttf` Hangul fallback. Set `TJ_FONT_FILE` (and optionally `TJ_FONT_HANGUL_FILE`) to a Windows `.ttf`/`.ttc` path or font file name. |
+| Confirm button (`○` vs `×`) wrong in a prompt | Asia defaults to `○` confirm (`TJ_ENTER_BUTTON_ASSIGN=0`). Set `[game] enter_button=1` in `launcher.ini` or `TJ_ENTER_BUTTON_ASSIGN=1` for `×` confirm. |
 | Movies are skipped | `engine\ffmpeg.exe` is missing; build again with `TokyoJungle.exe --rebuild`. |
 | The controller does nothing | Click the game window once (input only goes to the focused window). |
 | Anything else | Logs of the last session are in `logs\stdout.log` and `logs\stderr.log`; [open an issue](https://github.com/sumeriangod/TokyoJungleRecomp/issues/new/choose) with them. |
@@ -200,11 +219,20 @@ To rebuild from scratch, start `TokyoJungle.exe --rebuild` (from a command line 
 | Survival mode | Played start to finish: a **102-year run** (about 2 hours) with no crash or freeze |
 | Frame rate | **60 FPS**, including big fights |
 | Movies, player and animal models, menus, sound, PC controls | Work in builds made by the launcher |
-| North American release (`NPUA80523`, PSN) | Supported, tested |
-| European release (`NPEA00275`, PSN) | Supported, tested |
+| North American release (`NPUA80523`, PSN) | Supported, tested (upstream) |
+| European release (`NPEA00275`, PSN) | Supported, tested (upstream) |
+| Asian release (`NPHA80203` PSN / `BCAS20233` disc) | Supported by this fork (`TJ_REGION=AS`): tested on `BCAS20233` v1.00 (boot, title, CH/KO text, Survival gameplay, saves) |
 | Japanese disc (`BCAS20219`) | Not supported |
 | Story mode, save and reload across sessions, local 2-player | Not checked yet |
 | Steam Deck / Proton | Not tested |
+
+**Asian release notes:** Asian v1.00 (`NPHA80203` and `BCAS20233` share the same decrypted `EBOOT.ELF`)
+ships `lang/CH` (Traditional Chinese) and `lang/KO` (Korean) data under `USRDIR/DATA` and has no
+`tj.edat`. The disc SELF decrypts without a `.rap`. The build defaults to Traditional Chinese
+(`lang/CH`) with a Chinese primary system font and a Korean `malgun.ttf` fallback for Hangul, maps
+both `/dev_hdd0/game/NPHA80203` and `/dev_hdd0/game/BCAS20233` onto the extracted folder so the disc
+skips its HDD-install step, and uses `○` confirm and the `BCAS20233-AUTO-` save prefix. Use the
+launcher's **Language** selector to switch between Chinese and Korean.
 
 ![The game's Stats screen after the run: Max years survived 102](assets/stats-102-years.jpg)
 
@@ -281,6 +309,13 @@ newer ps3recomp tools and steps than they listed. This project scripts all of it
 - Skip intro: `patches/ps3recomp/tj-skip-intro.patch` adds it to the Options page, and
   `tj_title_skip_intro` in `src/tj_crt_overrides.cpp` takes the title straight to the step the game
   itself uses when a button is pressed after the logos.
+- Asian release: `patches/ps3recomp/tj-asia.patch` adds CJK primary + Hangul fallback system fonts
+  (`TJ_FONT_FILE`, `TJ_FONT_HANGUL_FILE`), `PS3_HDD_GAME_ALIASES` VFS mapping so the disc reads
+  straight from the extracted folder without installing (its HDD check under `NPHA80203` maps onto
+  `BCAS20233` data), read-only `fsync` no-ops, 64 GB free HDD space in `cellGame` checks and SDK
+  `cellMsgDialog` close semantics. `scripts/tj_region.py` and `src/tj_region.h` hold the US -> AS
+  address and TOC-offset table (`TJ_REGION=AS`), and `TJ_SAVE_DIR_PREFIX` selects the Asian save
+  prefix `BCAS20233-AUTO-`. `tests/test_asia_region.py` checks the tables against the Asian ELF.
 
 </details>
 
@@ -308,23 +343,25 @@ git apply ../tokyojungle/patches/ps3recomp/tj-edat-file.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-pad-sony.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-xbox-prompts.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-skip-intro.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-asia.patch
 cd ../tokyojungle
 pip install -r requirements.txt
 cp /path/to/EBOOT.ELF /path/to/PARAM.SFO input/
-export TJ_REGION=EU   # only for the European release (NPEA00275); also add -DTJ_REGION=EU to cmake
+export TJ_REGION=US   # EU: export TJ_REGION=EU; Asia NPHA80203/BCAS20233: export TJ_REGION=AS (add matching -DTJ_REGION=...)
 python scripts/analyze.py
 python scripts/fix_import_slots.py
 python scripts/tj_split_fixups.py
 python scripts/tj_extract_spu_images.py
 python scripts/tj_lift_spu.py
 python -I scripts/fuse_spu_loops.py --apply
-cmake -B build-clang -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+cmake -B build-clang -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DTJ_REGION=${TJ_REGION:-US}
 cmake --build build-clang
 ```
 
 Run it with `scripts\launch_tokyojungle.ps1 -Run -Recommended -GameData <game folder>`
 (add `-RenderScale 2 -DisplayVBlank -PresentPhase` for 2K). Movies need `ffmpeg.exe` next to
-`tokyojungle.exe` or on `PATH`, and the decrypted `tj.edat` in place of the encrypted one.
+`tokyojungle.exe` or on `PATH`. US/EU need the decrypted `tj.edat` in place of the encrypted one (or
+`TJ_EDAT_FILE` pointing to it); the Asian release has no `tj.edat` and skips it.
 
 Tested game files (SHA-256 and the Redump disc they came from):
 [docs/GAME_INPUT_HASHES.md](docs/GAME_INPUT_HASHES.md).

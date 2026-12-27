@@ -2,13 +2,25 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "Tokyo Jungle Recomp",
-  "repo": "sumeriangod/TokyoJungleRecomp",
+  "repo": "hiyochi/TokyoJungleAsia",
   "inputs": [
     {
       "id": "game",
-      "label": "Your extracted Tokyo Jungle folder, North American (NPUA80523) or European (NPEA00275) PSN release, v1.00 without the update, with PARAM.SFO and USRDIR inside. Its license (.rap) can sit in that folder, or pick it in the license row.",
-      "formats": [{ "type": "folder" }],
-      "check": { "file": "USRDIR/data/tj.edat", "ids": ["NPUA80523", "NPEA00275"] }
+      "label": "Your extracted Tokyo Jungle folder, North American (NPUA80523) or European (NPEA00275) PSN release, or Asian NPHA80203 / BCAS20233 release (PSN or disc, v1.00 without the update), with PARAM.SFO and USRDIR inside. North American and European copies need their license (.rap), which can sit in that folder or be picked in the license row; the Asian release needs no license.",
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "USRDIR/EBOOT.BIN",
+        "ids": [
+          "NPUA80523",
+          "NPEA00275",
+          "NPHA80203",
+          "BCAS20233"
+        ]
+      }
     },
     {
       "id": "rap",
@@ -16,21 +28,53 @@
       "help": "UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap or EP9000-NPEA00275_00-00000020120613AR.rap. Leave it out when it is in your game folder or in RPCS3's dev_hdd0\\home\\00000001\\exdata folder: the build finds it there.",
       "role": "key",
       "optional": true,
-      "formats": [{ "type": "file", "extensions": ["rap"] }]
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "rap"
+          ]
+        }
+      ]
     }
   ],
   "prepare": {
-    "program": ["TokyoJungle.exe"],
-    "args": ["--prepare", "--game={input:game}", "--rap={input:rap}"],
+    "program": [
+      "TokyoJungle.exe"
+    ],
+    "args": [
+      "--prepare",
+      "--game={input:game}",
+      "--rap={input:rap}"
+    ],
     "label": "Building the game from your copy (5 to 30 minutes the first time). It downloads RPCS3 (github.com/RPCS3) into the game's own folder to decrypt your copy; your own RPCS3 isn't used.",
-    "done": ["{install}/engine/tokyojungle.exe", "{install}/engine/input/EBOOT.ELF", "{install}/engine/version.txt", "{install}/engine/tj.edat"]
+    "done": [
+      "{install}/engine/tokyojungle.exe",
+      "{install}/engine/input/EBOOT.ELF",
+      "{install}/engine/version.txt"
+    ]
   },
   "start": {
-    "program": ["TokyoJungle.exe"],
-    "args": ["--game={input:game}"]
+    "program": [
+      "TokyoJungle.exe"
+    ],
+    "args": [
+      "--game={input:game}"
+    ]
   },
   "config": [
-    { "id": "main", "format": "ini", "file": [{ "path": "{install}/launcher.ini" }], "ensure": { "launcher/dont_ask": "1" } }
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/launcher.ini"
+        }
+      ],
+      "ensure": {
+        "launcher/dont_ask": "1"
+      }
+    }
   ],
   "settings": [
     {
@@ -38,64 +82,202 @@
       "label": "Resolution",
       "help": "720p is the PS3's own. 4K needs a 4K monitor and always plays full screen.",
       "choices": [
-        { "label": "1280 \u00d7 720", "set": { "video/scale": "1" } },
-        { "label": "2560 \u00d7 1440", "set": { "video/scale": "2" } },
-        { "label": "3840 \u00d7 2160", "set": { "video/scale": "3" } }
+        {
+          "label": "1280 × 720",
+          "set": {
+            "video/scale": "1"
+          }
+        },
+        {
+          "label": "2560 × 1440",
+          "set": {
+            "video/scale": "2"
+          }
+        },
+        {
+          "label": "3840 × 2160",
+          "set": {
+            "video/scale": "3"
+          }
+        }
       ],
-      "defaults": { "video/scale": "1" }
+      "defaults": {
+        "video/scale": "1"
+      }
     },
     {
       "id": "display",
       "label": "Display",
       "choices": [
-        { "label": "Window", "set": { "video/fullscreen": "0" } },
-        { "label": "Full screen", "set": { "video/fullscreen": "1" } }
+        {
+          "label": "Window",
+          "set": {
+            "video/fullscreen": "0"
+          }
+        },
+        {
+          "label": "Full screen",
+          "set": {
+            "video/fullscreen": "1"
+          }
+        }
       ],
-      "defaults": { "video/fullscreen": "0" }
+      "defaults": {
+        "video/fullscreen": "0"
+      }
+    },
+    {
+      "id": "language",
+      "label": "Language",
+      "help": "The choices your copy has. Auto uses your Windows display language (Traditional Chinese or Korean for the Asian release).",
+      "choices": [
+        {
+          "label": "Auto (Windows language)",
+          "set": {
+            "game/language": "-1"
+          }
+        },
+        {
+          "label": "繁體中文 (Traditional Chinese)",
+          "set": {
+            "game/language": "10"
+          }
+        },
+        {
+          "label": "한국어 (Korean)",
+          "set": {
+            "game/language": "9"
+          }
+        },
+        {
+          "label": "English (US)",
+          "set": {
+            "game/language": "1"
+          }
+        },
+        {
+          "label": "English (UK)",
+          "set": {
+            "game/language": "18"
+          }
+        }
+      ]
     },
     {
       "id": "fps",
       "label": "FPS Counter",
       "help": "Also in the game's Options (F1).",
       "choices": [
-        { "label": "Off", "set": { "game/show_fps": "0" } },
-        { "label": "On", "set": { "game/show_fps": "1" } }
+        {
+          "label": "Off",
+          "set": {
+            "game/show_fps": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "game/show_fps": "1"
+          }
+        }
       ],
-      "defaults": { "game/show_fps": "0" }
+      "defaults": {
+        "game/show_fps": "0"
+      }
     },
     {
       "id": "intro",
       "label": "Intro",
       "help": "The logos and the title animation before the title screen. Also in the game's Options (F1).",
       "choices": [
-        { "label": "Play", "set": { "game/skip_intro": "0" } },
-        { "label": "Skip", "set": { "game/skip_intro": "1" } }
+        {
+          "label": "Play",
+          "set": {
+            "game/skip_intro": "0"
+          }
+        },
+        {
+          "label": "Skip",
+          "set": {
+            "game/skip_intro": "1"
+          }
+        }
       ],
-      "defaults": { "game/skip_intro": "0" }
+      "defaults": {
+        "game/skip_intro": "0"
+      }
     },
     {
       "id": "window",
       "label": "Settings Window",
       "help": "The game's own window before it starts. Hold Shift while starting to see it anyway.",
       "choices": [
-        { "label": "Show", "set": { "launcher/dont_ask": "0" } },
-        { "label": "Skip", "set": { "launcher/dont_ask": "1" } }
+        {
+          "label": "Show",
+          "set": {
+            "launcher/dont_ask": "0"
+          }
+        },
+        {
+          "label": "Skip",
+          "set": {
+            "launcher/dont_ask": "1"
+          }
+        }
       ],
-      "defaults": { "launcher/dont_ask": "1" }
+      "defaults": {
+        "launcher/dont_ask": "1"
+      }
     }
   ],
-  "saves": ["{install}/engine/savedata", "{install}/engine/controls.ini", "{install}/launcher.ini"],
+  "saves": [
+    "{install}/engine/savedata",
+    "{install}/engine/controls.ini",
+    "{install}/launcher.ini"
+  ],
   "folders": {
-    "saves": [{ "path": "{install}/engine/savedata" }],
-    "logs": [{ "path": "{install}/logs" }],
-    "engine": [{ "path": "{install}/engine" }]
+    "saves": [
+      {
+        "path": "{install}/engine/savedata"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/logs"
+      }
+    ],
+    "engine": [
+      {
+        "path": "{install}/engine"
+      }
+    ]
   },
   "actions": [
-    { "id": "saves", "label": "Saves", "help": "Your Survival and Story saves.", "open": "saves" },
-    { "id": "logs", "label": "Logs", "help": "stdout.log and stderr.log from the last session, for bug reports.", "open": "logs" },
-    { "id": "shaders", "label": "Shader cache", "help": "Shaders the game has built, so later runs don't stutter. Clearing only helps if graphics look wrong after an update.", "clear": "engine/shader-cache" }
+    {
+      "id": "saves",
+      "label": "Saves",
+      "help": "Your Survival and Story saves.",
+      "open": "saves"
+    },
+    {
+      "id": "logs",
+      "label": "Logs",
+      "help": "stdout.log and stderr.log from the last session, for bug reports.",
+      "open": "logs"
+    },
+    {
+      "id": "shaders",
+      "label": "Shader cache",
+      "help": "Shaders the game has built, so later runs don't stutter. Clearing only helps if graphics look wrong after an update.",
+      "clear": "engine/shader-cache"
+    }
   ],
   "system": {
-    "windows": { "version": "10", "graphics": { "d3d12": "11_0" } }
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "d3d12": "11_0"
+      }
+    }
   }
 }

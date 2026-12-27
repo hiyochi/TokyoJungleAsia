@@ -131,7 +131,9 @@ param(
     [switch]$FlipWaitEvent,
     [string]$SaveRoot,
     # Folder holding the extracted title (contains USRDIR\, PARAM.SFO). Required with -Run.
-    [string]$GameData
+    [string]$GameData,
+    # PS3 system language (CELL_SYSUTIL_LANG_*: 10=CHT, 9=Korean, 1=English); -1 = runtime default.
+    [int]$Language = -1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -210,6 +212,7 @@ $executable = Join-Path $repoRoot 'build-clang\tokyojungle.exe'
 $workingDirectory = $repoRoot
 if ([string]::IsNullOrWhiteSpace($GameData)) { throw 'Pass -GameData <folder with the extracted game (USRDIR, PARAM.SFO)>.' }
 $vfsRoot = $GameData
+if (-not (Test-Path -LiteralPath (Join-Path $vfsRoot 'USRDIR')) -and (Test-Path -LiteralPath (Join-Path $vfsRoot 'PS3_GAME\USRDIR'))) { $vfsRoot = Join-Path $vfsRoot 'PS3_GAME' }
 if ([string]::IsNullOrWhiteSpace($SaveRoot)) {
     $SaveRoot = Join-Path $repoRoot 'savedata'
     [void](New-Item -ItemType Directory -Force -Path $SaveRoot)
@@ -302,6 +305,7 @@ $info.EnvironmentVariables['PS3_VFS_ROOT'] = $vfsRoot
 $info.EnvironmentVariables['PS3_HDD_GAME_ROOT'] = $vfsRoot
 $info.EnvironmentVariables['PS3_VFS_READONLY'] = '1'
 $info.EnvironmentVariables['PS3_TITLE'] = 'Tokyo Jungle'
+if ($Language -ge 0) { $info.EnvironmentVariables['TJ_SYSTEM_LANGUAGE'] = [string]$Language }
 $info.EnvironmentVariables['PS3_SAVEDATA_ROOT'] = $SaveRoot
 $info.EnvironmentVariables['TJ_GCM_INTERRUPT_WORKER'] = '1'
 # Persistent runtime shader bytecode cache shared by every run; the backend

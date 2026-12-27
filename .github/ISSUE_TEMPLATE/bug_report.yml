@@ -14,6 +14,7 @@ body:
       options:
         - North America (NPUA80523)
         - Europe (NPEA00275)
+        - Asia (NPHA80203 / BCAS20233)
     validations:
       required: true
   - type: input

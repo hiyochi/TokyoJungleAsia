@@ -3,9 +3,10 @@
 #
 # Needs only, in -Root:
 #   * the extracted game folder (any name; it must contain USRDIR\EBOOT.BIN and PARAM.SFO),
-#     North American NPUA80523 or European NPEA00275, v1.00
+#     North American NPUA80523 or European NPEA00275 PSN v1.00, or Asian
+#     NPHA80203 (PSN data) / BCAS20233 (disc) v1.00 (PS3_GAME folder or ISO via -Iso)
 #   * its license file (UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap or
-#     EP9000-NPEA00275_00-00000020120613AR.rap)
+#     EP9000-NPEA00275_00-00000020120613AR.rap; the Asian disc SELF needs none)
 # Produces, in -Root:
 #   * TokyoJungle.exe        launcher (resolution / full screen screen)
 #   * engine\                recompiled game, ffmpeg.exe, decrypted EBOOT.ELF, version.txt
@@ -27,6 +28,8 @@ param(
     [Alias('Game')][string]$GameFolder = '',  # the extracted game folder; empty = found in -Root
     [switch]$Progress,          # print progress lines for RecompLauncher
     [Alias('Rap')][string]$RapFile = '',  # the game's .rap license, anywhere; empty = looked for as below
+    [string]$Iso = '',          # a PS3 disc .iso to extract PS3_GAME from (auto-extracted to <Root>\gamedata)
+    [string]$Ps3Recomp = '',    # ps3recomp checkout path; empty = sibling of this project
     [switch]$Bundled            # the release zip's tools\ (zig, Python, CMake, Ninja) and
                                 # source\ (this project, patched ps3recomp): no winget, no Git,
                                 # no Visual Studio
@@ -43,11 +46,13 @@ $BuildDir = if ($Bundled) { 'build-zig' } else { 'build-clang' }
 $Log = Join-Path $Root 'build.log'
 $PinnedRecomp = 'd7fff845aca42b5083791801a01d150f5f0ec18c'
 # Per release: the title id in PARAM.SFO, the license, the SHA-256 of the decrypted v1.00 EBOOT.
-$Releases = @{
-    US = @{ Id = 'NPUA80523'; Rap = 'UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap'
-            ElfSha = '6D253F6429485B43B816FD6884611377626EE95DB5DD9200EA58395C93A0812D' }
-    EU = @{ Id = 'NPEA00275'; Rap = 'EP9000-NPEA00275_00-00000020120613AR.rap'
-            ElfSha = 'AFD07ED514F7812029E7A12C3C9D843F9F5DDFB008558D7C02BDC3741C4A83F0' }
+$Releases = [ordered]@{
+    US = @{ Id = 'NPUA80523'; Ids = @('NPUA80523'); Rap = 'UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap'
+            ElfSha = '6D253F6429485B43B816FD6884611377626EE95DB5DD9200EA58395C93A0812D'; Edat = $true }
+    EU = @{ Id = 'NPEA00275'; Ids = @('NPEA00275'); Rap = 'EP9000-NPEA00275_00-00000020120613AR.rap'
+            ElfSha = 'AFD07ED514F7812029E7A12C3C9D843F9F5DDFB008558D7C02BDC3741C4A83F0'; Edat = $true }
+    AS = @{ Id = 'NPHA80203'; Ids = @('NPHA80203', 'BCAS20233'); Rap = ''
+            ElfSha = '3BD39981EA90E504E29276855C3ABC8A0DBF697BA4D7D3CD49547C70B44236C3'; Edat = $false }
 }
 # Under RecompLauncher the build writes only in -Root: nothing in the player's game folder
 # (the decrypted tj.edat goes to engine\), only its own RPCS3 in .build\rpcs3, no winget.
@@ -121,65 +126,112 @@ function Find-WingetExe($pattern, $exe) {
 "Tokyo Jungle build $(Get-Date -Format s)" | Set-Content -LiteralPath $Log
 
 # --- 0. Inputs ------------------------------------------------------------------
-Say 'Looking for the game folder and the .rap license' 0.01
-if ($GameFolder) {
-    $game = Get-Item -LiteralPath $GameFolder -ErrorAction SilentlyContinue
-    if (-not $game -or -not (Test-Path -LiteralPath (Join-Path $game.FullName 'USRDIR\EBOOT.BIN')) -or
-        -not (Test-Path -LiteralPath (Join-Path $game.FullName 'PARAM.SFO'))) {
-        Fail-Input "the folder $GameFolder has no USRDIR\EBOOT.BIN and PARAM.SFO"
+# Extract PS3_GAME from a PS3 disc ISO into <Root>\gamedata\<iso base name> (stdlib Python only).
+function Expand-TjIso($isoPath) {
+    $item = Get-Item -LiteralPath $isoPath -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer) { Fail-Input "ISO image $isoPath was not found" }
+    $dest = Join-Path $Root (Join-Path 'gamedata' $item.BaseName)
+    $hasBoth = (Test-Path -LiteralPath (Join-Path $dest 'PARAM.SFO')) -and
+               (Test-Path -LiteralPath (Join-Path $dest 'USRDIR\EBOOT.BIN'))
+    if (-not $hasBoth) {
+        Say "Extracting PS3_GAME from $($item.Name)" 0.02
+        $extractor = Join-Path $Repo 'scripts\extract_iso.py'
+        $sysPy = $null
+        if ($Bundled -and (Test-Path (Join-Path $Tools 'python\python.exe'))) { $sysPy = Join-Path $Tools 'python\python.exe' }
+        else { $c = Get-Command python.exe -ErrorAction SilentlyContinue; if ($c) { $sysPy = $c.Source } }
+        if (-not $sysPy) { Fail 'python.exe on PATH is needed to extract the ISO (or pass an already extracted game folder with -Game)' }
+        & $sysPy -I $extractor $item.FullName $dest *>&1 | Add-Content -LiteralPath $Log
+        if ($LASTEXITCODE -or -not (Test-Path -LiteralPath (Join-Path $dest 'USRDIR\EBOOT.BIN'))) {
+            Fail-Input "could not extract PS3_GAME from $($item.FullName)"
+        }
+    }
+    return $dest
+}
+function Resolve-GameFolder($dirPath) {
+    $g = Get-Item -LiteralPath $dirPath -ErrorAction SilentlyContinue
+    if (-not $g -or -not $g.PSIsContainer) { return $null }
+    if ((Test-Path -LiteralPath (Join-Path $g.FullName 'USRDIR\EBOOT.BIN')) -and
+        (Test-Path -LiteralPath (Join-Path $g.FullName 'PARAM.SFO'))) { return $g }
+    $sub = Join-Path $g.FullName 'PS3_GAME'
+    if ((Test-Path -LiteralPath (Join-Path $sub 'USRDIR\EBOOT.BIN')) -and
+        (Test-Path -LiteralPath (Join-Path $sub 'PARAM.SFO'))) { return (Get-Item -LiteralPath $sub) }
+    return $null
+}
+
+Say 'Looking for the game folder (or ISO) and the .rap license' 0.01
+$game = $null
+if ($Iso) {
+    $game = Get-Item -LiteralPath (Expand-TjIso $Iso)
+} elseif ($GameFolder) {
+    $item = Get-Item -LiteralPath $GameFolder -ErrorAction SilentlyContinue
+    if ($item -and -not $item.PSIsContainer -and $item.Extension -ieq '.iso') {
+        $game = Get-Item -LiteralPath (Expand-TjIso $item.FullName)
+    } else {
+        $game = Resolve-GameFolder $GameFolder
+        if (-not $game) { Fail-Input "the folder $GameFolder has no USRDIR\EBOOT.BIN and PARAM.SFO (nor PS3_GAME with them)" }
     }
 } else {
-    $game = Get-ChildItem -LiteralPath $Root -Directory |
-        Where-Object { (Test-Path (Join-Path $_.FullName 'USRDIR\EBOOT.BIN')) -and
-                       (Test-Path (Join-Path $_.FullName 'PARAM.SFO')) } | Select-Object -First 1
-    if (-not $game) { Fail-Input "no folder with USRDIR\EBOOT.BIN and PARAM.SFO in $Root" }
+    foreach ($d in (Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue)) {
+        $game = Resolve-GameFolder $d.FullName
+        if ($game) { break }
+    }
+    if (-not $game) {
+        $isoFile = Get-ChildItem -LiteralPath $Root -Filter '*.iso' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Length -gt 0 } | Select-Object -First 1
+        if ($isoFile) { $game = Get-Item -LiteralPath (Expand-TjIso $isoFile.FullName) }
+    }
+    if (-not $game) { Fail-Input "no folder with USRDIR\EBOOT.BIN and PARAM.SFO (or .iso) in $Root" }
 }
-$sfo = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $game.FullName 'PARAM.SFO')))
-$region = $Releases.Keys | Where-Object { $sfo.Contains($Releases[$_].Id) } | Select-Object -First 1
+$gameFolderFull = $game.FullName
+$sfoBytes = [IO.File]::ReadAllBytes((Join-Path $gameFolderFull 'PARAM.SFO'))
+$sfo = [Text.Encoding]::ASCII.GetString($sfoBytes)
+$region = $null
+foreach ($key in $Releases.Keys) {
+    foreach ($tid in $Releases[$key].Ids) {
+        if ($sfo.Contains($tid)) { $region = $key; break }
+    }
+    if ($region) { break }
+}
 if (-not $region) {
-    Fail-Input "the folder $($game.Name) is not Tokyo Jungle NPUA80523 (North America) or NPEA00275 (Europe)"
+    Fail-Input "the folder $($game.Name) is not a supported Tokyo Jungle v1.00 (NPUA80523, NPEA00275, NPHA80203 or BCAS20233)"
 }
 $release = $Releases[$region]
 $env:TJ_REGION = $region   # read by the Python steps (scripts/tj_region.py)
-# The license: next to the launcher, else in the game folder or next to it; this release's by name
-# first, so a folder holding both licenses still works.
-$rapDirs = @($Root, $game.FullName, (Split-Path $game.FullName)) | Select-Object -Unique
+# The license (not needed for the Asian disc SELF EBOOT). Searched next to the launcher,
+# in the game folder or next to it, then RPCS3's exdata; $RapFile overrides.
 $rap = $null
 if ($RapFile) {
     $rap = Get-Item -LiteralPath $RapFile -ErrorAction SilentlyContinue
-    if (-not $rap -or $rap.PSIsContainer) { Fail-Input "the license $RapFile was not found: pick $($release.Rap) again" 'rap' }
+    if (-not $rap -or $rap.PSIsContainer) { Fail-Input "the license $RapFile was not found" 'rap' }
 }
-if (-not $rap) {
-$rap = @($release.Rap, '*.rap') | ForEach-Object { $filter = $_
-    $rapDirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter $filter -ErrorAction SilentlyContinue } } |
-    Select-Object -First 1
-}
-# Else RPCS3's own copy: it keeps the licenses of the games it plays in dev_hdd0\home\<user>\exdata.
-# It is portable, so look where it is usually unpacked and where shortcuts named like it point
-# (the launcher's find_rap looks in the same places); this release's file by name only.
-if (-not $rap) {
-    $rpcs3Dirs = @('C:\Emulator\PS3', (Join-Path $env:ProgramFiles 'RPCS3'),
-                   (Join-Path $env:USERPROFILE 'scoop\apps\rpcs3\current'))
-    $shell = New-Object -ComObject WScript.Shell
-    # shortcut: a shortcut renamed to something without "rpcs3" is not followed.
-    foreach ($place in 'Desktop', 'CommonDesktopDirectory', 'Programs', 'CommonPrograms') {
-        $top = [Environment]::GetFolderPath($place)
-        if (-not $top) { continue }
-        Get-ChildItem -LiteralPath $top -Recurse -Depth 2 -Filter '*rpcs3*.lnk' -ErrorAction SilentlyContinue |
-            ForEach-Object { $target = $shell.CreateShortcut($_.FullName).TargetPath
-                             if ($target -like '*\rpcs3.exe') { $rpcs3Dirs += Split-Path $target } }
+if (-not $rap -and $release.Rap) {
+    $rapDirs = @($Root, $gameFolderFull, (Split-Path $gameFolderFull)) | Select-Object -Unique
+    $rap = @($release.Rap, '*.rap') | ForEach-Object { $filter = $_
+        $rapDirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter $filter -ErrorAction SilentlyContinue } } |
+        Select-Object -First 1
+    if (-not $rap) {
+        $rpcs3Dirs = @('C:\Emulator\PS3', (Join-Path $env:ProgramFiles 'RPCS3'),
+                       (Join-Path $env:USERPROFILE 'scoop\apps\rpcs3\current'))
+        $shell = New-Object -ComObject WScript.Shell
+        foreach ($place in 'Desktop', 'CommonDesktopDirectory', 'Programs', 'CommonPrograms') {
+            $top = [Environment]::GetFolderPath($place)
+            if (-not $top) { continue }
+            Get-ChildItem -LiteralPath $top -Recurse -Depth 2 -Filter '*rpcs3*.lnk' -ErrorAction SilentlyContinue |
+                ForEach-Object { $target = $shell.CreateShortcut($_.FullName).TargetPath
+                                 if ($target -like '*\rpcs3.exe') { $rpcs3Dirs += Split-Path $target } }
+        }
+        $rap = $rpcs3Dirs | Select-Object -Unique |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_ 'dev_hdd0\home') } |
+            ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $_ 'dev_hdd0\home') -Directory -ErrorAction SilentlyContinue } |
+            ForEach-Object { Join-Path $_.FullName "exdata\$($release.Rap)" } |
+            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 | ForEach-Object { Get-Item -LiteralPath $_ }
     }
-    $rap = $rpcs3Dirs | Select-Object -Unique |
-        Where-Object { Test-Path -LiteralPath (Join-Path $_ 'dev_hdd0\home') } |
-        ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $_ 'dev_hdd0\home') -Directory -ErrorAction SilentlyContinue } |
-        ForEach-Object { Join-Path $_.FullName "exdata\$($release.Rap)" } |
-        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 | ForEach-Object { Get-Item -LiteralPath $_ }
+    if (-not $rap) {
+        Fail-Input ("the license is missing: put $($release.Rap) in $Root or in the game folder " +
+                    "(RPCS3 keeps it in its dev_hdd0\home\00000001\exdata folder)") 'rap'
+    }
 }
-if (-not $rap) {
-    Fail-Input ("the license is missing: put $($release.Rap) in $Root or in the game folder " +
-                "(RPCS3 keeps it in its dev_hdd0\home\00000001\exdata folder)") 'rap'
-}
-Write-Host "    game: $($game.Name) ($($release.Id))   license: $($rap.FullName)"
+Write-Host "    game: $gameFolderFull ($($release.Id) / $region)   license: $(if ($rap) { $rap.FullName } else { 'not required' })"
 
 # --- 1. Tools ---------------------------------------------------------------------
 if ($Bundled) {
@@ -281,6 +333,23 @@ $env:PATH = "$(Split-Path $ninja);$(Split-Path $cmake);$(Split-Path $clang);" +
 cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
     if ($_ -match '^(.*?)=(.*)$') { Set-Item "env:$($matches[1])" $matches[2] }
 }
+# Fallback when vcvars64 couldn't query the Windows SDK (e.g. a sandboxed shell where its
+# registry query is blocked): read the newest installed Windows SDK folders directly.
+$sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10'
+$libHasShell32 = @($env:LIB -split ';' | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'shell32.lib') -ErrorAction SilentlyContinue) }).Count -gt 0
+$libHasUcrt = @($env:LIB -split ';' | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'ucrt.lib') -ErrorAction SilentlyContinue) }).Count -gt 0
+if (-not $libHasShell32 -or -not $libHasUcrt) {
+    $sdkVer = Get-ChildItem -LiteralPath (Join-Path $sdkRoot 'Lib') -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'um\x64\shell32.lib') -ErrorAction SilentlyContinue } |
+        Sort-Object { [version]($_.Name) } -Descending | Select-Object -First 1 -ExpandProperty Name
+    if ($sdkVer) {
+        $incDirs = @('ucrt', 'um', 'shared', 'winrt') | ForEach-Object { Join-Path $sdkRoot "Include\$sdkVer\$_" }
+        $libDirs = @('ucrt\x64', 'um\x64') | ForEach-Object { Join-Path $sdkRoot "Lib\$sdkVer\$_" }
+        $env:INCLUDE = (@($incDirs) + @($env:INCLUDE -split ';' | Where-Object { $_ })) -join ';'
+        $env:LIB = (@($libDirs) + @($env:LIB -split ';' | Where-Object { $_ })) -join ';'
+        Add-Content -LiteralPath $Log -Value "    Windows SDK paths added from $sdkRoot ($sdkVer)"
+    }
+}
 Run 'pip install' { & $py -m pip install -q --disable-pip-version-check -r (Join-Path $Repo 'requirements.txt') }
 }
 
@@ -297,11 +366,13 @@ function Read-Stamp($path) {
 $Patches = @('ps3recomp-tokyojungle-2026-10-17.patch', 'tj-build-fixes.patch', 'tj-region.patch',
              'tj-render-4k.patch', 'tj-fps-osd.patch', 'tj-savedata-atomic.patch', 'tj-zig.patch',
              'tj-options.patch', 'tj-smaa.patch', 'tj-quit.patch', 'tj-edat-file.patch',
-             'tj-pad-sony.patch', 'tj-xbox-prompts.patch', 'tj-skip-intro.patch')
+             'tj-pad-sony.patch', 'tj-xbox-prompts.patch', 'tj-skip-intro.patch', 'tj-asia.patch')
 $PatchStamp = ($Patches | ForEach-Object {
     (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Repo "patches\ps3recomp\$_")).Hash
 }) -join ' '
-$Recomp = Join-Path (Split-Path $Repo) 'ps3recomp'
+$Recomp = if ($Ps3Recomp) { [IO.Path]::GetFullPath($Ps3Recomp) } else { Join-Path (Split-Path $Repo) 'ps3recomp' }
+$env:PS3RECOMP_DIR = $Recomp
+$env:PS3RECOMP_TOOLS = Join-Path $Recomp 'tools'
 $PatchedMark = Join-Path $Recomp '.tj-patched'
 if ((Read-Stamp $PatchedMark) -ne $PatchStamp) {
     # The release zip ships ps3recomp already patched (scripts\make_release.ps1).
@@ -326,15 +397,16 @@ if ((Read-Stamp $PatchedMark) -ne $PatchStamp) {
 $InDir = Join-Path $Repo 'input'
 $Dec = Join-Path $Work 'decrypt'
 New-Item -ItemType Directory -Force -Path $InDir, $Dec | Out-Null
-$edat = Join-Path $game.FullName 'USRDIR\data\tj.edat'
+$edat = Join-Path $gameFolderFull 'USRDIR\data\tj.edat'
 $edatBackup = "$edat.original"
 $inElf = Join-Path $InDir 'EBOOT.ELF'
 # Decrypt again when input\ holds the other release's EBOOT (or none).
 $needElf = -not (Test-Path $inElf) -or (Get-FileHash $inElf -Algorithm SHA256).Hash -ne $release.ElfSha
 # Under RecompLauncher the decrypted tj.edat is engine\tj.edat; the player's own is left as it is.
 $engineEdat = Join-Path $Root 'engine\tj.edat'
-$needEdat = if ($Launcher) { $needElf -or -not (Test-Path -LiteralPath $engineEdat) }
-            else { (Get-Item -LiteralPath $edat).Length -ne 22 }   # the decrypted tj.edat is 22 bytes
+$needEdat = if (-not $release.Edat) { $false }
+            elseif ($Launcher) { $needElf -or -not (Test-Path -LiteralPath $engineEdat) }
+            else { -not (Test-Path -LiteralPath $edat) -or (Get-Item -LiteralPath $edat).Length -ne 22 }
 # The latest portable RPCS3, into .build\rpcs3 over any older copy there.
 function Get-Rpcs3 {
     Say 'Downloading the latest RPCS3 (github.com/RPCS3/rpcs3-binaries-win)'
@@ -373,12 +445,17 @@ function Invoke-Decrypt($exe) {
     # Not when the license came from this same RPCS3's exdata (a file cannot be copied over itself).
     # A license picked with -Rap goes in under the name RPCS3 looks for, whatever its own name.
     $rapName = if ($RapFile) { $release.Rap } else { $rap.Name }
-    if ($rap.FullName -ne (Join-Path $exdata $rapName)) { Copy-Item -LiteralPath $rap.FullName -Destination (Join-Path $exdata $rapName) -Force }
+    if ($rap) {
+        if ($rap.FullName -ne (Join-Path $exdata $rapName)) { Copy-Item -LiteralPath $rap.FullName -Destination (Join-Path $exdata $rapName) -Force }
+    }
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Dec '*')
-    Copy-Item -LiteralPath (Join-Path $game.FullName 'USRDIR\EBOOT.BIN') -Destination $Dec
-    if (Test-Path -LiteralPath $edatBackup) { Copy-Item -LiteralPath $edatBackup (Join-Path $Dec 'tj.edat') } else { Copy-Item -LiteralPath $edat $Dec }
+    Copy-Item -LiteralPath (Join-Path $gameFolderFull 'USRDIR\EBOOT.BIN') -Destination $Dec
+    if ($release.Edat) {
+        if (Test-Path -LiteralPath $edatBackup) { Copy-Item -LiteralPath $edatBackup (Join-Path $Dec 'tj.edat') } else { Copy-Item -LiteralPath $edat $Dec }
+    }
     # One file per call: RPCS3 decrypts only the first path it is given.
-    foreach ($f in @('EBOOT.BIN', 'tj.edat')) {
+    $decFiles = if ($release.Edat) { @('EBOOT.BIN', 'tj.edat') } else { @('EBOOT.BIN') }
+    foreach ($f in $decFiles) {
         Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -Wait -WindowStyle Hidden `
             -ArgumentList @('--headless', '--decrypt', "`"$Dec\$f`"") | Out-Null
         # Its log: in log\ in recent builds, next to rpcs3.exe in old ones. First line = its version.
@@ -393,11 +470,12 @@ function Invoke-Decrypt($exe) {
             }
         }
     }
-    return (Test-Path (Join-Path $Dec 'EBOOT.elf')) -and (Test-Path (Join-Path $Dec 'tj.edat.unedat'))
+    return (Test-Path (Join-Path $Dec 'EBOOT.elf')) -and (-not $release.Edat -or (Test-Path (Join-Path $Dec 'tj.edat.unedat')))
 }
 if ($needElf -or $needEdat) {
     Say 'Decrypting the game with your license (RPCS3)' 0.15
     $fresh = $false
+    if ($Rpcs3 -and (Test-Path -LiteralPath $Rpcs3 -PathType Container)) { $Rpcs3 = Join-Path $Rpcs3 'rpcs3.exe' }
     if (-not $Rpcs3) {
         # Under RecompLauncher only our own RPCS3 in .build\rpcs3: the player's is never used or written to.
         $cands = if ($Launcher) { @(Join-Path $Work 'rpcs3\rpcs3.exe') }
@@ -419,17 +497,23 @@ if ($needElf -or $needEdat) {
         Fail-Input "the decrypted EBOOT is not the supported one: only $($release.Id) v1.00 without updates works"
     }
     Copy-Item $elf (Join-Path $InDir 'EBOOT.ELF') -Force
-    $plain = Join-Path $Dec 'tj.edat.unedat'
-    if (-not (Test-Path $plain)) { Fail-Input 'RPCS3 did not decrypt tj.edat' }
-    if ($Launcher) {
-        New-Item -ItemType Directory -Force -Path (Split-Path $engineEdat) | Out-Null
-        Copy-Item $plain -Destination $engineEdat -Force   # read through TJ_EDAT_FILE (tj-edat-file.patch)
-    } else {
-        if (-not (Test-Path -LiteralPath $edatBackup)) { Copy-Item -LiteralPath $edat $edatBackup }
-        Copy-Item $plain -Destination $edat -Force   # the runtime reads a plain tj.edat directly
+    if ($release.Edat) {
+        $plain = Join-Path $Dec 'tj.edat.unedat'
+        if (-not (Test-Path $plain)) { Fail-Input 'RPCS3 did not decrypt tj.edat' }
+        if ($Launcher) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $engineEdat) | Out-Null
+            Copy-Item $plain -Destination $engineEdat -Force   # read through TJ_EDAT_FILE (tj-edat-file.patch)
+        } else {
+            if (-not (Test-Path -LiteralPath $edatBackup)) { Copy-Item -LiteralPath $edat $edatBackup }
+            Copy-Item $plain -Destination $edat -Force   # the runtime reads a plain tj.edat directly
+        }
     }
 }
-Copy-Item -LiteralPath (Join-Path $game.FullName 'PARAM.SFO') (Join-Path $InDir 'PARAM.SFO') -Force
+if (-not $release.Edat) {
+    # Asian release has no tj.edat: remove any stale one from a previous US/EU build in this root.
+    Remove-Item -Force -ErrorAction SilentlyContinue $engineEdat
+}
+Copy-Item -LiteralPath (Join-Path $gameFolderFull 'PARAM.SFO') (Join-Path $InDir 'PARAM.SFO') -Force
 
 # --- 4. Generate code and compile --------------------------------------------------------
 $Exe = Join-Path $Repo "$BuildDir\tokyojungle.exe"
@@ -437,7 +521,7 @@ $BuiltMark = Join-Path $Repo "$BuildDir\.tj-built"
 # The commit this code is: Git's, or the COMMIT file the release zip's source\ carries.
 $Head = if (Test-Path (Join-Path $Repo '.git')) { [string](git -C $Repo rev-parse HEAD 2>$null) }
         else { [string](Get-Content -LiteralPath (Join-Path $Repo 'COMMIT') -ErrorAction SilentlyContinue) }
-$BuildStamp = "$($Head.Trim()) $PatchStamp $region"
+$BuildStamp = "$($Head.Trim()) $PatchStamp $region $($release.ElfSha)"
 $stale = (Read-Stamp $BuiltMark) -ne $BuildStamp
 Push-Location $Repo
 if ($Rebuild -or $stale -or -not (Test-Path $Exe)) {
@@ -460,13 +544,14 @@ if ($Rebuild -or $stale -or -not (Test-Path $Exe)) {
         Run 'cmake configure' { cmake -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_C_COMPILER=$ZigBin/zig-cc.cmd" "-DCMAKE_CXX_COMPILER=$ZigBin/zig-c++.cmd" `
             "-DCMAKE_AR=$ZigBin/zig-ar.cmd" "-DCMAKE_RANLIB=$ZigBin/zig-ranlib.cmd" `
-            '-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG' '-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG' "-DTJ_REGION=$region" }
-        # The two big generated files take several GB each at -O2: about 3 GB of RAM per job.
-        $ramGB = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-        $jobs = @('-j', [Math]::Max(2, [Math]::Min([Environment]::ProcessorCount, [int]($ramGB / 3))))
+            '-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG' '-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG' `
+            "-DTJ_REGION=$region" "-DPS3RECOMP_DIR=$Recomp" }
     } else {
-        Run 'cmake configure' { cmake -B build-clang -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl "-DTJ_REGION=$region" }
+        Run 'cmake configure' { cmake -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl "-DTJ_REGION=$region" "-DPS3RECOMP_DIR=$Recomp" }
     }
+    # The big generated files take several GB each at -O2: about 3 GB of RAM per job.
+    $ramGB = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+    $jobs = @('--parallel', [string][Math]::Max(2, [Math]::Min([Environment]::ProcessorCount, [int]($ramGB / 3))))
     if ($Progress) {
         # Ninja's "[n/total]" lines become progress from 0.4 to 0.95.
         & cmake --build $BuildDir @jobs *>&1 | ForEach-Object {
@@ -523,21 +608,21 @@ if (-not $keepLauncher) {
     }
 }
 $ini = Join-Path $Root 'launcher.ini'
-if ($GameFolder) {
-    # A folder picked anywhere: the launcher reads a full path in game=.
-    if (-not (Test-Path $ini)) { "[paths]`r`ngame=$($game.FullName)`r`n" | Set-Content -LiteralPath $ini -Encoding Default }
-    else {
-        $text = Get-Content -LiteralPath $ini -Raw
-        if ($text -notmatch '(?m)^game=') { Add-Content -LiteralPath $ini -Value "`r`n[paths]`r`ngame=$($game.FullName)" -Encoding Default }
-        else {
-            $text = $text -replace '(?m)^game=[^\r\n]*', ('game=' + $game.FullName.Replace('$', '$$'))
-            Set-Content -LiteralPath $ini -Value $text -NoNewline -Encoding Default
-        }
-    }
-} elseif (-not (Test-Path $ini)) { "[paths]`r`ngame=$($game.Name)`r`n" | Set-Content -LiteralPath $ini -Encoding ASCII }
-else {
+# Always point launcher.ini at the folder this build resolved and validated (a new -Iso or
+# -Game must not be ignored because of a stale game= line from an earlier build).
+$iniGame = if ((Split-Path $gameFolderFull -Parent) -eq $Root) { Split-Path $gameFolderFull -Leaf } else { $gameFolderFull }
+if (-not (Test-Path $ini)) {
+    "[paths]`r`ngame=$iniGame`r`n" | Set-Content -LiteralPath $ini -Encoding Default
+} else {
     $text = Get-Content -LiteralPath $ini -Raw
-    if ($text -notmatch '(?m)^game=') { Add-Content -LiteralPath $ini -Value "`r`n[paths]`r`ngame=$($game.Name)" }
+    if ($text -match '(?m)^game=[^\r\n]*') {
+        $text = [regex]::Replace($text, '(?m)^game=[^\r\n]*', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) 'game=' + $iniGame })
+    } elseif ($text -match '(?m)^\[paths\][^\r\n]*') {
+        $text = [regex]::Replace($text, '(?m)^(\[paths\][^\r\n]*)', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $m.Groups[1].Value + "`r`ngame=" + $iniGame }, 1)
+    } else {
+        $text = $text.TrimEnd() + "`r`n[paths]`r`ngame=$iniGame`r`n"
+    }
+    Set-Content -LiteralPath $ini -Value $text -NoNewline -Encoding Default
 }
 
 Write-Host ''

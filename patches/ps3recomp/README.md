@@ -34,3 +34,27 @@ Main areas (137 files):
   - fonts, PAMF movies, pad input, and cached hot-path environment lookups;
   - audio: larger shared-mode buffer and MMCSS priority against crackle on alt-tab.
 - **Tests**: native unit tests under `libs/video/tests`, `runtime/*/tests` and `tests/`.
+
+## `tj-asia.patch`
+
+Applied last (after the 14 patches above) and supports the Asian release
+(`NPHA80203` PSN / `BCAS20233` disc, `TJ_REGION=AS`) without changing US/EU behavior
+where it would differ:
+
+- **CJK font fallback (`libs/font/cellFont.c`)**: under `TJ_REGION_AS` tries Traditional
+  Chinese Windows faces (`msjh.ttc`, `msyh.ttc`, `simsun.ttc`, …) first, honours
+  `TJ_FONT_FILE` (explicit path or a font file name in Windows' `Fonts` folder) on all
+  releases, and borrows Hangul glyphs from a Korean companion face (`TJ_FONT_HANGUL_FILE`,
+  else `malgun.ttf` / `gulim.ttc`) only when the primary face has no glyph.
+- **HDD game-data aliases (`runtime/ppu/ppu_fs.cpp`)**: `PS3_HDD_GAME_ALIASES` lists extra
+  title ids that resolve to `PS3_HDD_GAME_ROOT` — the Asia disc (`BCAS20233`) checks its HDD
+  game-data directory under `NPHA80203`, and the port sets `NPHA80203,BCAS20233` so the disc
+  install is skipped and reads straight from the extracted game folder.
+- **Read-only `fsync` no-op (`ppu_fs.cpp`, `sys_fs.c`)**: on Windows `_commit()` fails with
+  `EBADF` on read-only descriptors; PS3 `fsync` succeeds. The title `fsync`s files it only read.
+- **64 GB reported free HDD space (`cellGame.c`)**: `cellGameBootCheck`/`cellGameDataCheck`
+  used to report 1 GB, which fails the disc install size check (~1.9 GB) if triggered.
+- **`cellMsgDialog` SDK type/close semantics (`TJ_REGION_AS` only)**: masks the button field
+  with `0x70` (so `0xA1` is OK), validates type bits, auto-answers button dialogs on the next
+  sysutil poll, and keeps no-button dialogs open until `Close`/`Abort` (avoids the title's
+  `cellMsgDialogClose` retry loop on `DIALOG_NOT_OPENED`).

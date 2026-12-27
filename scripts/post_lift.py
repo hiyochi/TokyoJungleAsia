@@ -435,20 +435,21 @@ def patch_file(path):
                     raise RuntimeError("unexpected main-menu input-poll shape")
                 del block[at:at + 3]
 
-            seams = [n for n in range(len(block) - 1)
-                     if block[n].strip() == MAIN_MENU_GATE_BRANCH and
-                     block[n + 1].strip() == MAIN_MENU_GATE_NEXT]
-            if len(seams) != 1:
-                print("WARNING: main-menu ready seam in %s: %d" %
-                      (path, len(seams)), file=sys.stderr)
-            else:
-                at = seams[0] + 1
-                block[at:at] = [
-                    "        " + MAIN_MENU_GATE_MARK + "\n",
-                    "        " + MAIN_MENU_GATE_DECL + "\n",
-                    "        " + MAIN_MENU_GATE_CALL + "\n",
-                ]
-                patched.add(MAIN_MENU_GATE_KEY)
+            if MAIN_MENU_GATE_BRANCH is not None:
+                seams = [n for n in range(len(block) - 1)
+                         if block[n].strip() == MAIN_MENU_GATE_BRANCH and
+                         block[n + 1].strip() == MAIN_MENU_GATE_NEXT]
+                if len(seams) != 1:
+                    print("WARNING: main-menu ready seam in %s: %d" %
+                          (path, len(seams)), file=sys.stderr)
+                else:
+                    at = seams[0] + 1
+                    block[at:at] = [
+                        "        " + MAIN_MENU_GATE_MARK + "\n",
+                        "        " + MAIN_MENU_GATE_DECL + "\n",
+                        "        " + MAIN_MENU_GATE_CALL + "\n",
+                    ]
+                    patched.add(MAIN_MENU_GATE_KEY)
         elif address == SCENE_STATE_ADDR:
             if any(SCENE_STATE_MARK in line for line in block):
                 patched.add(address)
@@ -796,6 +797,12 @@ def patch_file(path):
 
 def main():
     tj_region.tr_module(globals())  # the address constants above, for the release being built
+    if tj_region.REGION == "AS":
+        # The Asian title state machine (func_001E6F54) reordered this inner block;
+        # the title/menu input poll hook (TITLE_GATE_INPUT_NEXT) covers input. Matches
+        # the verified Asian bring-up, which runs title, menus and Survival without it.
+        global MAIN_MENU_GATE_BRANCH
+        MAIN_MENU_GATE_BRANCH = None
     parser = argparse.ArgumentParser()
     parser.add_argument("--vector-minmax-be-only", action="store_true",
                         help="repair only big-endian vminfp/vmaxfp storage")
@@ -873,8 +880,10 @@ def main():
             done.add(FONT_QUEUE_MARK)
     want = set(CRT_SKIPS) | set(HEAP_PATCHES) | set(VRFIZ_PATCHES) | set(GEOMETRY_PRODUCER_SITES) | {TASK_WAKE_ADDR, TASK_SIGNAL_ADDR, COMPLETION_WAIT_ADDR, SCENE_STATE_ADDR,
         FADE_STATE_ADDR, NO_MEDIA_COMPLETE_ADDR, TITLE_STATE_ADDR,
-        TITLE_GATE_SCENE_KEY, TITLE_GATE_INPUT_KEY, MAIN_MENU_GATE_KEY, MLAA_SKIP_ADDR,
+        TITLE_GATE_SCENE_KEY, TITLE_GATE_INPUT_KEY, MLAA_SKIP_ADDR,
         PROMPT_TEXT_MARK, FONT_QUEUE_MARK}
+    if MAIN_MENU_GATE_BRANCH is not None:
+        want.add(MAIN_MENU_GATE_KEY)
     print("post_lift: %d/%d patches; vector-minmax-be %d patches" %
           (len(done), len(want), vector_minmax_changed))
     print("post_lift: vector-compare-record %d patches" % vector_compare_changed)

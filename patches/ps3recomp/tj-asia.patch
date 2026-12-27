@@ -1,0 +1,529 @@
+diff --git a/libs/font/cellFont.c b/libs/font/cellFont.c
+index 6037dda7..99610a2b 100644
+--- a/libs/font/cellFont.c
++++ b/libs/font/cellFont.c
+@@ -112,27 +112,143 @@ static float font_get_stb_scale_x(FontSlot* slot)
+  * VFS.  Use one known, local Windows face as the deterministic replacement so
+  * the existing glyph/metrics path remains real rather than returning empty
+  * images. */
++#if defined(_WIN32)
++static int font_open_face_file(const char* font_name, stbtt_fontinfo* info_out,
++                               u8** data_out, u32* size_out)
++{
++    char path[MAX_PATH];
++    path[0] = 0;
++    if (strchr(font_name, ':') || strchr(font_name, '/') || strchr(font_name, '\\'))
++        snprintf(path, sizeof path, "%s", font_name);
++    else {
++        UINT root_len = GetWindowsDirectoryA(path, MAX_PATH);
++        if (root_len == 0 || root_len >= MAX_PATH - 32) return 0;
++        int n = snprintf(path + root_len, MAX_PATH - root_len, "\\Fonts\\%s", font_name);
++        if (n <= 0 || (size_t)n >= MAX_PATH - root_len) return 0;
++    }
++    FILE* f = fopen(path, "rb");
++    if (!f) return 0;
++    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
++    long size = ftell(f);
++    if (size <= 0 || (unsigned long)size > UINT32_MAX ||
++        fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 0; }
++    u8* data = (u8*)malloc((size_t)size);
++    if (!data) { fclose(f); return 0; }
++    if (fread(data, 1, (size_t)size, f) != (size_t)size) {
++        free(data); fclose(f); return 0;
++    }
++    fclose(f);
++    int offset = stbtt_GetFontOffsetForIndex(data, 0);
++    if (offset < 0 || !stbtt_InitFont(info_out, data, offset)) {
++        free(data); return 0;
++    }
++    if (data_out) *data_out = data;   /* caller keeps buffer alive for stbtt_fontinfo */
++    if (size_out) *size_out = (u32)size;
++    printf("[cellFont] loaded face: %s\n", path);
++    return 1;
++}
++#endif
++
++/* Hangul companion face: Chinese system faces lack Hangul, while Korean
++ * malgun.ttf lacks a few Traditional Chinese Hanzi. Keep a Chinese primary
++ * face and borrow Hangul glyphs from this face only when it has no glyph. */
++static stbtt_fontinfo s_hangul_info;
++static u8* s_hangul_font_data = NULL;
++static int s_hangul_state = 0; /* 0: untried, 1: ready, -1: unavailable */
++
++static void font_ensure_hangul_face(void)
++{
++    if (s_hangul_state) return;
++    s_hangul_state = -1;
++#if defined(_WIN32)
++    const char* env_face = getenv("TJ_FONT_HANGUL_FILE");
++    if (env_face && *env_face && font_open_face_file(env_face, &s_hangul_info, &s_hangul_font_data, NULL)) {
++        s_hangul_state = 1;
++        return;
++    }
++    const char* faces[] = { "malgun.ttf", "gulim.ttc" };
++    for (size_t i = 0; i < sizeof faces / sizeof faces[0]; ++i)
++        if (font_open_face_file(faces[i], &s_hangul_info, &s_hangul_font_data, NULL)) {
++            s_hangul_state = 1;
++            return;
++        }
++#endif
++}
++
++static int font_pick_glyph(FontSlot* slot, int code,
++                           stbtt_fontinfo** face_out, int* glyph_out)
++{
++    int glyph = stbtt_FindGlyphIndex(&slot->stb_info, code);
++    *face_out = &slot->stb_info;
++    *glyph_out = glyph;
++    if (!glyph && ((code >= 0xAC00 && code <= 0xD7A3) ||
++                   (code >= 0x1100 && code <= 0x11FF) ||
++                   (code >= 0x3130 && code <= 0x318F))) {
++        font_ensure_hangul_face();
++        if (s_hangul_state == 1) {
++            int hg = stbtt_FindGlyphIndex(&s_hangul_info, code);
++            if (hg) { *face_out = &s_hangul_info; *glyph_out = hg; return 1; }
++        }
++    }
++    return glyph != 0;
++}
++
+ static int font_open_system_fallback(FontSlot* slot)
+ {
+     char path[MAX_PATH];
+-    const char* candidates[] = {
++    path[0] = 0;
++    const char* env_font = getenv("TJ_FONT_FILE");
++#ifdef TJ_REGION_AS
++    static const char* const asia_candidates[] = {
++        "msjh.ttc",     /* Microsoft JhengHei: Traditional Chinese. */
++        "msyh.ttc",
++        "simsun.ttc",
++        "simhei.ttf",
++        "malgun.ttf",
++        "YuGothM.ttc",
++        "segoeui.ttf"
++    };
++    const char* const* candidates = asia_candidates;
++    const size_t candidate_count = sizeof asia_candidates / sizeof asia_candidates[0];
++#else
++    static const char* const default_candidates[] = {
+         "YuGothM.ttc", /* Japanese plus Latin: closest installed composite. */
+         "msgothic.ttc",
+         "segoeui.ttf"
+     };
++    const char* const* candidates = default_candidates;
++    const size_t candidate_count = sizeof default_candidates / sizeof default_candidates[0];
++#endif
+     FILE* f = NULL;
+ #if defined(_WIN32)
+-    UINT root_len = GetWindowsDirectoryA(path, MAX_PATH);
+-    if (root_len == 0 || root_len >= MAX_PATH - 32) return 0;
+-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+-        int n = snprintf(path + root_len, MAX_PATH - root_len,
+-                         "\\Fonts\\%s", candidates[i]);
+-        if (n <= 0 || (size_t)n >= MAX_PATH - root_len) continue;
+-        f = fopen(path, "rb");
+-        if (f) break;
++    if (env_font && *env_font && *env_font != '\0') {
++        stbtt_fontinfo tmp_info;
++        u8* tmp_data = NULL;
++        u32 tmp_size = 0;
++        if (font_open_face_file(env_font, &tmp_info, &tmp_data, &tmp_size)) {
++            slot->font_data = tmp_data;
++            slot->font_data_size = tmp_size;
++            slot->font_data_owned = 1;
++            slot->stb_valid = 1;
++            slot->stb_info = tmp_info;
++            printf("[cellFont] system fallback font (TJ_FONT_FILE): %s\n", env_font);
++            return 1;
++        }
++    }
++    {
++        UINT root_len = GetWindowsDirectoryA(path, MAX_PATH);
++        if (root_len == 0 || root_len >= MAX_PATH - 32) return 0;
++        for (size_t i = 0; i < candidate_count; ++i) {
++            int n = snprintf(path + root_len, MAX_PATH - root_len,
++                             "\\Fonts\\%s", candidates[i]);
++            if (n <= 0 || (size_t)n >= MAX_PATH - root_len) continue;
++            f = fopen(path, "rb");
++            if (f) break;
++        }
+     }
+ #endif
+     if (!f) return 0;
++    printf("[cellFont] system fallback font: %s\n", path);
+     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+     long size = ftell(f);
+     if (size <= 0 || (unsigned long)size > UINT32_MAX ||
+@@ -502,20 +618,25 @@ s32 cellFontGetRenderCharGlyphMetrics(CellFont* font, u32 code,
+ 
+ #if FONT_HAS_STB
+     if (slot->stb_valid) {
+-        float scale_x = font_get_stb_scale_x(slot);
+-        float scale_y = font_get_stb_scale_y(slot);
+-        int glyph = stbtt_FindGlyphIndex(&slot->stb_info, (int)code);
+-        if (glyph == 0) {
++        stbtt_fontinfo* glyph_face = NULL;
++        int glyph = 0;
++        if (!font_pick_glyph(slot, (int)code, &glyph_face, &glyph)) {
+             /* Glyph not found -- return space-like metrics */
+             metrics->h_advance = slot->scale_x * 0.5f;
+             return CELL_OK;
+         }
++        float scale_y = (glyph_face == &slot->stb_info)
++                      ? font_get_stb_scale_y(slot)
++                      : stbtt_ScaleForPixelHeight(glyph_face, slot->scale_y);
++        float scale_x = (glyph_face == &slot->stb_info)
++                      ? font_get_stb_scale_x(slot)
++                      : (scale_y * (slot->scale_y > 0.0f ? slot->scale_x / slot->scale_y : 1.0f));
+ 
+         int advanceWidth, leftSideBearing;
+-        stbtt_GetGlyphHMetrics(&slot->stb_info, glyph, &advanceWidth, &leftSideBearing);
++        stbtt_GetGlyphHMetrics(glyph_face, glyph, &advanceWidth, &leftSideBearing);
+ 
+         int x0, y0, x1, y1;
+-        stbtt_GetGlyphBitmapBox(&slot->stb_info, glyph, scale_x, scale_y,
++        stbtt_GetGlyphBitmapBox(glyph_face, glyph, scale_x, scale_y,
+                                &x0, &y0, &x1, &y1);
+ 
+         metrics->width      = (float)(x1 - x0);
+@@ -603,20 +724,26 @@ s32 cellFontRenderCharGlyphImage(CellFont* font, u32 code,
+ 
+ #if FONT_HAS_STB
+     if (slot->stb_valid && surface && surface->buffer) {
+-        float scale_x = font_get_stb_scale_x(slot);
+-        float scale_y = font_get_stb_scale_y(slot);
+-        int glyph = stbtt_FindGlyphIndex(&slot->stb_info, (int)code);
+-        if (glyph == 0) goto done;
++        stbtt_fontinfo* glyph_face = NULL;
++        int glyph = 0;
++        if (!font_pick_glyph(slot, (int)code, &glyph_face, &glyph)) goto done;
++
++        float scale_y = (glyph_face == &slot->stb_info)
++                      ? font_get_stb_scale_y(slot)
++                      : stbtt_ScaleForPixelHeight(glyph_face, slot->scale_y);
++        float scale_x = (glyph_face == &slot->stb_info)
++                      ? font_get_stb_scale_x(slot)
++                      : (scale_y * (slot->scale_y > 0.0f ? slot->scale_x / slot->scale_y : 1.0f));
+ 
+         int bw, bh, bx, by;
+-        u8* bitmap = stbtt_GetGlyphBitmap(&slot->stb_info, scale_x, scale_y,
++        u8* bitmap = stbtt_GetGlyphBitmap(glyph_face, scale_x, scale_y,
+                                            glyph, &bw, &bh, &bx, &by);
+         if (!bitmap) goto done;
+ 
+         /* CellFont coordinates are relative to the line's top, not its
+          * baseline. Use the same ascent as GetHorizontalLayout. */
+         int ascent, descent, line_gap;
+-        stbtt_GetFontVMetrics(&slot->stb_info, &ascent, &descent, &line_gap);
++        stbtt_GetFontVMetrics(glyph_face, &ascent, &descent, &line_gap);
+         int dx = (int)x + bx;
+         int dy = (int)y + (int)(ascent * scale_y) + by;
+ 
+diff --git a/libs/system/cellGame.c b/libs/system/cellGame.c
+index c55953fc..9343bb77 100644
+--- a/libs/system/cellGame.c
++++ b/libs/system/cellGame.c
+@@ -315,7 +315,7 @@ s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
+     if (attr_ea) vm_write32(attr_ea, 0);
+ 
+     if (size_ea) {
+-        vm_write32(size_ea + 0, 1024 * 1024);                 /* hddFreeSizeKB = 1 GB */
++        vm_write32(size_ea + 0, 64u * 1024u * 1024u);         /* hddFreeSizeKB = 64 GB */
+         vm_write32(size_ea + 4, (uint32_t)CELL_GAME_SIZEKB_NOTCALC);
+         vm_write32(size_ea + 8, 0);                           /* sysSizeKB */
+     }
+@@ -431,7 +431,7 @@ s32 cellGameDataCheck(u32 type, const char* dirName, CellGameContentSize* size)
+         return CELL_GAME_ERROR_ACCESS_ERROR;
+ 
+     if (size_ea) {
+-        vm_write32(size_ea + 0, 1024 * 1024);
++        vm_write32(size_ea + 0, 64u * 1024u * 1024u);
+         vm_write32(size_ea + 4, (uint32_t)CELL_GAME_SIZEKB_NOTCALC);
+         vm_write32(size_ea + 8, 0);
+     }
+diff --git a/libs/system/cellMsgDialog.c b/libs/system/cellMsgDialog.c
+index 05c81762..08148fa0 100644
+--- a/libs/system/cellMsgDialog.c
++++ b/libs/system/cellMsgDialog.c
+@@ -30,6 +30,7 @@ static u32               s_userdata_ea = 0;
+ static CellMsgDialogType s_type = 0;
+ static int               s_close_pending = 0;
+ static u64               s_close_deadline_ms = 0;
++static s32               s_close_result = CELL_MSGDIALOG_BUTTON_NONE;
+ 
+ typedef struct {
+     u32 callback_opd;
+@@ -159,6 +160,7 @@ static void clear_dialog_state_locked(void)
+     s_type = 0;
+     s_close_pending = 0;
+     s_close_deadline_ms = 0;
++    s_close_result = CELL_MSGDIALOG_BUTTON_NONE;
+     memset(s_progress, 0, sizeof(s_progress));
+ }
+ 
+@@ -193,7 +195,7 @@ void cellMsgDialogDispatchPending(void)
+     if (s_dialog_open && s_close_pending &&
+         monotonic_milliseconds() >= s_close_deadline_ms) {
+         /* Keep dialog state intact if capacity disappeared before expiry. */
+-        (void)close_dialog_and_queue_callback_locked(CELL_MSGDIALOG_BUTTON_NONE);
++        (void)close_dialog_and_queue_callback_locked(s_close_result);
+     }
+     if (s_pending_callback_head != s_pending_callback_tail) {
+         const unsigned int newest =
+@@ -239,18 +241,52 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
+     const char* host_message = copy_guest_string(msgString, message, sizeof(message));
+     const u32 callback_opd = (u32)(uintptr_t)callback;
+     const u32 userdata_ea = (u32)(uintptr_t)userdata;
++#ifdef TJ_REGION_AS
++    /* SDK CellMsgDialogType: button field is bits 4-6 (mask 0x70); type 0xA1 is
++     * OK | disable_cancel | se_normal, not an unknown 0xA0. */
++    const u32 button_type = type & CELL_MSGDIALOG_TYPE_BUTTON_TYPE_MASK;
++    const u32 default_cursor = type & CELL_MSGDIALOG_TYPE_DEFAULT_CURSOR_MASK;
++    const u32 progress_count =
++        (type & CELL_MSGDIALOG_TYPE_PROGRESSBAR_MASK) >> 12;
++    const int has_progress = progress_count != 0;
++#else
+     const u32 button_type = type & 0x000000F0;
+     const int has_progress = (type & 0x0000F000) != 0;
++#endif
+     s32 result = CELL_MSGDIALOG_BUTTON_NONE;
+ 
+     printf("[cellMsgDialog] Open2(type=0x%08X, msg='%s')\n",
+            type, host_message);
+ 
++#ifdef TJ_REGION_AS
++    if (type & ~CELL_MSGDIALOG_TYPE_VALID_MASK)
++        return (s32)CELL_MSGDIALOG_ERROR_PARAM;
++    switch (button_type) {
++    case CELL_MSGDIALOG_TYPE_BUTTON_TYPE_NONE:
++        if (default_cursor != 0 || progress_count > 2)
++            return (s32)CELL_MSGDIALOG_ERROR_PARAM;
++        break;
++    case CELL_MSGDIALOG_TYPE_BUTTON_TYPE_YESNO:
++        if (default_cursor > CELL_MSGDIALOG_TYPE_DEFAULT_CURSOR_NO || has_progress)
++            return (s32)CELL_MSGDIALOG_ERROR_PARAM;
++        result = default_cursor == CELL_MSGDIALOG_TYPE_DEFAULT_CURSOR_NO
++               ? CELL_MSGDIALOG_BUTTON_NO : CELL_MSGDIALOG_BUTTON_YES;
++        break;
++    case CELL_MSGDIALOG_TYPE_BUTTON_TYPE_OK:
++        if (default_cursor != 0 || has_progress)
++            return (s32)CELL_MSGDIALOG_ERROR_PARAM;
++        result = CELL_MSGDIALOG_BUTTON_OK;
++        break;
++    default:
++        return (s32)CELL_MSGDIALOG_ERROR_PARAM;
++    }
++#else
+     if (button_type == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_YESNO) {
+         result = CELL_MSGDIALOG_BUTTON_YES;
+     } else if (button_type == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_OK) {
+         result = CELL_MSGDIALOG_BUTTON_OK;
+     }
++#endif
+ 
+     pending_callback_lock();
+     if (s_dialog_open) {
+@@ -258,7 +294,7 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
+         return (s32)CELL_SYSUTIL_ERROR_BUSY;
+     }
+ 
+-    if (!has_progress && callback_opd && !pending_callback_queue_has_space_locked()) {
++    if (callback_opd && !pending_callback_queue_has_space_locked()) {
+         pending_callback_unlock();
+         return (s32)CELL_SYSUTIL_ERROR_BUSY;
+     }
+@@ -269,10 +305,22 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
+     s_type        = type;
+     s_close_pending = 0;
+     s_close_deadline_ms = 0;
++    s_close_result = CELL_MSGDIALOG_BUTTON_NONE;
+     memset(s_progress, 0, sizeof(s_progress));
+ 
++#ifdef TJ_REGION_AS
++    /* A dialog with buttons stays open after Open2 returns; the next sysutil
++     * poll auto-answers it with the default button. No-button dialogs stay
++     * open until cellMsgDialogClose/Abort so Close() doesn't loop on NOT_OPENED. */
++    if (button_type != CELL_MSGDIALOG_TYPE_BUTTON_TYPE_NONE) {
++        s_close_pending = 1;
++        s_close_deadline_ms = monotonic_milliseconds();
++        s_close_result = result;
++    }
++#else
+     if (!has_progress)
+         (void)close_dialog_and_queue_callback_locked(result);
++#endif
+     pending_callback_unlock();
+ 
+     /* Print the message so developers can see it */
+@@ -316,6 +364,7 @@ s32 cellMsgDialogClose(float delayMs)
+ 
+     s_close_pending = 1;
+     s_close_deadline_ms = close_deadline_milliseconds(now_ms, delayMs);
++    s_close_result = CELL_MSGDIALOG_BUTTON_NONE;
+     pending_callback_unlock();
+ 
+     return CELL_OK;
+diff --git a/libs/system/cellMsgDialog.h b/libs/system/cellMsgDialog.h
+index 6731f7d9..0acf71c9 100644
+--- a/libs/system/cellMsgDialog.h
++++ b/libs/system/cellMsgDialog.h
+@@ -22,18 +22,24 @@ extern "C" {
+ #define CELL_MSGDIALOG_TYPE_SE_TYPE_ERROR          0x00000000
+ #define CELL_MSGDIALOG_TYPE_SE_TYPE_NORMAL         0x00000001
+ #define CELL_MSGDIALOG_TYPE_SE_MUTE_ON             0x00000002
+-#define CELL_MSGDIALOG_TYPE_BG_VISIBLE             0x00000004
+-#define CELL_MSGDIALOG_TYPE_BG_INVISIBLE           0x00000000
++#define CELL_MSGDIALOG_TYPE_BG_VISIBLE             0x00000000
++#define CELL_MSGDIALOG_TYPE_BG_INVISIBLE           0x00000004
+ #define CELL_MSGDIALOG_TYPE_BUTTON_TYPE_NONE       0x00000000
+ #define CELL_MSGDIALOG_TYPE_BUTTON_TYPE_YESNO      0x00000010
+ #define CELL_MSGDIALOG_TYPE_BUTTON_TYPE_OK         0x00000020
++#define CELL_MSGDIALOG_TYPE_BUTTON_TYPE_MASK       0x00000070
+ #define CELL_MSGDIALOG_TYPE_DISABLE_CANCEL_ON      0x00000080
+ #define CELL_MSGDIALOG_TYPE_DISABLE_CANCEL_OFF     0x00000000
+ #define CELL_MSGDIALOG_TYPE_DEFAULT_CURSOR_YES     0x00000000
+ #define CELL_MSGDIALOG_TYPE_DEFAULT_CURSOR_NO      0x00000100
++#define CELL_MSGDIALOG_TYPE_DEFAULT_CURSOR_NONE    0x00000000
++#define CELL_MSGDIALOG_TYPE_DEFAULT_CURSOR_OK      0x00000000
++#define CELL_MSGDIALOG_TYPE_DEFAULT_CURSOR_MASK    0x00000300
+ #define CELL_MSGDIALOG_TYPE_PROGRESSBAR_NONE       0x00000000
+ #define CELL_MSGDIALOG_TYPE_PROGRESSBAR_SINGLE     0x00001000
+ #define CELL_MSGDIALOG_TYPE_PROGRESSBAR_DOUBLE     0x00002000
++#define CELL_MSGDIALOG_TYPE_PROGRESSBAR_MASK       0x00003000
++#define CELL_MSGDIALOG_TYPE_VALID_MASK             0x000033F7
+ 
+ /* Button results */
+ #define CELL_MSGDIALOG_BUTTON_NONE     (-1)
+diff --git a/libs/system/cellSysutil.c b/libs/system/cellSysutil.c
+index 7784ef29..dfa6203a 100644
+--- a/libs/system/cellSysutil.c
++++ b/libs/system/cellSysutil.c
+@@ -176,7 +176,11 @@ s32 cellSysutilGetSystemParamInt(s32 id, s32* value)
+         v = tj_system_language(); /* the launcher's choice: tokyojungle src/tj_region.h */
+         break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN:
++#ifdef TJ_REGION_AS
++        v = tj_enter_button_assign(); /* CIRCLE (0) by default; TJ_ENTER_BUTTON_ASSIGN overrides */
++#else
+         v = CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;
++#endif
+         break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:    v = 0; break; /* YYYYMMDD */
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:    v = 0; break; /* 24-hour */
+diff --git a/runtime/ppu/ppu_fs.cpp b/runtime/ppu/ppu_fs.cpp
+index 9314c420..053ba0c6 100644
+--- a/runtime/ppu/ppu_fs.cpp
++++ b/runtime/ppu/ppu_fs.cpp
+@@ -120,6 +120,29 @@ static void guest_strcpy(char* dst, uint32_t gaddr, size_t cap)
+ 
+ extern "C" void ps3_vfs_ps3game_fallback(char* path, size_t cap);
+ 
++/* Whether /dev_hdd0/game/<name> belongs to the booted title. Besides the
++ * PARAM.SFO title id, PS3_HDD_GAME_ALIASES (comma/space separated) lists title
++ * ids that share the game root: the Asia disc (BCAS20233) checks its HDD game
++ * data directory under NPHA80203. */
++static int hdd_game_title_matches(const char* name, size_t len, const char* active_title)
++{
++    if (active_title && strlen(active_title) == len &&
++        memcmp(name, active_title, len) == 0)
++        return 1;
++    const char* aliases = getenv("PS3_HDD_GAME_ALIASES");
++    if (!aliases || !*aliases)
++        return 0;
++    const char* p = aliases;
++    while (*p) {
++        while (*p == ',' || *p == ';' || *p == ' ' || *p == '\t') ++p;
++        const char* start = p;
++        while (*p && *p != ',' && *p != ';' && *p != ' ' && *p != '\t') ++p;
++        if ((size_t)(p - start) == len && memcmp(start, name, len) == 0)
++            return 1;
++    }
++    return 0;
++}
++
+ /* Translate a guest path to a host path under ppu_vfs_root. Known PS3 mount
+  * prefixes are stripped; the rest is appended to the root. */
+ static void host_path(char* out, size_t cap, const char* guest)
+@@ -153,8 +176,7 @@ static void host_path(char* out, size_t cap, const char* guest)
+         /* PS3_HDD_GAME_ROOT is the selected package, not all of /dev_hdd0/game.
+          * Mapping _GDATA_* or another title through it aliases unrelated writable
+          * game data onto the executable/package directory. */
+-        if (active_title && strlen(active_title) == title_len &&
+-            memcmp(title, active_title, title_len) == 0) {
++        if (hdd_game_title_matches(title, title_len, active_title)) {
+             const char* remainder = slash ? slash + 1 : title + title_len;
+             snprintf(out, cap, "%s/%s", hdd_game_root, remainder);
+             for (char* p = out; *p; p++) if (*p == '\\') *p = '/';
+@@ -269,6 +291,7 @@ extern "C" int ppu_fs_guest_to_host(const char* guest, char* out, size_t cap)
+ #define FS_MAX 256
+ static FILE* g_files[FS_MAX];
+ static uint8_t g_fd_usm[FS_MAX];   /* 1 if this fd is an open .usm movie (read tracker) */
++static uint8_t g_fd_writable[FS_MAX];   /* 1 if opened for writing (cellFsFsync) */
+ static DIR*  g_dirs[FS_MAX];
+ static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir stat) */
+ static uint8_t g_npdrm_klicense[16];
+@@ -371,6 +394,7 @@ static void cellFsOpen(ppu_context* ctx)
+     if (fd < 0) { fclose(f); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
+     g_fd_usm[fd] = (strstr(gpath, ".usm") != nullptr) ? 1 : 0;
++    g_fd_writable[fd] = (flags & 3) ? 1 : 0;   /* CELL_FS_O_ACCMODE */
+     fprintf(stderr, "[fs] open '%s' -> fd %d\n", gpath, fd);
+     if (getenv("YDKJ_USMBT") && strstr(gpath, ".usm")) {
+         /* Resolve to GUEST functions (raw host RVAs are useless here): this tells us
+@@ -442,6 +466,7 @@ static void cellFsSdataOpen(ppu_context* ctx)
+         rewind(tf);
+         int fd = fd_alloc_file(tf);
+         if (fd < 0) { fclose(tf); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
++        g_fd_writable[fd] = 0;
+         if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
+         fprintf(stderr, "[fs] SdataOpen '%s' -> fd %d (NPD decrypted, 0x%zX bytes, magic '%c%c%c%c')\n",
+                 gpath, fd, dec_sz,
+@@ -452,6 +477,7 @@ static void cellFsSdataOpen(ppu_context* ctx)
+     }
+     int fd = fd_alloc_file(f);
+     if (fd < 0) { fclose(f); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
++    g_fd_writable[fd] = 0;
+     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
+     fprintf(stderr, "[fs] SdataOpen '%s' -> fd %d (magic %c%c%c%c)\n", gpath, fd,
+             magic[0]?magic[0]:'?', magic[1]?magic[1]:'?', magic[2]?magic[2]:'?', magic[3]?magic[3]:'?');
+@@ -470,6 +496,7 @@ static void cellFsClose(ppu_context* ctx)
+     FILE* file = g_files[fd];
+     g_files[fd] = nullptr;
+     g_fd_usm[fd] = 0;
++    g_fd_writable[fd] = 0;
+     ctx->gpr[3] = fclose(file) == 0 ? CELL_OK : fs_errno_error(errno);
+ }
+ 
+@@ -846,6 +873,12 @@ static void cellFsFsync(ppu_context* ctx)
+         ctx->gpr[3] = fs_error(CELL_EBADF);
+         return;
+     }
++    /* Read-only streams have nothing to flush: _commit() on one fails with
++     * EBADF on Windows while PS3 fsync succeeds. The title fsyncs files it read. */
++    if (!g_fd_writable[fd]) {
++        ctx->gpr[3] = CELL_OK;
++        return;
++    }
+     if (fflush(g_files[fd]) != 0) {
+         ctx->gpr[3] = fs_errno_error(errno);
+         return;
+diff --git a/runtime/syscalls/sys_fs.c b/runtime/syscalls/sys_fs.c
+index 44e0abf8..0724f325 100644
+--- a/runtime/syscalls/sys_fs.c
++++ b/runtime/syscalls/sys_fs.c
+@@ -1117,9 +1117,13 @@ int64_t sys_fs_fsync(ppu_context* ctx)
+         return (int64_t)(int32_t)CELL_EBADF;
+ 
+     sys_fs_fd_info* f = &g_sys_fs_fds[slot];
+-    if (!f->active || !f->fp || !(f->flags & CELL_FS_O_ACCMODE))
++    if (!f->active || !f->fp)
+         return (int64_t)(int32_t)CELL_EBADF;
+ 
++    /* Read-only fd: fsync is a no-op on PS3, not EBADF (Windows _commit). */
++    if (!(f->flags & CELL_FS_O_ACCMODE))
++        return CELL_OK;
++
+     errno = 0;
+     if (fflush(f->fp) != 0)
+         return sys_fs_host_error(errno);
