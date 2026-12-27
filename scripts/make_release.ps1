@@ -38,7 +38,9 @@ $Stage = Join-Path $env:TEMP 'tj-release-stage'
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 function Copy-Tree($from, $to) {
-    robocopy $from $to /E /NFL /NDL /NJH /NJS /NP | Out-Null
+    # Multithreaded copy: zig/CPython/CMake are tens of thousands of small files, and 1-thread
+    # robocopy dominates staging time. Cap retries so a locked file cannot stall for 30s x 1M.
+    robocopy $from $to /E /MT:8 /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "copy failed: $from" }
 }
 
@@ -104,7 +106,11 @@ Copy-Item (Join-Path $PSScriptRoot 'ninja-COPYING.txt') $T    # Apache-2.0 asks 
 if ($FFmpeg) { Copy-Item $FFmpeg (Join-Path $T 'ffmpeg.exe') }
 
 # --- the launcher (same command as tj_build_all.ps1 -Bundled) ----------------------------------
-$env:ZIG_GLOBAL_CACHE_DIR = Join-Path $Dist 'zig-cache'; $env:ZIG_LOCAL_CACHE_DIR = $env:ZIG_GLOBAL_CACHE_DIR
+# Honor a caller-provided ZIG_GLOBAL_CACHE_DIR (e.g. CI's cross-run cache) so mingw/libc builds
+# are reused across runs; keep local cache outside $Stage (so it never enters the zip) and clean it up.
+if (-not $env:ZIG_GLOBAL_CACHE_DIR) { $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $Dist 'zig-cache' }
+$zigLocalCache = Join-Path $env:TEMP ('tj-release-zig-local-' + [guid]::NewGuid().ToString('N'))
+$env:ZIG_LOCAL_CACHE_DIR = $zigLocalCache
 & (Join-Path $Zig 'zig.exe') cc -target x86_64-windows-gnu -O2 -municode '-Wl,--subsystem,windows' "-DTJ_COMMIT=$Head" `
     (Join-Path $Src 'tools\launcher\launcher.c') (Join-Path $Src 'tools\launcher\launcher.rc') `
     -luser32 -lgdi32 -lcomctl32 -ldwmapi -lshell32 -lole32 -lwindowscodecs -luuid -o (Join-Path $Stage 'TokyoJungle.exe')
@@ -140,4 +146,5 @@ $top = (Get-ChildItem -LiteralPath $Stage).Name   # Windows' tar doesn't expand 
 tar -a -c -f $zip -C $Stage @top                  # it writes zip; much faster than Compress-Archive
 if ($LASTEXITCODE) { throw "zip failed ($LASTEXITCODE)" }
 Remove-Item -Recurse -Force $Stage
+Remove-Item -Recurse -Force $zigLocalCache -ErrorAction SilentlyContinue
 Write-Host "Made $zip ($([int]((Get-Item $zip).Length / 1MB)) MB)"

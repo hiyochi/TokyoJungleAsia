@@ -56,14 +56,27 @@ env:
 jobs:
   release:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
+    env:
+      # Shared zig global cache: mingw/libc/compiler_rt are built once and reused across the
+      # C harness, launcher and verify steps, and restored from actions/cache on later runs.
+      ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}\tj-zig-global-cache
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
-          fetch-depth: 0
+          # Shallow single-ref checkout; make_release only needs a local remote-tracking ref.
+          fetch-depth: 1
+
+      - name: Restore zig global compiler cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}
+          key: zig-global-${{ env.ZIG_DIRNAME }}-${{ hashFiles('scripts/tj_build_all.ps1', 'patches/ps3recomp/**', 'CMakeLists.txt', 'src/**', 'tools/launcher/**', 'third_party/smaa/**') }}
+          restore-keys: |
+            zig-global-${{ env.ZIG_DIRNAME }}-
 
       - name: Setup Python 3.12
         uses: actions/setup-python@v7
@@ -76,7 +89,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python -m py_compile scripts/extract_iso.py scripts/tj_region.py scripts/post_lift.py scripts/fuse_spu_loops.py tools/hle_trace/make_imports_json.py tools/hle_trace/hle_diff.py tools/hle_trace/calltrace.py
           python -m unittest discover -s tests -p test_hle_diff.py -v
-          python -m unittest discover -s tests -p test_launcher_iso.py -v
           python -m unittest discover -s tests -p test_log_sharing.py -v
 
       - name: Download and stage bundled tools (zig, Python packages, Ninja, FFmpeg)
@@ -86,26 +98,26 @@ jobs:
           $ts = Join-Path $env:RUNNER_TEMP 'tj-tools-src'
           New-Item -ItemType Directory -Force -Path $ts | Out-Null
 
-          # zig 0.14.1 (verified to compile ps3recomp_runtime cleanly with the AS/CE patches)
-          curl.exe -fSL --retry 3 --retry-all-errors -o "$ts\zig.zip" $env:ZIG_URL
-          if ($LASTEXITCODE -ne 0) { throw 'zig download failed' }
+          # Download zig 0.14.1, Ninja 1.12.1 and FFmpeg concurrently instead of serially waiting.
+          # zig is verified to compile ps3recomp_runtime cleanly with the AS/CE patches.
+          # FFmpeg is the gyan.dev essentials build (GPL; source URL written into THIRD-PARTY.txt).
+          curl.exe -fSL --parallel --parallel-max 3 --retry 3 --retry-all-errors `
+            -o "$ts\zig.zip" $env:ZIG_URL `
+            -o "$ts\ninja.zip" $env:NINJA_URL `
+            -o "$ts\ffmpeg.zip" $env:FFMPEG_URL
+          if ($LASTEXITCODE -ne 0) { throw 'tool archive download failed' }
+
           $zigHash = (Get-FileHash -Algorithm SHA256 "$ts\zig.zip").Hash.ToLowerInvariant()
           if ($zigHash -ne $env:ZIG_SHA256.ToLowerInvariant()) { throw "zig sha256 mismatch: $zigHash" }
           New-Item -ItemType Directory -Force -Path "$ts\zig" | Out-Null
           tar -xf "$ts\zig.zip" -C "$ts\zig"
           if (-not (Test-Path "$ts\zig\$env:ZIG_DIRNAME\lib\libcxx\include\cstdio")) { throw 'zig libcxx headers missing after extraction' }
 
-          # Ninja 1.12.1
-          curl.exe -fSL --retry 3 --retry-all-errors -o "$ts\ninja.zip" $env:NINJA_URL
-          if ($LASTEXITCODE -ne 0) { throw 'ninja download failed' }
           $ninjaHash = (Get-FileHash -Algorithm SHA256 "$ts\ninja.zip").Hash.ToLowerInvariant()
           if ($ninjaHash -ne $env:NINJA_SHA256.ToLowerInvariant()) { throw "ninja sha256 mismatch: $ninjaHash" }
           New-Item -ItemType Directory -Force -Path "$ts\ninja" | Out-Null
           tar -xf "$ts\ninja.zip" -C "$ts\ninja"
 
-          # FFmpeg (gyan.dev essentials build, GPL; source URL is written into THIRD-PARTY.txt)
-          curl.exe -fSL --retry 3 --retry-all-errors -o "$ts\ffmpeg.zip" $env:FFMPEG_URL
-          if ($LASTEXITCODE -ne 0) { throw 'ffmpeg download failed' }
           New-Item -ItemType Directory -Force -Path "$ts\ffmpeg" | Out-Null
           tar -xf "$ts\ffmpeg.zip" -C "$ts\ffmpeg"
           $ffExe = (Get-ChildItem "$ts\ffmpeg" -Recurse -Filter ffmpeg.exe | Where-Object { $_.FullName -match '\\bin\\ffmpeg\.exe$' } | Select-Object -First 1).FullName
@@ -139,11 +151,13 @@ jobs:
           if ((git -C $rc rev-parse HEAD).Trim() -ne $pinned) { throw "ps3recomp checkout is not $pinned" }
           "PS3RECOMP_SRC=$rc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Test launcher direct .iso support (compiled C harness)
+      - name: Test launcher (.iso support, manifest and compiled C harness)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env:ZIG = Join-Path $env:ZIG_SRC 'zig.exe'
+          # Run once with zig available: covers pure-Python + manifest tests plus the C harness
+          # (also warms ZIG_GLOBAL_CACHE_DIR with console mingw CRT before the verify build).
           python -m unittest discover -s tests -p test_launcher_iso.py -v
           if ($LASTEXITCODE -ne 0) { throw "launcher ISO tests failed" }
 
@@ -158,8 +172,9 @@ jobs:
           if ($version -notlike 'v*') { $version = "v$version" }
           "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-          # make_release.ps1 requires an unmodified tree and a remote-tracking branch containing HEAD.
-          git fetch -q origin "+refs/heads/*:refs/remotes/origin/*"
+          # make_release.ps1 requires an unmodified tree and a local remote-tracking ref containing
+          # HEAD (git branch -r --contains). With fetch-depth: 1 a local ref suffices; skip fetching
+          # full branch history over the network.
           $head = (git rev-parse HEAD).Trim()
           if (-not (git branch -r --contains $head)) {
               git update-ref refs/remotes/origin/release-build $head
@@ -170,7 +185,8 @@ jobs:
           $cmakeRoot = Split-Path (Split-Path $cmakeExe -Parent) -Parent
           if (-not (Test-Path (Join-Path $cmakeRoot 'share'))) { throw "CMake share dir not found under $cmakeRoot" }
 
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make_release.ps1 `
+          # Invoke in-process under pwsh 7 (inherits job ZIG_GLOBAL_CACHE_DIR; avoids nested PS 5.1 startup).
+          & scripts\make_release.ps1 `
             -Version $version `
             -Zig $env:ZIG_SRC `
             -Python $env:PY312_DIR `
@@ -236,18 +252,20 @@ jobs:
                            @('zig-ar', 'ar'), @('zig-ranlib', 'ranlib'))) {
               "@`"$zig`" $($w[1]) %*" | Set-Content -LiteralPath (Join-Path $zb "$($w[0]).cmd") -Encoding ASCII
           }
-          $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'tj-verify-zig-cache'
-          $env:ZIG_LOCAL_CACHE_DIR = $env:ZIG_GLOBAL_CACHE_DIR
+          # Inherit the job's shared ZIG_GLOBAL_CACHE_DIR (mingw/libc already built by C harness /
+          # earlier configure runs); keep this build's local cache isolated per build dir.
+          $bdir = Join-Path $env:RUNNER_TEMP 'tj-verify-build-zig'
+          $env:ZIG_LOCAL_CACHE_DIR = Join-Path $bdir 'zig-local-cache'
           $cmakeBin = Join-Path $tools 'cmake\bin\cmake.exe'
           $ninjaBin = Join-Path $tools 'ninja.exe'
-          $bdir = Join-Path $env:RUNNER_TEMP 'tj-verify-build-zig'
           & $cmakeBin -S $src -B $bdir -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninjaBin" -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_C_COMPILER=$zb\zig-cc.cmd" "-DCMAKE_CXX_COMPILER=$zb\zig-c++.cmd" `
             "-DCMAKE_AR=$zb\zig-ar.cmd" "-DCMAKE_RANLIB=$zb\zig-ranlib.cmd" `
             '-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG' '-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG' `
             '-DTJ_REGION=AS' "-DPS3RECOMP_DIR=$recomp"
           if ($LASTEXITCODE -ne 0) { throw "zip toolchain cmake configure failed ($LASTEXITCODE)" }
-          & $cmakeBin --build $bdir --target ps3recomp_runtime --parallel 4
+          $jobs = if ($env:NUMBER_OF_PROCESSORS) { [int]$env:NUMBER_OF_PROCESSORS } else { 4 }
+          & $cmakeBin --build $bdir --target ps3recomp_runtime --parallel $jobs
           if ($LASTEXITCODE -ne 0) { throw "zip toolchain ps3recomp_runtime zig build failed ($LASTEXITCODE)" }
           Write-Host 'Release zip verification passed (clean, portable Python OK, zig runtime build OK).'
 
@@ -271,12 +289,16 @@ jobs:
           Write-Host "SHA-256: $hash"
 
       - name: Upload to workflow artifacts (always, for debugging)
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: release-zip-${{ env.RELEASE_VERSION }}
           path: |
             ${{ env.ZIP_PATH }}
             dist/SHA256SUMS.txt
+          if-no-files-found: warn
+          # The release bundle is already a deflate-compressed zip; skip re-compressing it.
+          compression-level: 0
           retention-days: 14
 
       - name: Publish GitHub Release
