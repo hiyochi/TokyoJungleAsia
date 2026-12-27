@@ -116,6 +116,7 @@ Get-Content -Raw (Join-Path $Stage 'recomplauncher.json') | ConvertFrom-Json | O
 @"
 Tokyo Jungle Recomp $Version -- third-party software in this zip
 https://github.com/sumeriangod/TokyoJungleRecomp (MIT, see LICENSE)
+Asian release fork: https://github.com/hiyochi/TokyoJungleAsia (MIT, see LICENSE)
 
 source\ps3recomp   ps3recomp, MIT (source\ps3recomp\LICENSE), github.com/sp00nznet/ps3recomp,
                    with this project's patches (source\tokyojungle\patches\ps3recomp)

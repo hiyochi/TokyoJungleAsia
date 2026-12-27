@@ -48,11 +48,29 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 > `BCAS20233`（`APP_VER = 01.00`）。本项目同时接受 `NPHA80203` 和 `BCAS20233`，统一归入 `TJ_REGION=AS` 处理；
 > 只要解密出的 `EBOOT.ELF` SHA-256 匹配（见 [docs/GAME_INPUT_HASHES.md](docs/GAME_INPUT_HASHES.md)）即可。
 
-**亚版请务必用本 Fork 源码构建**，不要直接下载上游预编译压缩包。在上游
-[Releases 页面](https://github.com/sumeriangod/TokyoJungleRecomp/releases)下载的 `TokyoJungle-Recomp-<version>-Windows-x64.zip`
-只包含上游美/欧版。本 Fork 若发布 Release，会上传到本仓库的 [Releases 页面](https://github.com/hiyochi/TokyoJungleAsia/releases)。
+**亚版请使用本 Fork 的构建产物**，不要下载上游预编译压缩包。上游
+[Releases 页面](https://github.com/sumeriangod/TokyoJungleRecomp/releases) 上的 `TokyoJungle-Recomp-<version>-Windows-x64.zip`
+只支持美/欧版。
 
-### 方式一：直接从 ISO 一键构建（本 Fork 推荐）
+### 方式一：下载本 Fork 的 GitHub Release 一键构建包（最省事，无需装编译环境）
+
+到本仓库的 [Releases 页面](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 下载最新版的
+`TokyoJungle-Recomp-<version>-Windows-x64.zip`（可用同页面的 `SHA256SUMS.txt` 核对文件完整性）。
+
+这个 zip 由 GitHub Actions 调用仓库自带的 `scripts/make_release.ps1` 自动打包，内部包含启动器 `TokyoJungle.exe`、
+已打好全部补丁的源码（`source\`）以及便携版 zig / Python / CMake / Ninja / FFmpeg（`tools\`），**不含任何游戏数据**，
+也**不需要安装 Visual Studio、Git 或 winget**：
+
+1. 把 zip **完整解压**到一个新的文件夹里。
+2. 双击解压目录里的 `TokyoJungle.exe`，在 **Game folder** 里选择你的亚版解包目录（含 `PARAM.SFO` 和 `USRDIR`）或外层
+   `PS3_GAME` 父目录；亚版 **License** 会显示 `License not required`（无需 `.rap`）。
+3. 点击 **Build the game**，等待本机一键编译完成（首次约 15–30 分钟，视 CPU 而定）。
+4. 完成后点击 **Play** 开始游戏。
+
+如果你手上只有 `.iso` 镜像文件，可先用解包工具提取其中的 `PS3_GAME` 文件夹再按上面第 2 步选择目录，或者用下面的
+源码方式直接传 `-Iso`。
+
+### 方式二：从源码直接用 ISO 一键构建（开发者/本机已有仓库时）
 
 在仓库根目录直接执行（把 ISO 路径换成你的亚版镜像路径）：
 

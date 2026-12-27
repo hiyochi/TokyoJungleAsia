@@ -42,15 +42,26 @@ You need Windows 10/11 (64-bit), about 10 GB free, and **your own copy** of Toky
 with its license file (`.rap`), or the Asian release (`NPHA80203` PSN / `BCAS20233` disc), whose
 disc `EBOOT.BIN` decrypts through RPCS3 **without a `.rap`** and has no `tj.edat`.
 
-**For Asian support, build from this fork** rather than downloading upstream's prebuilt zip: run
-`powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 -Iso "<path-to-asia.iso>"` (or
-`scripts\launch_tokyojungle.ps1`), which builds and assembles `TokyoJungle.exe` and `engine\` in place.
-The prebuilt `TokyoJungle-Recomp-<version>-Windows-x64.zip` packages on upstream's
-[releases page](https://github.com/sumeriangod/TokyoJungleRecomp/releases) only contain the upstream US/EU
-builds. (Releases published on this fork's
-[Releases page](https://github.com/hiyochi/TokyoJungleAsia/releases) include Asian support.)
+**Download this fork's prebuilt bundle (easiest, includes Asian support):** get
+`TokyoJungle-Recomp-<version>-Windows-x64.zip` from this fork's
+[Releases page](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) (you can verify it with
+`SHA256SUMS.txt`). Do **not** use upstream's prebuilt zip for Asia — the packages on
+[upstream's releases page](https://github.com/sumeriangod/TokyoJungleRecomp/releases) only support US/EU.
 
-With a built folder (or an upstream prebuilt zip for US/EU), then:
+This fork's zip is a **self-contained build bundle** produced by GitHub Actions and
+`scripts/make_release.ps1`: it brings `TokyoJungle.exe` and everything needed to compile the game
+from your own copy on your PC (`source\` with all patches applied and portable `tools\` with zig,
+Python, CMake, Ninja and FFmpeg). It contains **no game data**, and needs **no Visual Studio, Git or
+winget**. Unzip it fully into a new folder and follow steps 1–5 below (in step 2 pick your Asian
+folder or its outer `PS3_GAME` folder; in step 3 license is skipped for Asia).
+
+To build directly from a source checkout with an `.iso` instead, run
+`powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 -Iso "<path-to-asia.iso>"`
+(which also finds an `.iso` in the repo root automatically) or `scripts\launch_tokyojungle.ps1`.
+Maintainers publish new bundles by pushing a `v*` tag (e.g. `git tag v0.1.1 && git push origin v0.1.1`),
+which runs `.github/workflows/release.yml`.
+
+With an unzipped bundle or a built folder, then:
 
 1. **Start `TokyoJungle.exe`.**
 2. **Game folder:** choose your extracted game, the folder with `PARAM.SFO` and `USRDIR` inside.

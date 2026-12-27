@@ -1,0 +1,302 @@
+# Build and publish the Asian-capable release zip on GitHub Releases.
+#
+# The zip is built by scripts/make_release.ps1 (same layout as upstream releases):
+# launcher + source\tokyojungle (this commit) + source\ps3recomp (pinned commit with all
+# patches applied) + bundled tools\ (zig, CPython 3.12 with requirements, CMake, Ninja,
+# FFmpeg). It contains NO game data: players build the game from their own copy.
+#
+# Triggers:
+#   * pushing a tag starting with "v" (e.g. git tag v0.1.0 && git push origin v0.1.0)
+#     -> builds, verifies and publishes a GitHub Release on that tag.
+#   * manual workflow_dispatch with a version and ref:
+#     - publish = true (default): publish/update the GitHub Release for the version tag.
+#     - publish = false: build and verify only, upload to the Actions run artifacts
+#       (dry run, no Release created).
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag (with or without leading v, e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+      ref:
+        description: 'Branch, tag or commit SHA to build from'
+        required: false
+        default: 'master'
+      publish:
+        description: 'Publish to GitHub Releases (false = dry run artifact only)'
+        type: boolean
+        default: true
+      prerelease:
+        description: 'Mark the GitHub Release as a prerelease'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  ZIG_URL: https://ziglang.org/download/0.14.1/zig-x86_64-windows-0.14.1.zip
+  ZIG_SHA256: 554f5378228923ffd558eac35e21af020c73789d87afeabf4bfd16f2e6feed2c
+  ZIG_DIRNAME: zig-x86_64-windows-0.14.1
+  NINJA_URL: https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip
+  NINJA_SHA256: f550fec705b6d6ff58f2db3c374c2277a37691678d6aba463adcbb129108467a
+  FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Run pure-Python test gates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m py_compile scripts/extract_iso.py scripts/tj_region.py scripts/post_lift.py scripts/fuse_spu_loops.py tools/hle_trace/make_imports_json.py tools/hle_trace/hle_diff.py tools/hle_trace/calltrace.py
+          python -m unittest discover -s tests -p test_hle_diff.py -v
+
+      - name: Download and stage bundled tools (zig, Python packages, Ninja, FFmpeg)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ts = Join-Path $env:RUNNER_TEMP 'tj-tools-src'
+          New-Item -ItemType Directory -Force -Path $ts | Out-Null
+
+          # zig 0.14.1 (verified to compile ps3recomp_runtime cleanly with the AS/CE patches)
+          curl.exe -fSL --retry 3 --retry-all-errors -o "$ts\zig.zip" $env:ZIG_URL
+          if ($LASTEXITCODE -ne 0) { throw 'zig download failed' }
+          $zigHash = (Get-FileHash -Algorithm SHA256 "$ts\zig.zip").Hash.ToLowerInvariant()
+          if ($zigHash -ne $env:ZIG_SHA256.ToLowerInvariant()) { throw "zig sha256 mismatch: $zigHash" }
+          New-Item -ItemType Directory -Force -Path "$ts\zig" | Out-Null
+          tar -xf "$ts\zig.zip" -C "$ts\zig"
+          if (-not (Test-Path "$ts\zig\$env:ZIG_DIRNAME\lib\libcxx\include\cstdio")) { throw 'zig libcxx headers missing after extraction' }
+
+          # Ninja 1.12.1
+          curl.exe -fSL --retry 3 --retry-all-errors -o "$ts\ninja.zip" $env:NINJA_URL
+          if ($LASTEXITCODE -ne 0) { throw 'ninja download failed' }
+          $ninjaHash = (Get-FileHash -Algorithm SHA256 "$ts\ninja.zip").Hash.ToLowerInvariant()
+          if ($ninjaHash -ne $env:NINJA_SHA256.ToLowerInvariant()) { throw "ninja sha256 mismatch: $ninjaHash" }
+          New-Item -ItemType Directory -Force -Path "$ts\ninja" | Out-Null
+          tar -xf "$ts\ninja.zip" -C "$ts\ninja"
+
+          # FFmpeg (gyan.dev essentials build, GPL; source URL is written into THIRD-PARTY.txt)
+          curl.exe -fSL --retry 3 --retry-all-errors -o "$ts\ffmpeg.zip" $env:FFMPEG_URL
+          if ($LASTEXITCODE -ne 0) { throw 'ffmpeg download failed' }
+          New-Item -ItemType Directory -Force -Path "$ts\ffmpeg" | Out-Null
+          tar -xf "$ts\ffmpeg.zip" -C "$ts\ffmpeg"
+          $ffExe = (Get-ChildItem "$ts\ffmpeg" -Recurse -Filter ffmpeg.exe | Where-Object { $_.FullName -match '\\bin\\ffmpeg\.exe$' } | Select-Object -First 1).FullName
+          if (-not $ffExe) { throw 'ffmpeg.exe not found in extracted FFmpeg archive' }
+
+          # Python 3.12 (from setup-python) and clean pip --target directory for -Packages
+          $pyExe = (Get-Command python.exe).Source
+          $pyDir = Split-Path $pyExe -Parent
+          python -m pip install --no-cache-dir --disable-pip-version-check --no-compile --target "$ts\py-packages" -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'pip install into py-packages failed' }
+
+          "ZIG_SRC=$ts\zig\$env:ZIG_DIRNAME" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "NINJA_EXE=$ts\ninja\ninja.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "FFMPEG_EXE=$ffExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PY312_DIR=$pyDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PY_PACKAGES_DIR=$ts\py-packages" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Fetch pinned ps3recomp into a clean repository
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Get-Content -Raw scripts\tj_build_all.ps1
+          $pinned = [regex]::Match($build, "\`$PinnedRecomp = '([0-9a-f]{40})'").Groups[1].Value
+          if (-not $pinned) { throw 'could not parse $PinnedRecomp from scripts/tj_build_all.ps1' }
+          $rc = Join-Path $env:RUNNER_TEMP 'ps3recomp-pinned'
+          if (Test-Path $rc) { Remove-Item -Recurse -Force $rc }
+          git init -q $rc
+          git -C $rc remote add origin https://github.com/sp00nznet/ps3recomp.git
+          git -C $rc fetch -q --depth 1 origin $pinned
+          git -C $rc checkout -q --detach $pinned
+          if ((git -C $rc rev-parse HEAD).Trim() -ne $pinned) { throw "ps3recomp checkout is not $pinned" }
+          "PS3RECOMP_SRC=$rc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Make release zip (scripts/make_release.ps1)
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_VERSION } else { $env:GITHUB_REF_NAME }
+          $version = $version.Trim()
+          if ($version -notlike 'v*') { $version = "v$version" }
+          "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          # make_release.ps1 requires an unmodified tree and a remote-tracking branch containing HEAD.
+          git fetch -q origin "+refs/heads/*:refs/remotes/origin/*"
+          $head = (git rev-parse HEAD).Trim()
+          if (-not (git branch -r --contains $head)) {
+              git update-ref refs/remotes/origin/release-build $head
+          }
+
+          # Derive the CMake installation root from cmake.exe (bin\..\ -> share\cmake-*, doc\).
+          $cmakeExe = (Get-Command cmake.exe).Source
+          $cmakeRoot = Split-Path (Split-Path $cmakeExe -Parent) -Parent
+          if (-not (Test-Path (Join-Path $cmakeRoot 'share'))) { throw "CMake share dir not found under $cmakeRoot" }
+
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make_release.ps1 `
+            -Version $version `
+            -Zig $env:ZIG_SRC `
+            -Python $env:PY312_DIR `
+            -Packages $env:PY_PACKAGES_DIR `
+            -CMake $cmakeRoot `
+            -Ninja $env:NINJA_EXE `
+            -FFmpeg $env:FFMPEG_EXE `
+            -Ps3recomp $env:PS3RECOMP_SRC
+          if ($LASTEXITCODE -ne 0) { throw "make_release.ps1 failed ($LASTEXITCODE)" }
+
+      - name: Verify release zip (no game assets, portable Python, zig build of runtime)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $PWD "dist\TokyoJungle-Recomp-$env:RELEASE_VERSION-Windows-x64.zip"
+          if (-not (Test-Path $zip)) { throw "expected zip not found: $zip" }
+
+          # Extract outside the repository so git commands inside never see this project's .git.
+          $verify = Join-Path $env:RUNNER_TEMP 'tj-zip-verify'
+          if (Test-Path $verify) { Remove-Item -Recurse -Force $verify }
+          New-Item -ItemType Directory -Force -Path $verify | Out-Null
+          tar -xf $zip -C $verify
+
+          # 1. Legal hygiene: no copyrighted game files, dumps, keys or disc images.
+          $forbiddenNames = @('EBOOT.BIN', 'EBOOT.ELF', 'TJ.EDAT', 'PARAM.SFO', 'PS3_DISC.SFB', 'PIC1.PNG', 'INST.DAT')
+          $bad = Get-ChildItem $verify -Recurse -File | Where-Object {
+              ($forbiddenNames -contains $_.Name.ToUpperInvariant()) -or
+              $_.Extension -in @('.iso', '.rap', '.pkg', '.edat', '.elf')
+          }
+          if ($bad) {
+              $list = ($bad | ForEach-Object { $_.FullName }) -join "`n"
+              throw "FORBIDDEN game/copyrighted files found inside release zip:`n$list"
+          }
+
+          # 2. Layout and patch stamp checks.
+          foreach ($need in @('TokyoJungle.exe', 'recomplauncher.json', 'LICENSE', 'THIRD-PARTY.txt',
+                              'source\tokyojungle\COMMIT', 'source\tokyojungle\scripts\tj_build_all.ps1',
+                              'source\ps3recomp\.tj-patched',
+                              'tools\zig\zig.exe', 'tools\python\python.exe',
+                              'tools\cmake\bin\cmake.exe', 'tools\ninja.exe', 'tools\ffmpeg.exe')) {
+              if (-not (Test-Path (Join-Path $verify $need))) { throw "missing expected entry in zip: $need" }
+          }
+          $head = (git rev-parse HEAD).Trim()
+          $commitFile = (Get-Content -Raw (Join-Path $verify 'source\tokyojungle\COMMIT')).Trim()
+          if ($commitFile -ne $head) { throw "COMMIT file ($commitFile) != HEAD ($head)" }
+          $patchedHashes = ((Get-Content -Raw (Join-Path $verify 'source\ps3recomp\.tj-patched')).Trim() -split '\s+')
+          if ($patchedHashes.Count -ne 16) { throw "expected 16 patch hashes in .tj-patched, got $($patchedHashes.Count)" }
+
+          # 3. Bundled Python works in isolated mode (-I, used by tj_build_all.ps1).
+          & (Join-Path $verify 'tools\python\python.exe') -I -c "import capstone, Crypto, construct, tabulate, tqdm; print('bundled python isolated import OK')"
+          if ($LASTEXITCODE -ne 0) { throw 'bundled python failed to import dependencies under -I' }
+
+          # 4. Bundled zig + CMake + Ninja compile ps3recomp_runtime for TJ_REGION=AS.
+          #    (PPU bridge .cpps need generated/ppu_recomp.h from the player's own lift, so they
+          #     are intentionally not part of this data-free CI build.)
+          $src = Join-Path $verify 'source\tokyojungle'
+          $recomp = Join-Path $verify 'source\ps3recomp'
+          $tools = Join-Path $verify 'tools'
+          $zig = Join-Path $tools 'zig\zig.exe'
+          $zb = Join-Path $env:RUNNER_TEMP 'tj-verify-zig-bin'
+          New-Item -ItemType Directory -Force -Path $zb | Out-Null
+          foreach ($w in @(@('zig-cc', 'cc -target x86_64-windows-gnu'), @('zig-c++', 'c++ -target x86_64-windows-gnu'),
+                           @('zig-ar', 'ar'), @('zig-ranlib', 'ranlib'))) {
+              "@`"$zig`" $($w[1]) %*" | Set-Content -LiteralPath (Join-Path $zb "$($w[0]).cmd") -Encoding ASCII
+          }
+          $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'tj-verify-zig-cache'
+          $env:ZIG_LOCAL_CACHE_DIR = $env:ZIG_GLOBAL_CACHE_DIR
+          $cmakeBin = Join-Path $tools 'cmake\bin\cmake.exe'
+          $ninjaBin = Join-Path $tools 'ninja.exe'
+          $bdir = Join-Path $env:RUNNER_TEMP 'tj-verify-build-zig'
+          & $cmakeBin -S $src -B $bdir -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninjaBin" -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_C_COMPILER=$zb\zig-cc.cmd" "-DCMAKE_CXX_COMPILER=$zb\zig-c++.cmd" `
+            "-DCMAKE_AR=$zb\zig-ar.cmd" "-DCMAKE_RANLIB=$zb\zig-ranlib.cmd" `
+            '-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG' '-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG' `
+            '-DTJ_REGION=AS' "-DPS3RECOMP_DIR=$recomp"
+          if ($LASTEXITCODE -ne 0) { throw "zip toolchain cmake configure failed ($LASTEXITCODE)" }
+          & $cmakeBin --build $bdir --target ps3recomp_runtime --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw "zip toolchain ps3recomp_runtime zig build failed ($LASTEXITCODE)" }
+          Write-Host 'Release zip verification passed (clean, portable Python OK, zig runtime build OK).'
+
+      - name: Compute SHA-256 checksum file and prepare notes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "TokyoJungle-Recomp-$env:RELEASE_VERSION-Windows-x64.zip"
+          $zip = Join-Path $PWD "dist\$name"
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -LiteralPath (Join-Path $PWD 'dist\SHA256SUMS.txt') -Encoding ASCII
+          "ZIP_PATH=$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ZIP_NAME=$name" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ZIP_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $template = Get-Content -Raw -LiteralPath '.github\release-notes-template.md' -Encoding UTF8
+          $notes = $template.Replace('__VERSION__', $env:RELEASE_VERSION).Replace('__ZIP_NAME__', $name).Replace('__SHA256__', $hash).Replace('__COMMIT__', (git rev-parse HEAD).Trim())
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          [System.IO.File]::WriteAllText($notesPath, $notes, (New-Object System.Text.UTF8Encoding $false))
+          "NOTES_FILE=$notesPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "SHA-256: $hash"
+
+      - name: Upload to workflow artifacts (always, for debugging)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-zip-${{ env.RELEASE_VERSION }}
+          path: |
+            ${{ env.ZIP_PATH }}
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: ${{ github.event_name == 'push' || inputs.publish }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_VERSION
+          $title = "Tokyo Jungle Recomp $tag (Asian release support)"
+          $head = (git rev-parse HEAD).Trim()
+          $shaFile = Join-Path $PWD 'dist\SHA256SUMS.txt'
+          $isPrerelease = ($env:IS_PRERELEASE -eq 'true' -or $env:IS_PRERELEASE -eq 'True')
+
+          gh release view $tag --json tagName 2>&1 | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+              Write-Host "Release $tag already exists: updating assets and notes (keeping existing tag)."
+              gh release upload $tag $env:ZIP_PATH $shaFile --clobber
+              if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
+              gh release edit $tag --title $title --notes-file $env:NOTES_FILE
+              if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }
+          } else {
+              if ($isPrerelease) {
+                  gh release create $tag $env:ZIP_PATH $shaFile --title $title --notes-file $env:NOTES_FILE --target $head --prerelease
+              } else {
+                  gh release create $tag $env:ZIP_PATH $shaFile --title $title --notes-file $env:NOTES_FILE --target $head --latest
+              }
+              if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          }
+          gh release view $tag --json url,tagName,assets --jq '{url, tagName, assets: [.assets[].name]}'
