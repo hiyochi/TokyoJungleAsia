@@ -100,6 +100,8 @@ Expand-Archive -LiteralPath "E:\game\Tokyo Jungle\TokyoJungle-Recomp-*.zip" -Des
 4. 完成后自动进入启动器设置页，选好分辨率和语言（繁體中文 / 한국어）点 **Play**（也可运行 `TokyoJungle.exe -play`）。
    以后再次双击 `TokyoJungle.exe` 会直接用上次构建的目录启动，不需要重新选 ISO。
 
+> **如果你看到的是简体中文界面**（简体中文版 Windows 默认就是）：上面第 2–4 步对应的界面文字是——按钮 **游戏 ISO 或目录**（菜单项 **选择游戏 ISO 镜像 (.iso)…** / **选择已解包的游戏目录…**）、**授权文件** 一栏显示“无需授权文件”、按钮 **构建游戏**（日志按钮叫 **构建日志**），完成后点 **开始游戏**。界面语言与游戏内文字语言互不影响，切换方法见[启动器](#启动器)一节。
+
 #### 方式 1B：在 Release 解压包上直接用 PowerShell 一条命令构建（跳过界面与手动解 ISO）
 
 在任意 PowerShell 窗口执行（路径换成你的实际位置）：
@@ -189,6 +191,8 @@ powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
 | **Saves** · **Logs** | 打开存档目录（`engine\savedata`）和上次运行日志目录（`logs\`）。 |
 
 窗口内按 Enter 开始游戏，Esc 退出，Tab 切换按钮焦点。
+
+**启动器界面语言（中文 / 英文）**：简体中文版 Windows 上默认显示简体中文界面（如 `开始游戏`、`构建游戏`、`游戏 ISO 或目录`），其他语言 Windows 上默认显示英文界面（`Play`、`Build the game`、`Game ISO or folder`）。这与游戏内的 **Language**（文本显示语言）相互独立。想手动切换启动器界面语言，在 `launcher.ini` 的 `[launcher]` 段加 `ui_lang=zh`（中文）或 `ui_lang=en`（英文），默认是 `ui_lang=auto`（跟随系统）；也可临时设置环境变量 `TJ_UI_LANG=zh` 或 `TJ_UI_LANG=en`（优先级高于 `launcher.ini`）。修改后重开启动器生效。RecompLauncher 自身的安装界面文字仍由 `recomplauncher.json` 决定（英文），不受此项影响。
 
 命令行参数（方便做 Steam 快捷方式）：`-play` 按已保存设置直接启动，`-2k` 强制 2560×1440，`-4k` 强制 3840×2160 全屏（需 4K 显示器），`-fullscreen` 强制全屏。
 

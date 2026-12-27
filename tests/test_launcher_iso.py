@@ -118,7 +118,12 @@ class LauncherSourceWiringTest(unittest.TestCase):
     def test_launcher_accepts_iso_in_picker_and_setup(self):
         c = (ROOT / "tools" / "launcher" / "launcher.c").read_text(encoding="utf-8")
         self.assertIn("static const wchar_t* iso_release_id(", c)
-        self.assertIn('AppendMenuW(menu, MF_STRING, 1, L"Choose a game ISO (.iso)...")', c)
+        self.assertIn('AppendMenuW(menu, MF_STRING, 1, ui_str(S_MENU_PICK_ISO))', c)
+        self.assertIn('L"选择游戏 ISO 镜像 (.iso)\\x2026"', c)
+        # Machine-read protocol strings must stay un-localized for RecompLauncher / setup.ps1.
+        self.assertIn('"progress 1 Already built\\n"', c)
+        self.assertIn('wcsncmp(text, L"ERROR:", 6)', c)
+        self.assertIn('GetPrivateProfileStringW(L"launcher", L"ui_lang", L"auto"', c)
         self.assertIn("auto_find_game_input(game)", c)
         # License picked for a .iso must never be copied under "<file>.iso\...".
         self.assertIn("if (is_iso_file(dir)) {   /* next to the image", c)

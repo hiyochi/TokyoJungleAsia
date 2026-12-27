@@ -20,7 +20,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "E:\game\Tokyo Jungle\app\so
   -Root "E:\game\Tokyo Jungle\app" -Bundled -Iso "E:\game\Tokyo Jungle\你的亚版镜像.iso"
 ```
 
-**默认特点（亚版）**：繁体中文（`lang/CH`，可在设置里切换韩文 `lang/KO`）、微软正黑 + 韩文 Malgun 伴侣字体回退（无缺字方块）、原生 `○` 确认（键盘 `F`）、免 HDD 安装直接读取、`BCAS20233-AUTO-` 存档前缀。
+**默认特点（亚版）**：繁体中文（`lang/CH`，可在设置里切换韩文 `lang/KO`）、微软正黑 + 韩文 Malgun 伴侣字体回退（无缺字方块）、原生 `○` 确认（键盘 `F`）、免 HDD 安装直接读取、`BCAS20233-AUTO-` 存档前缀。启动器窗口在简体中文版 Windows 上默认显示简体中文界面（可在 `launcher.ini` 的 `[launcher]` 段用 `ui_lang=en` 切回英文，与游戏内语言互不影响）。
 
 > 关于 RPCS3 解密：不传 `-Rpcs3` 时脚本只自动查找 `C:\Emulator\PS3\rpcs3.exe`、`%ProgramFiles%\RPCS3\rpcs3.exe` 和 `.build\rpcs3\rpcs3.exe`，找不到会自动从 GitHub 官方仓库下载便携 RPCS3 到解压目录的 `.build\rpcs3`（完全隔离，不碰你装在别处的模拟器）。命令行也可加 `-Rpcs3 <rpcs3.exe路径>` 指定现有的 RPCS3。详情见压缩包内 `source\tokyojungle\README.zh-CN.md`。
 

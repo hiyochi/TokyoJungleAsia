@@ -211,6 +211,12 @@ opens a window before the game, with your copy's own `PIC1.PNG` art on top:
 
 Enter plays, Esc quits, Tab moves between the buttons.
 
+**Launcher's own UI language:** this fork's launcher (`launcher.c`) shows Simplified Chinese on Simplified
+Chinese Windows and English on other Windows systems, independently of the game's **Language** option.
+Override with `[launcher] ui_lang=zh` / `en` / `auto` in `launcher.ini`, or temporarily with the
+`TJ_UI_LANG=zh` / `en` environment variable (higher priority than `launcher.ini`). Reopen the launcher
+for the change to apply. RecompLauncher's own setup UI still uses `recomplauncher.json` strings (English).
+
 Command line (handy for Steam shortcuts): `-play` uses the saved choice, `-2k` forces 2560×1440,
 `-4k` forces 3840×2160 full screen (on a 4K monitor), `-fullscreen` forces full screen.
 

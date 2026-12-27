@@ -101,6 +101,53 @@ int main(int argc, char** argv) {
         }
     }
 
+    /* UI string tables: every entry non-empty in both languages, and language selection works. */
+    for (int id = 0; id < S_COUNT; id++) {
+        const wchar_t* en = ui_str_lang(id, 0);
+        const wchar_t* zh = ui_str_lang(id, 1);
+        if (!en[0] || !zh[0]) {
+            printf("FAIL empty UI string at index %d\n", id);
+            return 1;
+        }
+    }
+    if (wcscmp(ui_str_lang(S_BTN_BUILD, 0), L"Build the game") ||
+        wcscmp(ui_str_lang(S_BTN_BUILD, 1), L"构建游戏")) {
+        printf("FAIL localized S_BTN_BUILD text mismatch\n");
+        return 1;
+    }
+    {
+        wchar_t iniDir[MAXP];
+        join_rel(root, L"lang_case", iniDir);
+        CreateDirectoryW(iniDir, NULL);
+        set_base(iniDir);
+        /* Case 1: ini ui_lang=en forces English even if env not set; env TJ_UI_LANG=zh overrides ini. */
+        WritePrivateProfileStringW(L"launcher", L"ui_lang", L"en", g_ini);
+        SetEnvironmentVariableW(L"TJ_UI_LANG", NULL);
+        init_ui_language();
+        if (g_ui_zh != 0) { printf("FAIL ini ui_lang=en ignored\n"); return 1; }
+        SetEnvironmentVariableW(L"TJ_UI_LANG", L"zh");
+        init_ui_language();
+        if (g_ui_zh != 1) { printf("FAIL TJ_UI_LANG=zh did not override ini\n"); return 1; }
+        /* Case 2: ini ui_lang=zh with no env forces Chinese. */
+        SetEnvironmentVariableW(L"TJ_UI_LANG", NULL);
+        WritePrivateProfileStringW(L"launcher", L"ui_lang", L"zh", g_ini);
+        init_ui_language();
+        if (g_ui_zh != 1) { printf("FAIL ini ui_lang=zh ignored\n"); return 1; }
+        /* Case 3: ini auto without env falls back to Windows UI language (deterministic 0/1). */
+        WritePrivateProfileStringW(L"launcher", L"ui_lang", L"auto", g_ini);
+        init_ui_language();
+        {
+            const LANGID lid = GetUserDefaultUILanguage();
+            const int expect_zh = PRIMARYLANGID(lid) == LANG_CHINESE &&
+                                  (SUBLANGID(lid) == 0x02 || SUBLANGID(lid) == 0x04);
+            if (g_ui_zh != expect_zh) { printf("FAIL auto UI language mismatch\n"); return 1; }
+        }
+        /* Protocol strings must never be localized. */
+        if (GetFileAttributesW(g_ini) == INVALID_FILE_ATTRIBUTES) return 1;
+        DeleteFileW(g_ini);
+        RemoveDirectoryW(iniDir);
+    }
+
     printf("OK launcher iso tests passed\n");
     return 0;
 }

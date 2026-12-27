@@ -19,6 +19,9 @@
  * -2k forces 2560x1440, -4k forces 3840x2160 full screen (on a 4K monitor),
  * -fullscreen forces full screen. Holding Shift while
  * starting shows the window even when "start directly" was ticked.
+ * The launcher's own window is English on non-Chinese Windows and Simplified Chinese
+ * on Simplified Chinese Windows: override with [launcher] ui_lang=zh / en / auto in
+ * launcher.ini, or temporarily with the TJ_UI_LANG=zh / en environment variable.
  *
  * Until the game is built (or after a new release), a setup screen picks a game .iso or an
  * extracted game folder and its license and runs the build (ISOs are unpacked by the build
@@ -313,13 +316,171 @@ static HWND g_hot;   /* button under the mouse */
 static int g_y_res, g_y_display, g_y_lang;
 static int g_y_folder, g_y_rap, g_y_build;   /* setup screen */
 
-static const wchar_t* const g_names[ID_LAST - ID_RES_720] = {
-    L"1280 \x00D7 720", L"2560 \x00D7 1440", L"3840 \x00D7 2160", L"Window", L"Full screen", L"Language",
-    L"Show the FPS counter", L"Skip the intro",
+/* ---- launcher UI strings (English / Simplified Chinese) -----------------------
+ * Only display strings shown inside this launcher's own windows/dialogs go through
+ * ui_str(). Machine protocols ("progress ...", "ERROR:", "wrong-input"), launcher.ini
+ * keys and values, and file paths stay ASCII so RecompLauncher and scripts keep working. */
+static int g_ui_zh;   /* 1: Simplified Chinese UI, 0: English UI */
+
+typedef enum {
+    S_BTN_WINDOW, S_BTN_FULLSCREEN, S_BTN_LANGUAGE, S_BTN_FPS, S_BTN_SKIP_INTRO,
+    S_BTN_SKIP, S_BTN_SAVES, S_BTN_LOGS, S_BTN_QUIT, S_BTN_PLAY, S_BTN_GAME,
+    S_BTN_LICENSE, S_BTN_BUILD, S_BTN_BUILDLOG,
+    S_STATE_ON, S_STATE_OFF, S_STATE_SELECTED, S_FMT_LANG,
+    S_SUBTITLE, S_LBL_RES, S_HINT_RES_4K, S_HINT_RES_NORM,
+    S_LBL_DISPLAY, S_HINT_DISPLAY, S_LBL_LANG, S_HINT_LANG,
+    S_LBL_GAME, S_REL_EU, S_REL_AS_PSN, S_REL_AS_DISC, S_REL_US, S_FMT_REL_ISO,
+    S_HINT_PICK, S_HINT_BAD_ISO, S_HINT_BAD_FOLDER,
+    S_RAP_FOUND_RPCS3, S_RAP_FOUND, S_RAP_NOT_NEEDED, S_RAP_NOT_FOUND, S_RAP_OWN,
+    S_LBL_LICENSE, S_LBL_BUILD, S_STARTING, S_UPDATE_HINT, S_FIRST_BUILD_HINT,
+    S_LICENSE_NOT_REQ, S_FMT_ADD_RAP, S_ADD_RAP, S_CHOOSE_GAME, S_BUILDING,
+    S_FMT_GAME_CHOSEN, S_NOT_CHOSEN, S_LICENSE_NONE, S_FMT_LICENSE, S_NOT_FOUND,
+    S_DLG_FOLDER_TITLE, S_FILTER_ISO, S_DLG_ISO_TITLE, S_FILTER_RAP, S_DLG_RAP_TITLE,
+    S_ERR_SETUP_PS1, S_FMT_ERR_PS_LAUNCH, S_STOP_BUILD_Q,
+    S_FMT_BUILD_ERR_PREFIX, S_FMT_BUILD_ERR_CODE, S_MENU_PICK_ISO, S_MENU_PICK_FOLDER,
+    S_ERR_COPY_RAP, S_MISSING_FOLDER, S_NOT_BUILT, S_ERR_START_GAME, S_CRASH_MSG,
+    S_COUNT
+} StrId;
+
+static const wchar_t* const g_str_en[S_COUNT] = {
+    L"Window", L"Full screen", L"Language", L"Show the FPS counter", L"Skip the intro",
     L"Start the game directly next time (hold Shift to see this window)",
-    L"Saves", L"Logs", L"Quit", L"Play",
-    L"Game ISO or folder", L"License", L"Build the game", L"Build log",
+    L"Saves", L"Logs", L"Quit", L"Play", L"Game ISO or folder", L"License",
+    L"Build the game", L"Build log",
+    L", on", L", off", L", selected", L"Language: %ls",
+    L"Recompiled for PC", L"RESOLUTION",
+    L"1280 \x00D7 720 is the PS3's own and lighter. The others are sharper; 3840 \x00D7 2160 plays full screen.",
+    L"1280 \x00D7 720 is the PS3's own and lighter. 2560 \x00D7 1440 is sharper; on a 1080p screen it works as supersampling.",
+    L"DISPLAY", L"Full screen fills the monitor without changing its resolution.",
+    L"LANGUAGE", L"The languages your copy of the game has.",
+    L"GAME ISO OR FOLDER",
+    L"European release (NPEA00275).", L"Asian PSN release (NPHA80203).",
+    L"Asian disc release (BCAS20233).", L"North American release (NPUA80523).",
+    L"%ls ISO: extracted automatically on build.",
+    L"Pick a .iso or an extracted folder (or put a .iso next to this launcher).",
+    L"Not a supported Tokyo Jungle v1.00 disc ISO (APP_VER 01.00 needed).",
+    L"Not Tokyo Jungle: choose the folder with PARAM.SFO and USRDIR inside.",
+    L"Found in RPCS3: it unlocks your copy for the build.", L"Found: it unlocks your copy for the build.",
+    L"Not needed for the Asian release: its EBOOT decrypts without a license.",
+    L"Not found. RPCS3 keeps it in dev_hdd0\\home\\00000001\\exdata.", L"Your copy's .rap file.",
+    L"LICENSE", L"BUILD", L"Starting",
+    L"This version of Tokyo Jungle Recomp needs the game built again. Your saves and settings stay.",
+    L"The first build takes 5\x2013" L"30 minutes. You can use the PC meanwhile; keep this window open.",
+    L"License not required", L"Add %ls\x2026", L"Add your license file (.rap)\x2026",
+    L"Choose a game ISO or folder\x2026", L"Building\x2026",
+    L"Game (ISO or folder): %ls", L"not chosen", L"License: not required for this release",
+    L"License: %ls", L"not found",
+    L"The extracted Tokyo Jungle folder (PARAM.SFO, USRDIR)", L"PS3 disc image (*.iso)",
+    L"Your Tokyo Jungle disc image (.iso, v1.00)", L"PS3 license (*.rap)",
+    L"Your Tokyo Jungle license (.rap)",
+    L"Could not write .build\\setup.ps1 next to TokyoJungle.exe: put the game somewhere you can write to.",
+    L"Could not start the build (PowerShell, error %lu).",
+    L"Stop the build?\n\nRun it again later: the steps already done are skipped.",
+    L"The build stopped: %ls  (Build log: the details.)",
+    L"The build stopped (exit code %lu): see the build log.",
+    L"Choose a game ISO (.iso)\x2026", L"Choose an extracted game folder\x2026",
+    L"Could not copy the license next to the game:",
+    L"The extracted game folder (with USRDIR inside) is missing:",
+    L"The game was not built: engine\\tokyojungle.exe is missing in",
+    L"Could not start the game:",
+    L"Tokyo Jungle closed unexpectedly (error 0x%08lX).\n\n"
+    L"To report it, attach stderr.log, stdout.log and any crash-*.dmp from:\n%ls\n\n"
+    L"Open the logs folder?"
 };
+
+static const wchar_t* const g_str_zh[S_COUNT] = {
+    L"窗口", L"全屏", L"语言", L"显示帧率计数器 (FPS)", L"跳过片头动画",
+    L"下次直接启动游戏（按住 Shift 显示此窗口）",
+    L"存档", L"日志", L"退出", L"开始游戏", L"游戏 ISO 或目录", L"授权文件",
+    L"构建游戏", L"构建日志",
+    L"，开", L"，关", L"，已选中", L"语言：%ls",
+    L"静态重编译 PC 版", L"分辨率",
+    L"1280 × 720 为 PS3 原生分辨率，最轻量；其余更清晰，3840 × 2160 以全屏运行。",
+    L"1280 × 720 为 PS3 原生分辨率；2560 × 1440 在 1080p 屏幕上相当于超采样，更清晰。",
+    L"显示模式", L"全屏铺满显示器，不改变显示器自身的分辨率。",
+    L"语言", L"仅列出你这份游戏拷贝自带的语言。",
+    L"游戏镜像或目录",
+    L"欧洲版（NPEA00275）。", L"亚洲 PSN 版（NPHA80203）。",
+    L"亚洲光盘版（BCAS20233）。", L"北美版（NPUA80523）。",
+    L"%ls构建时会自动解包该 ISO。",
+    L"请选择 .iso 镜像或解包目录（也可把 .iso 放在启动器旁自动识别）。",
+    L"不支持的东京丛林镜像（需要 v1.00，APP_VER 01.00）。",
+    L"不是东京丛林目录：请选择含 PARAM.SFO 和 USRDIR 的目录。",
+    L"已在 RPCS3 中找到授权，可用于解锁构建。", L"已找到授权文件，可用于解锁构建。",
+    L"亚版无需 .rap：EBOOT 无需授权即可解密。",
+    L"未找到。RPCS3 通常将其保存在 dev_hdd0\\home\\00000001\\exdata。", L"你的游戏 .rap 授权文件。",
+    L"授权文件", L"构建", L"正在准备",
+    L"此版本需要重新构建一次游戏，你的存档和设置会保留。",
+    L"首次构建约需 5–30 分钟，期间可以正常使用电脑，请保持此窗口开启。",
+    L"无需授权文件", L"添加 %ls\x2026", L"添加授权文件 (.rap)\x2026",
+    L"选择游戏 ISO 或解包目录\x2026", L"正在构建\x2026",
+    L"游戏（ISO 或目录）：%ls", L"未选择", L"授权：本版本无需授权文件",
+    L"授权：%ls", L"未找到",
+    L"选择东京丛林解包目录（含 PARAM.SFO、USRDIR）", L"PS3 光盘镜像 (*.iso)",
+    L"选择东京丛林光盘镜像（.iso，v1.00）", L"PS3 授权文件 (*.rap)",
+    L"选择东京丛林授权文件（.rap）",
+    L"无法写入 TokyoJungle.exe 旁的 .build\\setup.ps1：请把游戏放到有写入权限的位置。",
+    L"无法启动构建（PowerShell，错误码 %lu）。",
+    L"确定要停止构建吗？\n\n之后可以重新运行，已完成的步骤会自动跳过。",
+    L"构建中断：%ls（详情见“构建日志”按钮）",
+    L"构建中断（退出码 %lu），请点击“构建日志”查看详情。",
+    L"选择游戏 ISO 镜像 (.iso)\x2026", L"选择已解包的游戏目录\x2026",
+    L"无法将授权文件复制到游戏旁：",
+    L"找不到已解包的游戏目录（内部应含 USRDIR）：",
+    L"游戏尚未完成构建，缺少 engine\\tokyojungle.exe：",
+    L"无法启动游戏：",
+    L"东京丛林异常退出（错误 0x%08lX）。\n\n"
+    L"反馈问题时请附上该目录下的 stderr.log、stdout.log 和 crash-*.dmp 文件：\n%ls\n\n"
+    L"是否打开日志文件夹？"
+};
+_Static_assert(sizeof(g_str_en) / sizeof(g_str_en[0]) == S_COUNT, "en string table size");
+_Static_assert(sizeof(g_str_zh) / sizeof(g_str_zh[0]) == S_COUNT, "zh string table size");
+
+static const wchar_t* ui_str_lang(int id, int zh) {
+    if (id < 0 || id >= S_COUNT) return L"";
+    return (zh ? g_str_zh : g_str_en)[id];
+}
+static const wchar_t* ui_str(int id) { return ui_str_lang(id, g_ui_zh); }
+
+static const wchar_t* btn_name(int id) {
+    switch (id) {
+    case ID_RES_720:    return L"1280 \x00D7 720";
+    case ID_RES_2K:     return L"2560 \x00D7 1440";
+    case ID_RES_4K:     return L"3840 \x00D7 2160";
+    case ID_WINDOWED:   return ui_str(S_BTN_WINDOW);
+    case ID_FULLSCREEN: return ui_str(S_BTN_FULLSCREEN);
+    case ID_LANG:       return ui_str(S_BTN_LANGUAGE);
+    case ID_FPS:        return ui_str(S_BTN_FPS);
+    case ID_INTRO:      return ui_str(S_BTN_SKIP_INTRO);
+    case ID_SKIP:       return ui_str(S_BTN_SKIP);
+    case ID_SAVES:      return ui_str(S_BTN_SAVES);
+    case ID_LOGS:       return ui_str(S_BTN_LOGS);
+    case ID_QUIT:       return ui_str(S_BTN_QUIT);
+    case ID_PLAY:       return ui_str(S_BTN_PLAY);
+    case ID_FOLDER:     return ui_str(S_BTN_GAME);
+    case ID_RAP:        return ui_str(S_BTN_LICENSE);
+    case ID_BUILD:      return ui_str(S_BTN_BUILD);
+    case ID_BUILDLOG:   return ui_str(S_BTN_BUILDLOG);
+    }
+    return L"";
+}
+
+/* Priority: TJ_UI_LANG env (zh / en) > launcher.ini [launcher] ui_lang (zh / en / auto)
+ * > Windows UI language (auto = Chinese on Simplified Chinese Windows, else English). */
+static void init_ui_language(void) {
+    wchar_t val[32], envv[32];
+    GetPrivateProfileStringW(L"launcher", L"ui_lang", L"auto", val, 32, g_ini);
+    if (GetEnvironmentVariableW(L"TJ_UI_LANG", envv, 32) && envv[0]) {
+        wcsncpy(val, envv, 31);
+        val[31] = 0;
+    }
+    if (!_wcsicmp(val, L"zh") || !_wcsicmp(val, L"zh-cn")) { g_ui_zh = 1; return; }
+    if (!_wcsicmp(val, L"en")) { g_ui_zh = 0; return; }
+    const LANGID lid = GetUserDefaultUILanguage();
+    /* SUB_LANG_CHINESE_SIMPLIFIED (0x02) / SUB_LANG_CHINESE_SINGAPORE (0x04): not in all mingw headers. */
+    g_ui_zh = PRIMARYLANGID(lid) == LANG_CHINESE &&
+              (SUBLANGID(lid) == 0x02 || SUBLANGID(lid) == 0x04);
+}
 
 static HFONT font(int px, int weight, const wchar_t* face) {
     return CreateFontW(-S(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
@@ -359,11 +520,11 @@ static void refresh_choices(HWND hwnd) {
         if (!b) continue;  /* no language button when the copy has one language */
         if (id == ID_LANG) {
             const int i = lang_index();
-            swprintf(text, 160, L"Language: %ls", i >= 0 ? g_langs[i]->name : L"");
+            swprintf(text, 160, ui_str(S_FMT_LANG), i >= 0 ? g_langs[i]->name : L"");
         } else {
-            const wchar_t* state = id >= ID_FPS ? (is_on(id) ? L", on" : L", off")
-                                                 : (is_on(id) ? L", selected" : L"");
-            swprintf(text, 160, L"%ls%ls", g_names[id - ID_RES_720], state);
+            const wchar_t* state = id >= ID_FPS ? (is_on(id) ? ui_str(S_STATE_ON) : ui_str(S_STATE_OFF))
+                                                 : (is_on(id) ? ui_str(S_STATE_SELECTED) : L"");
+            swprintf(text, 160, L"%ls%ls", btn_name(id), state);
         }
         SetWindowTextW(b, text);
         InvalidateRect(b, NULL, FALSE);
@@ -456,24 +617,21 @@ static void paint(HWND hwnd, HDC dc) {
     const int ty = S(BANNER_H) - S(88);
     text_at(mem, g_f_title, RGB(0, 0, 0), m + S(2), ty + S(2), w, S(56), L"TOKYO JUNGLE", DT_LEFT | DT_SINGLELINE);
     text_at(mem, g_f_title, C_TEXT, m, ty, w, S(56), L"TOKYO JUNGLE", DT_LEFT | DT_SINGLELINE);
-    text_at(mem, g_f_sub, C_DIM, m, ty + S(52), w, S(24), L"Recompiled for PC", DT_LEFT | DT_SINGLELINE);
+    text_at(mem, g_f_sub, C_DIM, m, ty + S(52), w, S(24), ui_str(S_SUBTITLE), DT_LEFT | DT_SINGLELINE);
 
     if (g_setup) {
         paint_setup(mem, m, w);
     } else {
-    text_at(mem, g_f_label, C_DIM, m, g_y_res, w, S(18), L"RESOLUTION", DT_LEFT | DT_SINGLELINE);
+    text_at(mem, g_f_label, C_DIM, m, g_y_res, w, S(18), ui_str(S_LBL_RES), DT_LEFT | DT_SINGLELINE);
     text_at(mem, g_f_hint, C_DIM, m, g_y_res + S(LABEL_H + TOGGLE_H + 8), w, S(RES_HINT_H),
-            g_4k_ok ? L"1280 \x00D7 720 is the PS3's own and lighter. The others are sharper; "
-                      L"3840 \x00D7 2160 plays full screen."
-                    : L"1280 \x00D7 720 is the PS3's own and lighter. 2560 \x00D7 1440 is sharper; "
-                      L"on a 1080p screen it works as supersampling.", DT_LEFT | DT_WORDBREAK);
-    text_at(mem, g_f_label, C_DIM, m, g_y_display, w, S(18), L"DISPLAY", DT_LEFT | DT_SINGLELINE);
+            ui_str(g_4k_ok ? S_HINT_RES_4K : S_HINT_RES_NORM), DT_LEFT | DT_WORDBREAK);
+    text_at(mem, g_f_label, C_DIM, m, g_y_display, w, S(18), ui_str(S_LBL_DISPLAY), DT_LEFT | DT_SINGLELINE);
     text_at(mem, g_f_hint, C_DIM, m, g_y_display + S(LABEL_H + TOGGLE_H + 8), w, S(DISPLAY_HINT_H),
-            L"Full screen fills the monitor without changing its resolution.", DT_LEFT | DT_SINGLELINE);
+            ui_str(S_HINT_DISPLAY), DT_LEFT | DT_SINGLELINE);
     if (g_lang_count > 1) {
-        text_at(mem, g_f_label, C_DIM, m, g_y_lang, w, S(18), L"LANGUAGE", DT_LEFT | DT_SINGLELINE);
+        text_at(mem, g_f_label, C_DIM, m, g_y_lang, w, S(18), ui_str(S_LBL_LANG), DT_LEFT | DT_SINGLELINE);
         text_at(mem, g_f_hint, C_DIM, m, g_y_lang + S(LABEL_H + TOGGLE_H + 8), w, S(LANG_HINT_H),
-                L"The languages your copy of the game has.", DT_LEFT | DT_SINGLELINE);
+                ui_str(S_HINT_LANG), DT_LEFT | DT_SINGLELINE);
     }
     }
 
@@ -516,39 +674,38 @@ static int can_build(void) {
 static void paint_setup(HDC mem, int m, int w) {
     const UINT one = DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS;
     const int hint_y = S(LABEL_H + TOGGLE_H + 8);
-    text_at(mem, g_f_label, C_DIM, m, g_y_folder, w, S(18), L"GAME ISO OR FOLDER", one);
+    text_at(mem, g_f_label, C_DIM, m, g_y_folder, w, S(18), ui_str(S_LBL_GAME), one);
     const int bad_folder = g_game[0] && !g_release;
     wchar_t folder_hint[200];
-    const wchar_t* rel_hint = !wcscmp(g_release ? g_release : L"", L"NPEA00275") ? L"European release (NPEA00275)."
-                              : !wcscmp(g_release ? g_release : L"", L"NPHA80203") ? L"Asian PSN release (NPHA80203)."
-                              : !wcscmp(g_release ? g_release : L"", L"BCAS20233") ? L"Asian disc release (BCAS20233)."
-                              : L"North American release (NPUA80523).";
+    const wchar_t* rel_hint = !wcscmp(g_release ? g_release : L"", L"NPEA00275") ? ui_str(S_REL_EU)
+                              : !wcscmp(g_release ? g_release : L"", L"NPHA80203") ? ui_str(S_REL_AS_PSN)
+                              : !wcscmp(g_release ? g_release : L"", L"BCAS20233") ? ui_str(S_REL_AS_DISC)
+                              : ui_str(S_REL_US);
     if (g_release && is_iso_file(g_game))
-        swprintf(folder_hint, 200, L"%ls ISO: extracted automatically on build.", rel_hint);
+        swprintf(folder_hint, 200, ui_str(S_FMT_REL_ISO), rel_hint);
     else if (g_release) wcscpy(folder_hint, rel_hint);
     else if (!g_game[0])
-        wcscpy(folder_hint, L"Pick a .iso or an extracted folder (or put a .iso next to this launcher).");
+        wcscpy(folder_hint, ui_str(S_HINT_PICK));
     else if (is_iso_file(g_game))
-        wcscpy(folder_hint, L"Not a supported Tokyo Jungle v1.00 disc ISO (APP_VER 01.00 needed).");
+        wcscpy(folder_hint, ui_str(S_HINT_BAD_ISO));
     else
-        wcscpy(folder_hint, L"Not Tokyo Jungle: choose the folder with PARAM.SFO and USRDIR inside.");
+        wcscpy(folder_hint, ui_str(S_HINT_BAD_FOLDER));
     text_at(mem, g_f_hint, bad_folder ? C_ERR : C_DIM, m, g_y_folder + hint_y, w, S(SETUP_HINT_H),
             folder_hint, one);
 
     wchar_t rap_hint[160];
     if (g_rap[0])
         swprintf(rap_hint, 160, wcsstr(g_rap, L"\\dev_hdd0\\home\\")
-                 ? L"Found in RPCS3: it unlocks your copy for the build."
-                 : L"Found: it unlocks your copy for the build.");
+                 ? ui_str(S_RAP_FOUND_RPCS3) : ui_str(S_RAP_FOUND));
     else if (g_release && !needs_license(g_release))
-        swprintf(rap_hint, 160, L"Not needed for the Asian release: its EBOOT decrypts without a license.");
+        swprintf(rap_hint, 160, L"%ls", ui_str(S_RAP_NOT_NEEDED));
     else if (g_release)   /* the button names the file */
-        swprintf(rap_hint, 160, L"Not found. RPCS3 keeps it in dev_hdd0\\home\\00000001\\exdata.");
-    else swprintf(rap_hint, 160, L"Your copy's .rap file.");
-    text_at(mem, g_f_label, C_DIM, m, g_y_rap, w, S(18), L"LICENSE", one);
+        swprintf(rap_hint, 160, L"%ls", ui_str(S_RAP_NOT_FOUND));
+    else swprintf(rap_hint, 160, L"%ls", ui_str(S_RAP_OWN));
+    text_at(mem, g_f_label, C_DIM, m, g_y_rap, w, S(18), ui_str(S_LBL_LICENSE), one);
     text_at(mem, g_f_hint, C_DIM, m, g_y_rap + hint_y, w, S(SETUP_HINT_H), rap_hint, one);
 
-    text_at(mem, g_f_label, C_DIM, m, g_y_build, w, S(18), L"BUILD", one);
+    text_at(mem, g_f_label, C_DIM, m, g_y_build, w, S(18), ui_str(S_LBL_BUILD), one);
     RECT bar = { m, g_y_build + S(LABEL_H), m + w, g_y_build + S(LABEL_H + PROGRESS_H) };
     fill_round(mem, &bar, C_PANEL, C_PANEL, S(PROGRESS_H));
     const double f = g_build_ok ? 1.0 : g_build_frac;
@@ -566,15 +723,13 @@ static void paint_setup(HDC mem, int m, int w) {
         color = C_ERR;
     } else if (g_building) {
         const ULONGLONG s = (GetTickCount64() - g_build_start) / 1000;
-        swprintf(status, 700, L"%ls  \x00B7  %llu:%02llu", g_build_step[0] ? g_build_step : L"Starting",
+        swprintf(status, 700, L"%ls  \x00B7  %llu:%02llu", g_build_step[0] ? g_build_step : ui_str(S_STARTING),
                  s / 60, s % 60);
         color = C_TEXT;
     } else if (g_update) {
-        swprintf(status, 700, L"This version of Tokyo Jungle Recomp needs the game built again. "
-                 L"Your saves and settings stay.");
+        swprintf(status, 700, L"%ls", ui_str(S_UPDATE_HINT));
     } else {
-        swprintf(status, 700, L"The first build takes 5\x2013" L"30 minutes. You can use the PC "
-                 L"meanwhile; keep this window open.");
+        swprintf(status, 700, L"%ls", ui_str(S_FIRST_BUILD_HINT));
     }
     text_at(mem, g_f_hint, color, m, g_y_build + S(LABEL_H + PROGRESS_H + 8), w, S(BUILD_HINT_H),
             status, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
@@ -590,7 +745,7 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
     RECT r = full;
     FillRect(mem, &r, g_bg);
     SetBkMode(mem, TRANSPARENT);
-    const wchar_t* name = g_names[id - ID_RES_720];
+    const wchar_t* name = btn_name(id);
 
     if (id >= ID_FPS && id <= ID_SKIP) {
         /* A check box: square, then the text. */
@@ -634,11 +789,11 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
                    !off && (hot || down) ? C_PANEL_HOT : C_PANEL, S(10));
         const wchar_t* rap_name = wcsrchr(g_rap, L'\\');
         wchar_t add_rap[96];
-        if (!needs_license(g_release)) wcscpy(add_rap, L"License not required");
-        else if (release_rap(g_release)) swprintf(add_rap, 96, L"Add %ls\x2026", release_rap(g_release));
-        else wcscpy(add_rap, L"Add your license file (.rap)\x2026");
+        if (!needs_license(g_release)) wcscpy(add_rap, ui_str(S_LICENSE_NOT_REQ));
+        else if (release_rap(g_release)) swprintf(add_rap, 96, ui_str(S_FMT_ADD_RAP), release_rap(g_release));
+        else wcscpy(add_rap, ui_str(S_ADD_RAP));
         const wchar_t* text = id == ID_FOLDER
-            ? (g_game[0] ? g_game : L"Choose the extracted game folder\x2026")
+            ? (g_game[0] ? g_game : ui_str(S_CHOOSE_GAME))
             : (g_rap[0] ? (rap_name ? rap_name + 1 : g_rap) : add_rap);
         RECT t = { r.left + S(14), r.top, r.right - S(14), r.bottom };
         SelectObject(mem, g_f_button);
@@ -652,7 +807,7 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
         fill_round(mem, &r, fill, fill, S(10));
         SelectObject(mem, id == ID_PLAY || id == ID_BUILD ? g_f_play : g_f_button);
         SetTextColor(mem, off ? C_DIM : accent ? C_ON_ACCENT : C_TEXT);
-        DrawTextW(mem, id == ID_BUILD && g_building ? L"Building\x2026" : name, -1, &r,
+        DrawTextW(mem, id == ID_BUILD && g_building ? ui_str(S_BUILDING) : name, -1, &r,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
     if ((d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT)) {
@@ -708,7 +863,7 @@ static LRESULT CALLBACK button_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT
 }
 
 static void add(HWND parent, int id, int x, int y, int w, int h) {
-    HWND c = CreateWindowExW(0, L"BUTTON", g_names[id - ID_RES_720],
+    HWND c = CreateWindowExW(0, L"BUTTON", btn_name(id),
                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                              S(x), S(y), S(w), S(h), parent, (HMENU)(INT_PTR)id,
                              GetModuleHandleW(NULL), NULL);
@@ -1053,10 +1208,10 @@ static void setup_refresh(HWND hwnd) {
     EnableWindow(GetDlgItem(hwnd, ID_RAP), !g_building && needs_license(g_release));
     EnableWindow(GetDlgItem(hwnd, ID_BUILD), !g_building && can_build());
     wchar_t text[MAXP + 32];
-    swprintf(text, MAXP + 32, L"Game (ISO or folder): %ls", g_game[0] ? g_game : L"not chosen");
+    swprintf(text, MAXP + 32, ui_str(S_FMT_GAME_CHOSEN), g_game[0] ? g_game : ui_str(S_NOT_CHOSEN));
     SetWindowTextW(GetDlgItem(hwnd, ID_FOLDER), text);
-    if (g_release && !needs_license(g_release)) wcscpy(text, L"License: not required for this release");
-    else swprintf(text, MAXP + 32, L"License: %ls", g_rap[0] ? g_rap : L"not found");
+    if (g_release && !needs_license(g_release)) wcscpy(text, ui_str(S_LICENSE_NONE));
+    else swprintf(text, MAXP + 32, ui_str(S_FMT_LICENSE), g_rap[0] ? g_rap : ui_str(S_NOT_FOUND));
     SetWindowTextW(GetDlgItem(hwnd, ID_RAP), text);
     for (int id = ID_FOLDER; id <= ID_BUILDLOG; id++) InvalidateRect(GetDlgItem(hwnd, id), NULL, FALSE);
     InvalidateRect(hwnd, NULL, FALSE);
@@ -1074,15 +1229,15 @@ static int pick_path(HWND owner, int mode, wchar_t* out) {
     IFileOpenDialog_GetOptions(dlg, &opts);
     IFileOpenDialog_SetOptions(dlg, opts | FOS_FORCEFILESYSTEM | (folder ? FOS_PICKFOLDERS : 0));
     if (mode == 1) {
-        IFileOpenDialog_SetTitle(dlg, L"The extracted Tokyo Jungle folder (PARAM.SFO, USRDIR)");
+        IFileOpenDialog_SetTitle(dlg, ui_str(S_DLG_FOLDER_TITLE));
     } else if (mode == 2) {
-        static const COMDLG_FILTERSPEC types[] = { { L"PS3 disc image (*.iso)", L"*.iso" } };
+        COMDLG_FILTERSPEC types[] = { { ui_str(S_FILTER_ISO), L"*.iso" } };
         IFileOpenDialog_SetFileTypes(dlg, 1, types);
-        IFileOpenDialog_SetTitle(dlg, L"Your Tokyo Jungle disc image (.iso, v1.00)");
+        IFileOpenDialog_SetTitle(dlg, ui_str(S_DLG_ISO_TITLE));
     } else {
-        static const COMDLG_FILTERSPEC types[] = { { L"PS3 license (*.rap)", L"*.rap" } };
+        COMDLG_FILTERSPEC types[] = { { ui_str(S_FILTER_RAP), L"*.rap" } };
         IFileOpenDialog_SetFileTypes(dlg, 1, types);
-        IFileOpenDialog_SetTitle(dlg, L"Your Tokyo Jungle license (.rap)");
+        IFileOpenDialog_SetTitle(dlg, ui_str(S_DLG_RAP_TITLE));
     }
     IShellItem* item = NULL;
     PWSTR path = NULL;
@@ -1164,8 +1319,7 @@ static DWORD WINAPI build_reader(LPVOID arg) {
 static int build_start(HWND hwnd) {
     wchar_t cmd[4 * MAXP];
     if (!build_command(cmd, 4 * MAXP, g_game)) {
-        swprintf(g_build_error, 512, L"Could not write .build\\setup.ps1 next to TokyoJungle.exe: "
-                 L"put the game somewhere you can write to.");
+        swprintf(g_build_error, 512, L"%ls", ui_str(S_ERR_SETUP_PS1));
         g_build_failed = 1;
         return 0;
     }
@@ -1193,7 +1347,7 @@ static int build_start(HWND hwnd) {
     if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
     if (!started) {
         CloseHandle(rd);
-        swprintf(g_build_error, 512, L"Could not start the build (PowerShell, error %lu).", GetLastError());
+        swprintf(g_build_error, 512, ui_str(S_FMT_ERR_PS_LAUNCH), GetLastError());
         g_build_failed = 1;
         return 0;
     }
@@ -1218,7 +1372,7 @@ static int build_start(HWND hwnd) {
 /* Quit while building: ask, then end the build and everything it started. */
 static int stop_build_ok(HWND hwnd) {
     if (!g_building) return 1;
-    if (MessageBoxW(hwnd, L"Stop the build?\n\nRun it again later: the steps already done are skipped.",
+    if (MessageBoxW(hwnd, ui_str(S_STOP_BUILD_Q),
                     L"Tokyo Jungle", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
         return 0;
     if (g_build_job) { CloseHandle(g_build_job); g_build_job = NULL; }
@@ -1311,7 +1465,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (!wcsncmp(text, L"ERROR:", 6)) {
                 const wchar_t* e = text + 6;
                 while (*e == L' ') e++;
-                swprintf(g_build_error, 512, L"The build stopped: %ls  (Build log: the details.)", e);
+                swprintf(g_build_error, 512, ui_str(S_FMT_BUILD_ERR_PREFIX), e);
             } else {
                 swprintf(g_build_step, 256, L"%ls", text);
             }
@@ -1331,7 +1485,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         g_build_failed = 1;
         if (!g_build_error[0])
-            swprintf(g_build_error, 512, L"The build stopped (exit code %lu): see the build log.",
+            swprintf(g_build_error, 512, ui_str(S_FMT_BUILD_ERR_CODE),
                      (unsigned long)wp);
         setup_refresh(hwnd);
         return 0;
@@ -1383,8 +1537,8 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             RECT rc;
             GetWindowRect(btn, &rc);
             HMENU menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING, 1, L"Choose a game ISO (.iso)...");
-            AppendMenuW(menu, MF_STRING, 2, L"Choose an extracted game folder...");
+            AppendMenuW(menu, MF_STRING, 1, ui_str(S_MENU_PICK_ISO));
+            AppendMenuW(menu, MF_STRING, 2, ui_str(S_MENU_PICK_FOLDER));
             const int choice = menu
                 ? TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTBUTTON,
                                  rc.left, rc.bottom, 0, hwnd, NULL)
@@ -1417,7 +1571,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
                 swprintf(dst, MAXP, L"%ls\\%ls", dir, name ? name + 1 : path);
                 if (_wcsicmp(path, dst) && !CopyFileW(path, dst, FALSE))
-                    fail(L"Could not copy the license next to the game:", dst);
+                    fail(ui_str(S_ERR_COPY_RAP), dst);
                 setup_refresh(hwnd);
             }
             return 0;
@@ -1468,11 +1622,20 @@ static int show_settings(HINSTANCE inst) {
     g_dpi = GetDeviceCaps(screen, LOGPIXELSY);
     ReleaseDC(NULL, screen);
     g_f_title = font(44, FW_BLACK, L"Segoe UI Black");
-    g_f_sub = font(16, FW_NORMAL, L"Segoe UI");
-    g_f_label = font(12, FW_SEMIBOLD, L"Segoe UI Semibold");
-    g_f_button = font(15, FW_SEMIBOLD, L"Segoe UI Semibold");
-    g_f_play = font(17, FW_BOLD, L"Segoe UI");
-    g_f_hint = font(13, FW_NORMAL, L"Segoe UI");
+    if (g_ui_zh) {
+        const wchar_t* yh = L"Microsoft YaHei UI";
+        g_f_sub = font(15, FW_NORMAL, yh);
+        g_f_label = font(13, FW_NORMAL, yh);
+        g_f_button = font(14, FW_NORMAL, yh);
+        g_f_play = font(16, FW_BOLD, yh);
+        g_f_hint = font(13, FW_NORMAL, yh);
+    } else {
+        g_f_sub = font(16, FW_NORMAL, L"Segoe UI");
+        g_f_label = font(12, FW_SEMIBOLD, L"Segoe UI Semibold");
+        g_f_button = font(15, FW_SEMIBOLD, L"Segoe UI Semibold");
+        g_f_play = font(17, FW_BOLD, L"Segoe UI");
+        g_f_hint = font(13, FW_NORMAL, L"Segoe UI");
+    }
     g_f_arrow = font(26, FW_BOLD, L"Segoe UI");
     g_bg = CreateSolidBrush(C_BG);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -1636,6 +1799,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     if (slash) *slash = 0;
     const wchar_t* selfname = slash ? slash + 1 : self;
     join(g_ini, g_base, L"launcher.ini");
+    init_ui_language();
     load_settings();
     g_4k_ok = monitor_fits_4k();
     if (g_settings.scale == 3 && !g_4k_ok) g_settings.scale = 2;  /* moved to a smaller monitor */
@@ -1709,8 +1873,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         int game_ok = exists(tmp);
         if (built && game_ok) break;
         if (attempt)   /* the build finished, yet something is still missing */
-            return fail(built ? L"The extracted game folder (with USRDIR inside) is missing:"
-                              : L"The game was not built: engine\\tokyojungle.exe is missing in",
+            return fail(ui_str(built ? S_MISSING_FOLDER : S_NOT_BUILT),
                         built ? game : g_base);
         /* Pre-fill the setup screen from a nearby folder or .iso when nothing valid is chosen. */
         if (!game_ok && !arg_game && auto_find_game_input(game)) {
@@ -1816,7 +1979,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     STARTUPINFOW si = { sizeof si };
     PROCESS_INFORMATION pi;
     if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, engine, &si, &pi))
-        return fail(L"Could not start the game:", exe);
+        return fail(ui_str(S_ERR_START_GAME), exe);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
@@ -1828,11 +1991,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
      * and point at the files a bug report needs. */
     if (code >= 0xC0000000u || code == 0x80000003u) {
         wchar_t text[MAXP + 768];
-        swprintf(text, MAXP + 768,
-                 L"Tokyo Jungle closed unexpectedly (error 0x%08lX).\n\n"
-                 L"To report it, attach stderr.log, stdout.log and any crash-*.dmp from:\n%ls\n\n"
-                 L"Open the logs folder?",
-                 (unsigned long)code, g_logs);
+        swprintf(text, MAXP + 768, ui_str(S_CRASH_MSG), (unsigned long)code, g_logs);
         if (MessageBoxW(NULL, text, L"Tokyo Jungle", MB_YESNO | MB_ICONERROR) == IDYES)
             open_folder(g_logs);
     }
