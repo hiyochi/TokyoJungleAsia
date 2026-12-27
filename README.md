@@ -1,5 +1,7 @@
 # Tokyo Jungle Recomp
 
+**English** | [简体中文](README.zh-CN.md)
+
 <p align="center"><a href="https://recomplauncher.com/game/tokyojunglerecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
 
 A native Windows port of **Tokyo Jungle** (PS3, 2012), made by **static recompilation** with
@@ -86,7 +88,7 @@ folder containing `PS3_GAME`. For this Fork's repository URL the setup script cl
 
 **If something goes wrong,** press **Build log** (a build problem) or **Logs** (a game problem), and
 see [Troubleshooting](#troubleshooting). Still stuck?
-[Open an issue](https://github.com/sumeriangod/TokyoJungleRecomp/issues/new/choose) and attach the
+[Open an issue](https://github.com/hiyochi/TokyoJungleAsia/issues) and attach the
 log: `build.log` for the build, the files that **Logs** opens for the game.
 
 <details>

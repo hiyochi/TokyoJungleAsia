@@ -1,0 +1,391 @@
+# Tokyo Jungle Recomp（东京丛林重编译版）
+
+**简体中文** | [English](README.md)
+
+<p align="center"><a href="https://recomplauncher.com/game/tokyojunglerecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
+
+> **关于本 Fork（TokyoJungleAsia）**：本仓库是上游
+> [sumeriangod/TokyoJungleRecomp](https://github.com/sumeriangod/TokyoJungleRecomp) 的衍生版本，在原有美版/欧版支持之上新增了
+> **亚洲版（`NPHA80203` / 光盘版 `BCAS20233`）** 支持，并引入了来自
+> [dysasm/ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce) 的部分独立修复与调试工具。英文原版说明见 [README.md](README.md)。
+
+《东京丛林》（**Tokyo Jungle**，PS3，2012）的原生 Windows 移植版，通过
+[ps3recomp](https://github.com/sp00nznet/ps3recomp) 进行**静态重编译（static recompilation）**。游戏的 PowerPC 代码（PPU）和
+18 个 SPU 程序会被翻译成 C/C++ 并在你的电脑上编译；原生运行时替代 PS3 系统软件、声音和输入处理，PS3 图形（RSX）在
+Direct3D 12 上运行。**运行时没有任何模拟器代码**。
+
+![Tokyo Jungle running natively, the title screen](assets/title-screen.gif)
+
+- **美版与欧版 PSN**：支持北美版与欧洲版，包含欧版的 13 种语言（意大利语、法语、德语、西班牙语等），启动器可选语言。
+- **亚洲版（本 Fork 新增）**：支持亚洲 PSN 版（`NPHA80203`）与亚洲光盘版（`BCAS20233`）v1.00，提供繁体中文与韩文文本、
+  CJK 系统字体回退加韩文 Hangul 伴侣字库补字；**无需 `.rap` 授权文件，也没有 `tj.edat`**。
+- **60 FPS、2K 与 4K**：支持 SMAA 或 FXAA 抗锯齿平滑，自带帧率计数器。
+- **PC 操控**：键盘、鼠标按键、Xbox 手柄与 PlayStation 手柄（DualSense / DualShock 4）均可使用，游戏内可改键；
+  菜单会显示你的按键而非 PS3 按键。
+- **更安全的存档**：单次存档失败不会破坏上一份存档（事务式写入）。
+- **独立编译的音频与 GCM 修正**：修复了 8 声道下混硬削波导致的爆音，修正了 `cellGcmGetLastFlipTime` 微秒时钟单位，
+  并附带可选开启的 HLE/系统调用追踪与 RPCS3 差分对比工具（`tools/hle_trace/`）。
+
+《东京丛林》曾是 PS3 数字版独占游戏，原开发工作室已解散，PS3 商店也已停止服务。上游项目最初是
+[sp00nznet](https://github.com/sp00nznet) 发起的移植版 [SilvioDiaz/tokyojungle](https://github.com/SilvioDiaz/tokyojungle)
+的分支，后由 `sumeriangod` 独立发展；本 Fork 在此基础上继续开发亚洲版支持。详见[致谢](#致谢)。
+
+> **AI 参与说明**：上游项目的改动（欧版支持、启动器、4K、游戏内选项、SMAA 与构建流程）由 AI 代理（Claude）编写、
+> 人类指导并实机测试。本 Fork 的亚洲版适配与 CE 移植部分同样由 AI 代理编写并进行了自动化与实机验证。
+
+> **你需要自备正版游戏。** 本仓库不包含任何游戏数据：不含《东京丛林》的代码、素材、文本或授权文件。你需要把启动器指向
+> 自己合法拥有的游戏拷贝，所有生成物都在你本机产生。切勿上传或分享 `engine` 目录、`EBOOT.ELF`、`tj.edat` 或 `generated/`。
+
+## 立即游玩
+
+你需要 Windows 10/11（64 位）、约 10 GB 可用空间，以及**你自己的** v1.00（不含 1.01 更新）游戏拷贝：
+
+- **美版 PSN（`NPUA80523`）或欧版 PSN（`NPEA00275`）**：需要对应的 `.rap` 授权文件。
+- **亚洲版（`NPHA80203` PSN 或 `BCAS20233` 光盘）**：光盘版 `EBOOT.BIN` 是光盘 SELF，通过 RPCS3 解密时**不需要 `.rap`**，
+  且资源直接位于 `USRDIR/DATA` 下，**没有 `tj.edat`**。
+
+> **亚版 ISO 的常见误区**：网上名为 `NPHA80203.iso` 的文件有些是重打包的光盘镜像，其内部 `PARAM.SFO` 的 `TITLE_ID` 仍然是
+> `BCAS20233`（`APP_VER = 01.00`）。本项目同时接受 `NPHA80203` 和 `BCAS20233`，统一归入 `TJ_REGION=AS` 处理；
+> 只要解密出的 `EBOOT.ELF` SHA-256 匹配（见 [docs/GAME_INPUT_HASHES.md](docs/GAME_INPUT_HASHES.md)）即可。
+
+**亚版请务必用本 Fork 源码构建**，不要直接下载上游预编译压缩包。在上游
+[Releases 页面](https://github.com/sumeriangod/TokyoJungleRecomp/releases)下载的 `TokyoJungle-Recomp-<version>-Windows-x64.zip`
+只包含上游美/欧版。本 Fork 若发布 Release，会上传到本仓库的 [Releases 页面](https://github.com/hiyochi/TokyoJungleAsia/releases)。
+
+### 方式一：直接从 ISO 一键构建（本 Fork 推荐）
+
+在仓库根目录直接执行（把 ISO 路径换成你的亚版镜像路径）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
+    -Root (Get-Location) -Iso "NPHA80203.iso" -Rpcs3 "D:\path\to\rpcs3.exe"
+```
+
+- `-Iso` 也可以省略：脚本会自动扫描根目录下的 `.iso` 文件。
+- `-Rpcs3` 接受 `rpcs3.exe` 完整路径或所在目录；用于解密（亚版无需 `.rap`）。若你想完全隔离现有模拟器，也可指定副本。
+- `-Ps3Recomp <目录>` 可指定 `ps3recomp` 源码目录（默认使用仓库旁边的 `../ps3recomp`）。
+- `-Rebuild` 强制重新执行全部提升与编译步骤。
+- 脚本使用 `scripts/extract_iso.py`（仅用 Python 标准库）把 ISO 中的 `PS3_GAME` 解包到 `gamedata\<ISO 文件名>`（自动跳过
+  `PS3_UPDATE` 主机固件目录，不会碰根目录里可能夹带的第三方 PKG），识别区域并写入 `launcher.ini` 的 `game=` 路径。
+- 已解包目录也可以用 `-Game <目录>` 传入：支持任意名字的解包根目录、`PS3_GAME` 目录本身，或包含 `PS3_GAME` 的父目录。
+- 构建完成后，仓库根目录会生成 `TokyoJungle.exe` 和 `engine\`（游戏本体）。
+
+然后：
+
+1. **启动 `TokyoJungle.exe`**（不带参数）。
+2. 如果进入设置界面：**Game folder** 选择解包后的游戏目录（里面有 `PARAM.SFO` 和 `USRDIR`；也可以选它的外层 `PS3_GAME` 父目录）。
+   启动器会自动显示识别出的版本（例如 `Asian disc release (BCAS20233).`）。
+3. **License**：亚版显示 `License not required`（按钮显示 `License not required` 且不可点），直接跳到第 4 步。
+   美/欧版会自动在游戏目录、上级目录、`TokyoJungle.exe` 同级目录或 RPCS3 的 `exdata` 目录中查找 `.rap`：
+   `UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap`（美）或 `EP9000-NPEA00275_00-00000020120613AR.rap`（欧）。
+4. 点击 **Build the game** 并等待。首次构建约 **5–30 分钟**，窗口会显示当前步骤。完成后出现正常的
+   [启动器窗口](#启动器)，选好分辨率点击 **Play** 即可。
+
+**更新版本：** 解压新版覆盖旧目录，或拉取新代码。`TokyoJungle.exe` 检测到代码提交号变化时会显示构建界面，点击
+**Build the game** 即可；存档和设置会保留。纯命令行玩家也可在 PowerShell 中直接运行 `.\TokyoJungle.exe -play` 按上次设置启动游戏。
+
+**通过 [RecompLauncher](https://recomplauncher.com)：** 在其设置页选择游戏目录（亚版同样无需 `.rap`），它会运行同一套构建流程。
+（注意：本 Fork 的默认仓库地址指向 `hiyochi/TokyoJungleAsia`，需等对应代码推送到 GitHub 后，在线拉取引导构建才能拿到本 Fork 代码；
+本地源码构建不受此影响。）
+
+**如果出错：** 点击 **Build log**（构建问题）或 **Logs**（运行问题）查看日志，参考[故障排查](#故障排查)。
+仍未解决可到[本 Fork 的 Issues](https://github.com/hiyochi/TokyoJungleAsia/issues) 反馈并附上日志：构建问题附 `build.log`，
+运行问题附 **Logs** 打开的日志文件。
+
+<details>
+<summary><b>构建过程具体做了什么</b></summary>
+
+1. 检查/获取构建工具（zig C/C++ 编译器、Python、CMake、Ninja、FFmpeg 用于解码影片）。
+2. 固定使用 `ps3recomp` 提交 `d7fff845aca42b5083791801a01d150f5f0ec18c`，按顺序打上 `patches/ps3recomp/` 中的 16 个补丁。
+3. 用 **你的** RPCS3 解密 `EBOOT.BIN`（以及美/欧版的 `tj.edat`）。解密后的 `EBOOT.ELF` 必须与已验证哈希逐字节一致
+   （见[哈希清单](docs/GAME_INPUT_HASHES.md)）。从 RecompLauncher 构建时解密后的 `tj.edat` 放在 `engine\`，不改动原游戏目录。
+4. 把 PPU 代码和 18 个 SPU 程序重编译为 C/C++（含后处理 Hook、SPU 循环融合），再用 clang/zig 编译链接为原生程序。
+5. 在目标目录留下 `TokyoJungle.exe`（启动器）和 `engine\`（游戏）。
+
+`.build`、`generated` 和 `build-clang` 只在重新构建时需要，可以删除以释放空间。亚版没有 `tj.edat`，原解包目录完全不会被修改。
+
+</details>
+
+## 启动器
+
+构建好游戏后，`TokyoJungle.exe` 会在启动游戏前打开一个窗口，上方显示你游戏自带的 `PIC1.PNG` 封面：
+
+| 选项 | 说明 |
+|---|---|
+| **Resolution（分辨率）** | 1280×720（PS3 原生，最轻量）· 2560×1440（2K，更清晰；在 1080p 屏幕上相当于超采样）· 3840×2160（4K 全屏，仅在屏幕物理分辨率至少 3840×2160 时出现）。详见[分辨率与抗锯齿](#分辨率与抗锯齿)。 |
+| **Display（显示模式）** | 窗口 · 全屏 |
+| **Language（语言）** | 取决于拷贝自带语言：美版（英/法/西/葡）；欧版 13 种语言；**亚版为繁體中文（`lang/CH`）和 한국어（`lang/KO`）**。默认匹配你的 Windows 显示语言（亚版中文 Windows 自动选繁体中文）。 |
+| **Show the FPS counter（显示帧率）** | 左上角显示 FPS；游戏内按 **F1** 选项菜单也可切换，两处设置互通。 |
+| **Skip the intro（跳过开场）** | 直接进入标题画面，跳过 logo 和片头动画；游戏内 **F1** 菜单也有此项。 |
+| **Start the game directly next time（下次直接启动游戏）** | 跳过启动器窗口。启动时按住 **Shift** 可再次显示该窗口。 |
+| **Saves** · **Logs** | 打开存档目录（`engine\savedata`）和上次运行日志目录（`logs\`）。 |
+
+窗口内按 Enter 开始游戏，Esc 退出，Tab 切换按钮焦点。
+
+命令行参数（方便做 Steam 快捷方式）：`-play` 按已保存设置直接启动，`-2k` 强制 2560×1440，`-4k` 强制 3840×2160 全屏（需 4K 显示器），`-fullscreen` 强制全屏。
+
+### 分辨率与抗锯齿
+
+游戏以 PS3 的 1280×720 按整数倍绘制：×1（1280×720）、×2（2560×1440）或 ×3（3840×2160）。因此没有 1920×1080（×1.5 渲染器不支持）。
+
+| 你的显示器 | 推荐选择 | 原因 |
+|---|---|---|
+| 1080p | 2560×1440 | 以 1440p 渲染再缩小到屏幕（超采样），比原生 1080p 更锐利。 |
+| 1440p | 2560×1440 | 原生分辨率点对点。 |
+| 4K | 3840×2160 | 全屏 4K，像素点对点。 |
+| 显卡较弱（如笔记本核显） | 1280×720 | 负载最轻；全屏时 Windows 会自动拉伸填满屏幕。 |
+
+**4K 仅限 4K 显示器：** 渲染器目前不能将 4K 画面下采样到较小屏幕，所以只有显示器像素数达到 3840×2160 时才列出 4K 选项。
+
+**抗锯齿平滑**（游戏内 **F1**）：关闭、FXAA 或 **SMAA**（默认）。SMAA 保留细节优于 FXAA。它们替代了 PS3 原生抗锯齿（MLAA）——
+移植版跳过了 MLAA，因为它是单帧最耗时的环节。
+
+**没有 DLSS 或 FSR：** 游戏本身很轻量（测试机上 4K 即可流畅运行），且 DLSS/FSR 2/3 需要 PS3 游戏不产出的运动矢量等数据。
+
+![Grass at the PS3's 720p (left) and in 2K mode (right)](assets/grass-720p-vs-2k.png)
+
+*左：PS3 原生 720p。右：2K 模式。*
+
+## 操控与按键
+
+键盘、鼠标侧键、Xbox 风格手柄和 PlayStation 手柄（DualSense 与 DualShock 4，USB 或蓝牙连接）都能使用。游戏内按 **F2**
+（或手柄 **Back + Start**）可改键；修改保存在 `engine\controls.ini` 并立即生效。
+
+**F1** 打开游戏内选项菜单：帧率显示、平滑（关闭/FXAA/SMAA）、按键提示样式、振动、音量、跳过开场和退出游戏。修改立即生效并记入 `launcher.ini`。
+
+| 动作 | 键盘 | 手柄 |
+|------|------|------|
+| 移动 | W A S D | 左摇杆 |
+| 闪避 | 方向键 | 右摇杆 |
+| 跳跃 | Space 或 Z | A |
+| 进食 / 标记 / 叼起 | F | B |
+| 爪击 | E | X |
+| 群体：进攻 / 诱饵 | V | Y |
+| 潜行 / 撕咬 | 左 Ctrl / 左 Shift | LB / RB |
+| 吼叫 | Caps Lock | 右摇杆按下 |
+| 群体指令 | 1 | LT |
+| 暂停、地图 / 信息 | Enter / Backspace | Start / Back |
+| 道具、菜单 | 小键盘 8 / 2 / 4 / 6 | 十字键 |
+
+**亚版确认键（`○` vs `×`）**：亚版菜单默认 **○ 确认**，因此在键盘上菜单确认要按 **`F`**（对应 Circle），按 `Space`（对应 Cross）在菜单里**不会**确认。
+如果想让菜单也用 `×` 确认，在 `launcher.ini` 的 `[game]` 下设置 `enter_button=1`，或设置环境变量 `TJ_ENTER_BUTTON_ASSIGN=1` 后通过启动器启动游戏。
+
+第一个连接的手柄是 1P，无论 Windows 把它分到哪个槽位（开着 Steam 时真实手柄往往不在第一槽）。退出方式：直接关窗口、按 Alt+F4，
+或在 F1 选项菜单选 Quit to desktop（连按两次）；正在写入的存档会先安全写完再退出。
+
+在 PlayStation 手柄上，界面映射 A/B/X/Y 对应 Cross/Circle/Square/Triangle，LB/RB 对应 L1/R1，LT/RT 对应 L2/R2，Back 对应 Create（Share）或触摸板，
+Start 对应 Options。两类手柄同时连接时，以最后使用的那个为准。
+
+游戏会根据你当前使用的设备显示对应按键提示：键鼠显示键盘按键，Xbox 手柄显示 A、B、X、Y、LB、RB 等图标，PS 手柄显示原版 PS3 按键图标。
+在 **F1 > Button prompts** 中选择 `PS3` 可固定使用原版 PS3 提示。游戏暂停菜单里的“Controls”页面本身仍是 PS3 手柄图示。
+
+![The game's PS3 button prompts and the PC key prompts that replace them](assets/pc-key-prompts.png)
+
+![The in-game Controls screen](assets/controls-screen.jpg)
+
+## 故障排查
+
+| 问题 | 解决方法 |
+|---|---|
+| 构建中途报错停止 | 点击 **Build log** 查看末尾几行。排除问题后再点一次 **Build the game**，已完成的步骤会自动跳过。 |
+| 提示“找不到授权文件 license is missing”（仅限美/欧版） | 把对应 `.rap` 放进游戏目录或点按钮添加。若你在 RPCS3 里玩过该游戏，授权文件通常在 RPCS3 的 `dev_hdd0\home\00000001\exdata` 目录；当 RPCS3 装在常见位置或桌面/开始菜单有名为 RPCS3 的快捷方式时，启动器会自动找到。亚版永远不会缺 `.rap`。 |
+| 提示“没有 USRDIR\EBOOT.BIN 和 PARAM.SFO” | 选择解包出来的游戏根目录（内部包含 `PARAM.SFO` 与 `USRDIR`），或其外层 `PS3_GAME` 目录。 |
+| 提示“RPCS3 未能解密 EBOOT” | 美/欧版：`.rap` 不是这份拷贝的授权文件（文件名应为 `UP9000-NPUA80523_00-TOKYOJUNGLE00001` 或 `EP9000-NPEA00275_00-00000020120613AR`）。亚版：确认传入的是 v1.00 亚版 `EBOOT.BIN`（光盘 SELF 无需 `.rap`）。 |
+| 提示“解密后的 EBOOT 不是受支持版本” | 游戏版本不匹配。仅支持 `NPUA80523`、`NPEA00275` 及亚版 `NPHA80203`/`BCAS20233` 的 v1.00（不能带 1.01 更新）。 |
+| 中文/韩文缺字、方块或空白 | 亚版默认优先加载微软正黑 `msjh.ttc`，缺韩文音节时从 `malgun.ttf` 补字（备用 `msyh.ttc`/`simsun.ttc`）。可通过环境变量 `TJ_FONT_FILE`（主字体）和 `TJ_FONT_HANGUL_FILE`（韩文补字字体）指定 Windows 字体名或完整 `.ttf`/`.ttc` 路径。 |
+| 提示的确认键（`○` / `×`）与实际不符 | 亚版默认 `○` 确认（`TJ_ENTER_BUTTON_ASSIGN=0`）。要改成 `×` 确认，在 `launcher.ini` 写 `[game] enter_button=1`，或设环境变量 `TJ_ENTER_BUTTON_ASSIGN=1`。 |
+| 过场动画被跳过 | 缺少 `engine\ffmpeg.exe`；运行 `TokyoJungle.exe --rebuild` 重新构建。 |
+| 手柄无反应 | 先鼠标点击一下游戏窗口（输入只发给获得焦点的窗口）。 |
+| 5.1/7.1 大音量时爆音、杂音 | 默认的 7.1 下混 + 峰值限幅器用于防止硬削波爆音。若想做新旧对比，可在环境中设置 `AUDIO_DOWNMIX=0` 和/或 `AUDIO_LIMITER=0` 回退到旧路径。 |
+| 其他问题 | 最近一次的日志在 `logs\stdout.log` 和 `logs\stderr.log`，到[本 Fork Issues](https://github.com/hiyochi/TokyoJungleAsia/issues) 提交并附上日志。需要与 RPCS3 对比固件调用行为时，可用内置的 HLE 追踪与差分工具（见下节）。 |
+
+要从零重新构建，可运行 `TokyoJungle.exe --rebuild`（在命令行或快捷方式目标中执行）。
+
+## 调试：与 RPCS3 对比 HLE / 系统调用行为
+
+本项目内置了移植自 `ps3recomp-ce` 的固件调用追踪与差分工具（`tools/hle_trace/`）。默认关闭时开销几乎为零。
+
+快速上手（完整参数与原理见 [docs/HLE_TRACE_DIFF.md](docs/HLE_TRACE_DIFF.md)）：
+
+```powershell
+# 1. 生成导入桩清单（亚版 input\EBOOT.ELF 实测可解析 318 个导入桩）
+python tools/hle_trace/make_imports_json.py --elf input/EBOOT.ELF -o analysis/EBOOT.imports.json
+
+# 2. 在 PowerShell 中设置追踪环境变量后通过启动器 -play 启动（子进程会继承这些变量）
+$env:PS3_HLE_CALLTRACE = "C:\runs\tj_port.jsonl"
+$env:PS3_HLE_CALLTRACE_FILTER = "cellSail*,cellAudio*,cellGcmGetLastFlipTime,sc,-sc:141"
+$env:PS3_HLE_CALLTRACE_WIN = "256"
+.\TokyoJungle.exe -play
+```
+
+退出游戏后即可得到 `ps3-calltrace/1` 格式的 JSONL 文件（包含参数、返回值和指针参数窗口内发生变化的内存字节）。
+参考侧可以用 RPCS3 的 GDB stub 抓取（`tools/hle_trace/rpcs3_probe/rpcs3_calltrace.py`，需将 PPU 解码器设为 Interpreter），
+或直接把全速运行时的 `RPCS3.log`（HLE/PPU 设为 Trace 日志级别）用 `rpcs3_log2calltrace.py` 转换，再用 `hle_diff.py` 对比：
+
+```powershell
+python tools/hle_trace/hle_diff.py C:/runs/tj_port.jsonl C:/runs/tj_rpcs3.jsonl --imports analysis/EBOOT.imports.json
+```
+
+注意：本项目的运行时环境变量名是 **`PS3_HLE_CALLTRACE`**（不是 `ps3recomp` 原版追踪里的 `PS3_CALLTRACE`——后者在 `ppu_loader.cpp` 里
+已被旧的间接调用打印计数器占用）。JSONL 数据格式仍是标准的 `ps3-calltrace/1`，与 RPCS3 侧工具完全互通。
+
+## 当前状态
+
+**可玩。** 仅限 Windows。
+
+| 项目 | 状态 |
+|---|---|
+| 生存模式（上游美/欧版） | 已完整通关测试：**102 年生存局**（约 2 小时连续游玩）无崩溃、无死机 |
+| 帧率 | **60 FPS**，包括大型打斗 |
+| 影片、玩家与动物模型、菜单、声音、PC 操控 | 启动器构建的版本均正常 |
+| 美版 PSN（`NPUA80523`） | 上游已支持并测试 |
+| 欧版 PSN（`NPEA00275`） | 上游已支持并测试 |
+| 亚洲版（`NPHA80203` PSN / `BCAS20233` 光盘） | **本 Fork 已支持**（`TJ_REGION=AS`）：在 `BCAS20233` v1.00 上实测了启动到标题、主菜单、繁中字幕与 `cellFont` 中文任务文字、韩文 `lang/KO` 与韩文文字、生存模式 3D 实机（约 60 FPS）、首次存档落盘、`○` 确认键和退出码 0 正常退出 |
+| 日版光盘（`BCAS20219`） | 不支持 |
+| 剧情模式全流程、亚版跨会话读档长测、本地双人 | 尚未完整测试 |
+| Steam Deck / Proton | 未测试 |
+
+**亚版细节说明：** 亚版 v1.00（`NPHA80203` 与 `BCAS20233` 共用同一份解密后的 `EBOOT.ELF`）在 `USRDIR/DATA` 下自带 `lang/CH`（繁体中文）
+和 `lang/KO`（韩文），没有 `tj.edat`，光盘 SELF 解密不需要 `.rap`。程序默认使用繁体中文（语言 ID 10）+ 中文字体主字库 + `malgun.ttf`
+韩文补字，将 `/dev_hdd0/game/NPHA80203` 和 `/dev_hdd0/game/BCAS20233` 都映射到解包根目录（因此光盘版会跳过硬盘安装步骤直接读取解包资源），
+确认键默认为 `○`，存档目录前缀固定为 `BCAS20233-AUTO-`（即使游戏按 `NPHA80203` 查找目录也一样）。在启动器 **Language** 下拉框可在中文与韩文之间切换。
+
+![The game's Stats screen after the run: Max years survived 102](assets/stats-102-years.jpg)
+
+## 工作原理
+
+```
+EBOOT.BIN ──RPCS3 + 你的 .rap（亚版光盘不需要 .rap）──► EBOOT.ELF
+    │
+    ├── PPU 代码 ──ppu_lifter──► C++（约 7,900 个函数）  ┐
+    └── 18 个 SPU 程序 ──spu_lifter──► C               ├─► zig / clang-cl ─► tokyojungle.exe
+                       ps3recomp 运行时（HLE 系统接口、RSX → D3D12、音频、输入） ┘
+```
+
+1. **重编译**：把游戏的 PowerPC（PPU）与 SPU 机器码静态翻译成 C/C++。
+2. **编译**：把这些 C/C++ 与重实现 PS3 操作系统、图形、声音和输入的 [ps3recomp](https://github.com/sp00nznet/ps3recomp) 运行时一起编译为原生 x86-64 程序。
+3. **运行**：产物是一个普通 Windows 程序，从你的游戏拷贝目录读取游戏数据资源。
+
+更多介绍见 [docs/ABOUT.md](docs/ABOUT.md)。
+
+<details>
+<summary><b>本项目在构建中增加了哪些东西</b></summary>
+
+原说明在一台干净机器上无法直接复现构建，因为实际移植用到的 ps3recomp 工具和步骤比文档新。上游项目把这些流程脚本化了，本 Fork 在其上继续扩展：
+
+- `patches/ps3recomp/tj-build-fixes.patch`：定点提交之后的 ps3recomp 修复（`find_functions` 调用目标扫描；SPU lifter 的 `bi $rN` 分类、非 r0 链接寄存器返回与 `orbi`/`xorhi`/`xorbi` 解码——没有它角色模型会渲染成尖刺；`find_spu_functions --raw`），外加首个 XInput 手柄作为 1P、任意显示器全屏、真机存档回调错误（新存档可解锁初始生存动物）、音频设备切换/重置后自动重开 Windows 输出并支持 5.1/7.1（`TJ_AUDIO_CHANNELS=3..8` 强制声道数）、遇到未映射地址 GPU 命令时跳过而不死机。
+- `src/tj_font_queue.cpp`（由 `scripts/post_lift.py` 注入 Hook）：原版文本线程偶尔漏处理请求导致地图标签残留旧文字，现在会补画队列里剩余的请求。
+- `scripts/tj_extract_spu_images.py`：18 个 SPU 程序内嵌在 `EBOOT.ELF` 中，按二进制指纹切出（无需运行时抓内存）；`scripts/tj_lift_spu.py` 负责提升它们。
+- `scripts/tj_split_fixups.py`：针对 lifter 分块输出保留仍需要的 `gen_stubs.py` 修复。
+- `scripts/fix_import_slots.py`：补齐 NID 数据库缺失的导入名（例如缺 `cellSailPlayerInitialize2` 时过场视频白屏）。
+- `src/recomp_bridge.h`：HLE handler 上限扩到 554（原 512）。
+- `tools/launcher/launcher.c`：启动器；`scripts/tj_build_all.ps1`：一键构建脚本。
+- 欧版支持：`scripts/tj_region.py` 和 `src/tj_region.h` 将写死的美版地址平移到欧版 EBOOT；`scripts/region_map.py` 交叉核对。语言通过 `TJ_SYSTEM_LANGUAGE` 传给 `cellSysutilGetSystemParamInt`（`patches/ps3recomp/tj-region.patch`）。
+- 4K：`patches/ps3recomp/tj-render-4k.patch` 让渲染器在物理分辨率足够的全屏显示器上使用 3 倍（3840×2160）。
+- 帧率显示：`patches/ps3recomp/tj-fps-osd.patch` 绘制 FPS 并加入游戏内 F1 选项（保存到 `launcher.ini` 的 `TJ_SHOW_FPS`）。
+- 游戏内选项：`patches/ps3recomp/tj-options.patch` 把选项放到 F1、改键放到 F2，并加入平滑（FXAA）、键盘提示、振动和主音量。
+- SMAA：`patches/ps3recomp/tj-smaa.patch` 引入官方 SMAA（`third_party/smaa`）作为默认平滑选项，无法初始化时回退 FXAA。
+- 退出到桌面：`patches/ps3recomp/tj-quit.patch` 加入双击确认的退出项。
+- 外部解密 `tj.edat`：`patches/ps3recomp/tj-edat-file.patch` 支持 `TJ_EDAT_FILE` 指定解密文件位置，不污染原游戏目录。
+- PlayStation 手柄：`patches/ps3recomp/tj-pad-sony.patch` 通过 Windows HID 读取 DualSense / DualShock 4（无需驱动或第三方库），参考自 [JonathanDC64/ps3recomp](https://github.com/JonathanDC64/ps3recomp)（MIT）。
+- 按键提示：`patches/ps3recomp/tj-xbox-prompts.patch` 在原版按键贴图上绘制 Xbox 按键并覆盖各语言；`src/tj_prompt_text.cpp` 处理文本部分。
+- 跳过开场：`patches/ps3recomp/tj-skip-intro.patch` 与 `src/tj_crt_overrides.cpp` 中的 `tj_title_skip_intro`。
+- **亚版支持（本 Fork）**：`patches/ps3recomp/tj-asia.patch` 提供中文字体优先 + 韩文 Hangul 伴侣字体回退（`TJ_FONT_FILE`、`TJ_FONT_HANGUL_FILE`）、`PS3_HDD_GAME_ALIASES` VFS 别名映射（亚版光盘直接读解包目录跳过安装）、只读文件 `fsync` 直接成功、`cellGame` 报告 64 GB 可用空间、`cellMsgDialog` SDK 对话框语义与 `cellSysutil` 确认键返回；`scripts/tj_region.py` 与 `src/tj_region.h` 保存 US -> AS 地址与 TOC 偏移映射（`TJ_REGION=AS`），`TJ_SAVE_DIR_PREFIX` 指定 `BCAS20233-AUTO-` 存档前缀。`scripts/extract_iso.py` 负责从 ISO 提取 `PS3_GAME`。`tests/test_asia_region.py` 对照亚版 ELF 验证映射表。
+- **音频、GCM 修正与差分工具（移植自 `ps3recomp-ce`）**：`patches/ps3recomp/tj-ce-imports.patch` 修复 8 声道下混爆音（标准 ITU-R 下混 + 峰值限幅），检查 WASAPI `Start` 失败并清理句柄，将 `cellGcmGetLastFlipTime` 改为与 `sys_time_get_system_time` 同源的微秒值，返回索尼官方默认 GCM FIFO 字大小，并新增可选 HLE/系统调用追踪（`PS3_HLE_CALLTRACE`）和 `tools/hle_trace/` 下的差分工具（见 [docs/HLE_TRACE_DIFF.md](docs/HLE_TRACE_DIFF.md)）。用该追踪实机还发现 `cellSail` 的 `PLAYER_CALL_COMPLETED` 丢失了调用方传入的 `userParam`，现已在 `src/main.cpp` 中按索尼 `libSail` 约定在 `param1` 原样回传（`Boot`/`OpenStream`/`CloseStream`/`Stop` 取 `r4`，`Start` 取 `r5`）。
+
+</details>
+
+## 手动构建
+
+正常方式是用启动器构建（见[立即游玩](#立即游玩)）或用一键脚本（见方式一）。下面是等效的手工命令步骤。需要 CMake、Ninja、LLVM（`clang-cl`）、
+Visual Studio 2022 Build Tools（或更新版本）与 Python 3.10+，以及你自己拷贝解密后的 `EBOOT.ELF` 和 `PARAM.SFO`。
+
+```bash
+git clone https://github.com/sp00nznet/ps3recomp.git
+git clone https://github.com/hiyochi/TokyoJungleAsia.git tokyojungle   # 本 Fork（上游 sumeriangod 没有亚版与 CE 补丁）
+cd ps3recomp && git checkout d7fff845aca42b5083791801a01d150f5f0ec18c
+git apply ../tokyojungle/patches/ps3recomp/ps3recomp-tokyojungle-2026-10-17.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-build-fixes.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-region.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-render-4k.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-fps-osd.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-savedata-atomic.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-zig.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-options.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-smaa.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-quit.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-edat-file.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-pad-sony.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-xbox-prompts.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-skip-intro.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-asia.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-ce-imports.patch
+cd ../tokyojungle
+pip install -r requirements.txt
+cp /path/to/EBOOT.ELF /path/to/PARAM.SFO input/
+export TJ_REGION=AS   # 美版用 US，欧版用 EU，亚版用 AS（CMake 的 -DTJ_REGION 与此保持一致）
+python scripts/analyze.py
+python scripts/fix_import_slots.py
+python scripts/tj_split_fixups.py
+python scripts/tj_extract_spu_images.py
+python scripts/tj_lift_spu.py
+python -I scripts/fuse_spu_loops.py --apply
+cmake -B build-clang -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DTJ_REGION=${TJ_REGION:-US}
+cmake --build build-clang
+```
+
+开发调试运行可用 `scripts\launch_tokyojungle.ps1 -Run -Recommended -GameData <游戏目录>`（2K 可加 `-RenderScale 2 -DisplayVBlank -PresentPhase`）。
+过场动画需要 `ffmpeg.exe` 在 `tokyojungle.exe` 旁边或 `PATH` 中。美/欧版需要把解密后的 `tj.edat` 放到对应位置（或用 `TJ_EDAT_FILE` 指定）；
+亚版没有 `tj.edat`，自动跳过。
+
+已验证游戏文件哈希见 [docs/GAME_INPUT_HASHES.md](docs/GAME_INPUT_HASHES.md)。更多测试记录：[docs/TESTING.md](docs/TESTING.md)、
+[docs/HISTORY-2026-09.md](docs/HISTORY-2026-09.md)。
+
+## 仓库目录结构
+
+| 路径 | 内容 |
+|---|---|
+| `src/` | 游戏专用运行时代码：入口点、HLE 桥接、覆盖函数、存档事务与地区地址表 |
+| `scripts/` | 重编译各阶段脚本、ISO 解包（`extract_iso.py`）、一键构建（`tj_build_all.ps1`）与发布打包（`make_release.ps1`） |
+| `patches/ps3recomp/` | 对 `ps3recomp` 的全部修改补丁（共 16 个），构建时按顺序应用 |
+| `tools/launcher/` | 游戏启动器源码（`TokyoJungle.exe`） |
+| `tools/hle_trace/` | 可选 HLE/系统调用 JSONL 追踪对比工具与 `EBOOT.imports.json` 生成脚本 |
+| `third_party/` | 附带各自许可证的第三方库（SMAA） |
+| `tests/` | 原生测试与分析/单元测试脚本（含亚版地址表与对话框语义测试、CE 差分与音频限幅测试） |
+| `docs/`、`assets/` | 文档、游戏文件哈希、截图与应用图标 |
+
+**切勿提交游戏文件或由游戏生成的内容**：解密后的 EBOOT、`tj.edat`、`.rap`、`PARAM.SFO`、`PIC1.PNG`、ISO 镜像、`gamedata/`、`generated/` 或编译产物 `engine/`。
+
+## 致谢
+
+- **原始移植与 ps3recomp**：[sp00nznet](https://github.com/sp00nznet)。
+- **渲染器、60 FPS 与 2K、帧率调度、稳定性与操控**（2026 年 8–10 月），实机测试：[LasVola](https://github.com/LasVola)。
+- **自动构建、启动器与构建修复**：[Silvio Diaz](https://github.com/SilvioDiaz)。
+- **存档事务保护**（存档失败保留上一份；`src/tj_savedata_transaction.cpp`）：[MatyMeatBoy](https://github.com/MatyMeatBoy)。
+- **上游项目主体**（欧版与多语言、新启动器、4K、帧率显示、游戏内选项、SMAA）：[sumeriangod](https://github.com/sumeriangod)。
+- **部分音频/GCM 修复与 HLE 差分工具**：来自社区分支 [dysasm/ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce)（相关作者包括 Dysasm、Pepa Drozd、Jonathan Del Corpo、soyjxck、tekulvw 等，具体提交见 `patches/ps3recomp/README.md`）。
+- **亚版适配与本 Fork 整合**：本仓库维护者（`hiyochi` 等）与 AI 辅助开发。
+- 影片解码使用 [FFmpeg](https://ffmpeg.org)；解密使用 [RPCS3](https://rpcs3.net)。两者均不包含在本仓库中。
+- 抗锯齿：[SMAA](https://github.com/iryoku/smaa)，作者 Jorge Jimenez、Jose I. Echevarria、Belen Masia、Fernando Navarro、Diego Gutierrez。
+
+## 法律声明
+
+这是一个非官方爱好者项目，与 Sony、Japan Studio 或 Crispy's 没有任何隶属或授权关系。**Tokyo Jungle** 是 Sony Interactive Entertainment 的商标。
+**本项目不包含游戏数据，也严禁分享游戏数据：** 每位玩家都必须使用自己合法拥有的游戏拷贝进行构建。请勿上传编译好的 `engine` 目录、`EBOOT.ELF` 或 `generated/` 下的任何内容——它们均由游戏生成。
+
+## 许可证
+
+Tokyo Jungle Recomp 基于 [MIT 许可证](LICENSE)开源。
+
+本项目的运行还依赖使用其他许可证的代码，各自保留其原许可证条款：
+
+- [ps3recomp](https://github.com/sp00nznet/ps3recomp)（MIT），构建时取固定提交并应用 `patches/ps3recomp/` 补丁
+- [SMAA](https://github.com/iryoku/smaa)（MIT，`third_party/smaa/LICENSE.txt`）
+
+发布压缩包所附工具及许可证列在 `THIRD-PARTY.txt` 中。本许可证仅覆盖项目自身的代码，不授予你对索尼游戏、代码或素材的任何权利，也不授予由你的游戏拷贝生成物的任何权利。
+
+<div align="center">
+
+**Let's keep Tokyo Jungle alive.（让《东京丛林》继续活下去。）**
+
+</div>
