@@ -66,6 +66,16 @@ class LauncherUpdateWiringTest(unittest.TestCase):
         self.assertIn('L"RECOMPLAUNCHER"', c)
         self.assertIn('L"RECOMPLAUNCHER_MODE"', c)
         self.assertIn('L".git"', c)
+        # RecompLauncher-managed copies defer to RecompLauncher even without env vars:
+        # library.json ownership (standard or portable) and pending RL swap folder.
+        self.assertIn("library.json", c)
+        self.assertIn("com.recomplauncher.app", c)
+        self.assertIn('L".recomplauncher-game-update"', c)
+        self.assertIn("S_UPD_MANAGED_BY_RL", c)
+        self.assertIn("update_owner_kind(", c)
+        wmain = c[c.index("int WINAPI wWinMain"):]
+        self.assertLess(wmain.index("if (arg_prepare) return prepare(arg_game);"),
+                        wmain.index("init_version_info();"))
         # RecompLauncher machine protocol and version.txt output stay unchanged.
         self.assertIn('"progress 1 Already built\\n"', c)
         self.assertIn('wcsncmp(text, L"ERROR:", 6)', c)

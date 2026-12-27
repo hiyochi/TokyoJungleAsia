@@ -162,8 +162,12 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 `controls.ini`、着色器缓存、`gamedata\`（已解包 ISO）、玩家的 `.iso` / `.rap` 文件和 `.build` 缓存都不会被动。重启后新启动器会发现
 `engine` 由旧提交构建而进入构建页，点击 **Build the game（构建游戏）** 重建即可，存档和设置保留。开启了“下次直接启动”的玩家可运行
 `TokyoJungle.exe --check-update` 强制打开窗口并立即检查更新，也可在窗口中随时点击 **检查更新** 手动检查。升级日志写入 `logs\launcher-update.log`。
-自升级只针对手动解压的独立 Release 包：带 `.git` 的 Git 源码目录、由 RecompLauncher 托管的安装（由 RecompLauncher 自己更新）以及 `--prepare`
-无窗口模式都不会覆盖升级。老版本启动器（尚不包含此功能）需要先手动解压新版覆盖一次；之后的新版本即可在界面内一键自升级。Git 源码目录仍用 `git pull` 更新。
+自升级只针对手动解压的独立 Release 包：带 `.git` 的 Git 源码目录与 `--prepare` 无窗口模式都不会覆盖升级（`--prepare` 在解析完参数后直接执行构建，连自升级初始化都不运行）。
+**通过 RecompLauncher 下载（或被收录进其游戏库）的安装，升级始终交给 RecompLauncher 管理**：既能从 `RECOMPLAUNCHER` 等环境变量识别，也会持久读取 RecompLauncher 的
+`library.json`（普通安装 `%APPDATA%\com.recomplauncher.app\library.json`；便携版 `<目录>\data\library.json`，含正在运行的便携版进程；并辅以默认 `<盘符>:\Recomp Library` 目录与
+`.recomplauncher-game-update` 交换目录兜底）。因此即使用户绕过 RecompLauncher 直接在资源管理器里双击 `TokyoJungle.exe`，也不会发出任何检查更新网络请求、不会覆盖它的受管文件，
+界面只提示去 RecompLauncher 的“更新”页或游戏页面升级（RecompLauncher 自带自动更新开关、原子替换、保留存档与设置，并在 tag 更新后自动重跑 `prepare` 重建；本启动器的 `already_built`
+也额外核对 `engine\version.txt` 提交号）。老版本启动器（尚不包含此功能）需要先手动解压新版覆盖一次；之后的新版本即可在界面内一键自升级。Git 源码目录仍用 `git pull` 更新。
 纯命令行玩家也可运行 `.\TokyoJungle.exe -play` 按上次设置直接启动游戏。
 
 **通过 [RecompLauncher](https://recomplauncher.com)：** 本 Fork 的 `recomplauncher.json` 声明仓库为 `hiyochi/TokyoJungleAsia`，`game` 输入支持直接选 **`.iso` 光盘镜像**或已解包的游戏目录 / `PS3_GAME`（RecompLauncher 侧检查 ISO 根目录的 `PS3_DISC.SFB`、文件夹的 `USRDIR/EBOOT.BIN` 与 Title ID），`.rap` 为可选项且亚版完全不需要。它会调用同一套构建流程（`TokyoJungle.exe --prepare --game=…`；ISO 自动解到安装目录的 `gamedata\` 并写入 `launcher.ini`，之后 RecompLauncher 点 Play 传 `--game=<iso>` 也会自动定位到已解包目录直接启动，默认跳过启动器设置窗口——想要窗口改分辨率/语言可在 RecompLauncher 设置里把 *Settings Window* 设为 *Show*）。需要注意：RecompLauncher 官方商店里列出的“Tokyo Jungle Recomp”条目若默认指向上游 `sumeriangod` 仓库，在线拉取的仍是仅支持美/欧版的上游代码——请选用指向本 Fork 的条目，或直接使用本 Fork 的一键 Release 包。

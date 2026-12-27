@@ -186,6 +186,7 @@ static int test_guards_and_transactions(const wchar_t* work) {
     wjoin(work, L"guard_bundle", root);
     make_fake_bundle_tree(root, 0);
     SetEnvironmentVariableW(L"RECOMPLAUNCHER", NULL);
+    SetEnvironmentVariableW(L"RECOMPLAUNCHER_VERSION", NULL);
     SetEnvironmentVariableW(L"RECOMPLAUNCHER_MODE", NULL);
     SetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", NULL);
     CHECK(update_can_self_update(root) == 1);
@@ -267,6 +268,155 @@ static int test_guards_and_transactions(const wchar_t* work) {
     CHECK(update_apply_staged(live3, ex3, bk3, "v9.9.9", err, 1024) == 0);
     CHECK(file_text_eq(live3, L"TokyoJungle.exe", "OLD_LAUNCHER"));
     CHECK(file_text_eq(live3, L"source\\old-only.txt", "OLD_SOURCE"));
+    return 1;
+}
+
+static void json_escape_str(const char* in, char* out, size_t cap) {
+    size_t n = 0;
+    if (!cap) return;
+    for (const unsigned char* p = (const unsigned char*)in; *p; p++) {
+        if (n + 7 >= cap) break;
+        if (*p == '\\' || *p == '"') { out[n++] = '\\'; out[n++] = (char)*p; }
+        else if (*p < 0x20) { int w = snprintf(out + n, cap - n, "\\u%04x", *p); n += (size_t)(w > 0 ? w : 0); }
+        else out[n++] = (char)*p;
+    }
+    out[n] = 0;
+}
+
+/* Write a library.json shaped like RecompLauncher (BTreeMap in "installed").
+ * mode 0: backslash paths; 1: forward slashes + trailing slash; 2: \\?\ prefix; 3: corrupt.
+ * nested_only_root is placed only inside nested fields (must never match a root path). */
+static int write_library_fixture(const wchar_t* lib_path, const wchar_t* listed_root,
+                                 const wchar_t* nested_only_root, int mode) {
+    wchar_t parent[MAXP];
+    wcsncpy(parent, lib_path, MAXP - 1); parent[MAXP - 1] = 0;
+    wchar_t* slash = wcsrchr(parent, L'\\');
+    if (slash) *slash = 0;
+    make_dirs_w(parent);
+    if (mode == 3) return write_file_w(lib_path, "{\"installed\": {\"broken\": [1, 2, {\"path\":");
+
+    char u8a[2048] = { 0 }, u8b[2048] = { 0 };
+    WideCharToMultiByte(CP_UTF8, 0, listed_root, -1, u8a, sizeof u8a, NULL, NULL);
+    if (nested_only_root) WideCharToMultiByte(CP_UTF8, 0, nested_only_root, -1, u8b, sizeof u8b, NULL, NULL);
+    if (!u8b[0]) strcpy(u8b, "D:\\unused-decoy");
+
+    char raw_a[2200];
+    if (mode == 2) snprintf(raw_a, sizeof raw_a, "\\\\?\\%s", u8a);
+    else strncpy(raw_a, u8a, sizeof raw_a - 1);
+    raw_a[sizeof raw_a - 1] = 0;
+    if (mode == 1) {
+        size_t m = strlen(raw_a);
+        for (size_t i = 0; i < m; i++) if (raw_a[i] == '\\') raw_a[i] = '/';
+        if (m + 2 < sizeof raw_a) { raw_a[m] = '/'; raw_a[m + 1] = 0; }
+    }
+
+    char esc_a[8192], esc_b[8192];
+    json_escape_str(raw_a, esc_a, sizeof esc_a);
+    json_escape_str(u8b, esc_b, sizeof esc_b);
+    char* json = (char*)malloc(40000);
+    if (!json) return 0;
+    int n = snprintf(json, 40000,
+        "{\"format\":4,\"installed\":{"
+        "\"aaa-first\":{\"id\":\"aaa-first\",\"repo\":\"someone/else\",\"tag\":\"v1.0\",\"path\":\"C:\\\\OtherGame\"},"
+        "\"tokyo\":{\"id\":\"tokyo\",\"repo\":\"hiyochi/TokyoJungleAsia\",\"tag\":\"v0.1.1\","
+          "\"files\":[\"TokyoJungle.exe\",\"recomplauncher.json\"],\"path\":\"%s\","
+          "\"extra\":{\"path\":\"%s\"},\"arr\":[{\"path\":\"%s\"}]}"
+        "},\"settings\":{\"library_dir\":\"C:\\\\Recomp Library\"}}",
+        esc_a, esc_b, esc_b);
+    int ok = n > 0 && n < 40000 && write_file_w(lib_path, json);
+    free(json);
+    return ok;
+}
+
+static int test_recomp_launcher_ownership(const wchar_t* work) {
+    wchar_t libdir[MAXP], libfile[MAXP], rl_root[MAXP], other_root[MAXP], nested_root[MAXP];
+    wjoin(work, L"test_appdata\\com.recomplauncher.app", libdir);
+    make_dirs_w(libdir);
+    wjoin(libdir, L"library.json", libfile);
+    wjoin(work, L"rl_ownership_target", rl_root);
+    wjoin(work, L"rl_ownership_other", other_root);
+    wjoin(work, L"rl_ownership_nested", nested_root);
+    make_fake_bundle_tree(rl_root, 0);
+    make_fake_bundle_tree(other_root, 0);
+    make_fake_bundle_tree(nested_root, 0);
+    DeleteFileW(libfile);
+
+    /* Pure path helper: directory boundary and case-insensitive matching. */
+    CHECK(path_is_under_folder(L"c:\\recomp library\\game\\sub", L"C:\\Recomp Library"));
+    CHECK(!path_is_under_folder(L"C:\\Recomp Library2\\game", L"C:\\Recomp Library"));
+    CHECK(!path_is_under_folder(L"C:\\Recomp Library", L"C:\\Recomp Library"));
+
+    CHECK(update_owner_kind(rl_root) == 0 && update_can_self_update(rl_root) == 1);
+
+    /* 1) RecompLauncher child-process environment variables. */
+    SetEnvironmentVariableW(L"RECOMPLAUNCHER", L"1");
+    CHECK(update_owner_kind(rl_root) == 1 && !update_can_self_update(rl_root));
+    SetEnvironmentVariableW(L"RECOMPLAUNCHER", NULL);
+    SetEnvironmentVariableW(L"RECOMPLAUNCHER_MODE", L"desktop");   /* desktop mode also sets it */
+    CHECK(update_is_recomp_launcher_managed(rl_root));
+    SetEnvironmentVariableW(L"RECOMPLAUNCHER_MODE", NULL);
+    SetEnvironmentVariableW(L"RECOMPLAUNCHER_VERSION", L"0.5.0");
+    CHECK(update_is_recomp_launcher_managed(rl_root));
+    SetEnvironmentVariableW(L"RECOMPLAUNCHER_VERSION", NULL);
+    SetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", L"D:\\data");
+    CHECK(update_is_recomp_launcher_managed(rl_root));
+    SetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", NULL);
+
+    /* 2) Pending or crashed RecompLauncher swap folder in the game directory. */
+    wchar_t swapdir[MAXP];
+    wjoin(rl_root, L".recomplauncher-game-update", swapdir);
+    make_dirs_w(swapdir);
+    CHECK(update_owner_kind(rl_root) == 1);
+    RemoveDirectoryW(swapdir);
+    CHECK(update_owner_kind(rl_root) == 0);
+
+    /* 3) library.json ownership (covers double-clicking TokyoJungle.exe without env vars). */
+    CHECK(write_library_fixture(libfile, rl_root, nested_root, 0));
+    CHECK(update_is_recomp_launcher_managed(rl_root));
+    CHECK(update_owner_kind(rl_root) == 1 && !update_can_self_update(rl_root));
+    CHECK(update_owner_kind(other_root) == 0 && update_can_self_update(other_root));
+    CHECK(!update_is_recomp_launcher_managed(nested_root));   /* nested fields never match */
+
+    CHECK(write_library_fixture(libfile, rl_root, NULL, 1));  /* forward slashes + trailing slash */
+    CHECK(!same_folder_path(rl_root, other_root));
+    CHECK(update_is_recomp_launcher_managed(rl_root));
+    CHECK(write_library_fixture(libfile, rl_root, NULL, 2));  /* \\?\C:\... verbatim path */
+    CHECK(update_is_recomp_launcher_managed(rl_root));
+
+    /* Non-ASCII (UTF-8) install path as serde_json writes it. */
+    wchar_t cjk_root[MAXP];
+    wjoin(work, L"玩家下载目录\\游戏副本", cjk_root);
+    make_fake_bundle_tree(cjk_root, 0);
+    CHECK(write_library_fixture(libfile, cjk_root, NULL, 0));
+    CHECK(update_is_recomp_launcher_managed(cjk_root));
+    CHECK(update_owner_kind(cjk_root) == 1);
+
+    /* Damaged library.json fails safe (no crash, no false match outside default root). */
+    CHECK(write_library_fixture(libfile, NULL, NULL, 3));
+    CHECK(!library_file_lists_install(libfile, rl_root));
+    CHECK(!update_is_recomp_launcher_managed(rl_root));
+
+    /* 4) Portable RecompLauncher: ancestor has portable.txt and data\\library.json. */
+    write_file_in(work, L"portable_rl\\portable.txt", "1");
+    wchar_t port_lib[MAXP], port_root[MAXP], port_other[MAXP];
+    wjoin(work, L"portable_rl\\data\\library.json", port_lib);
+    wjoin(work, L"portable_rl\\games\\tokyo\\app", port_root);
+    wjoin(work, L"portable_rl\\games\\other\\app", port_other);
+    make_fake_bundle_tree(port_root, 0);
+    make_fake_bundle_tree(port_other, 0);
+    CHECK(write_library_fixture(port_lib, port_root, NULL, 0));
+    CHECK(update_is_recomp_launcher_managed(port_root));
+    CHECK(update_owner_kind(port_root) == 1 && !update_can_self_update(port_root));
+    CHECK(update_owner_kind(port_other) == 0 && update_can_self_update(port_other));
+
+    /* 5) UI text path: idle status names RecompLauncher. */
+    CHECK(write_library_fixture(libfile, rl_root, NULL, 0));
+    wcsncpy(g_base, rl_root, MAXP - 1); g_base[MAXP - 1] = 0;
+    init_version_info();
+    update_idle_status();
+    CHECK(!g_update_supported && g_update_owner_kind == 1);
+    CHECK(wcsstr(g_upd_status, L"RecompLauncher") != NULL);
+    wcsncpy(g_base, work, MAXP - 1); g_base[MAXP - 1] = 0;
     return 1;
 }
 
@@ -393,7 +543,17 @@ int main(int argc, char** argv) {
     to_wide(argv[1], work, MAXP);
     make_dirs_w(work);
     wcsncpy(g_base, work, MAXP - 1); g_base[MAXP - 1] = 0;
+
+    /* Sandbox APPDATA so library.json tests never read the developer's real RecompLauncher data. */
+    wchar_t saved_appdata[MAXP];
+    DWORD saved_appdata_len = GetEnvironmentVariableW(L"APPDATA", saved_appdata, MAXP);
+    wchar_t fake_appdata[MAXP];
+    wjoin(work, L"test_appdata", fake_appdata);
+    make_dirs_w(fake_appdata);
+    SetEnvironmentVariableW(L"APPDATA", fake_appdata);
+
     SetEnvironmentVariableW(L"RECOMPLAUNCHER", NULL);
+    SetEnvironmentVariableW(L"RECOMPLAUNCHER_VERSION", NULL);
     SetEnvironmentVariableW(L"RECOMPLAUNCHER_MODE", NULL);
     SetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", NULL);
 
@@ -401,6 +561,8 @@ int main(int argc, char** argv) {
     printf("PASS version comparison, JSON/SHA256SUMS parsers and CNG SHA-256\n");
     if (!test_guards_and_transactions(work)) return 1;
     printf("PASS install guards and transactional apply/rollback\n");
+    if (!test_recomp_launcher_ownership(work)) return 1;
+    printf("PASS RecompLauncher ownership detection (env, swap folder, library.json, portable, CJK paths)\n");
     SetEnvironmentVariableW(L"TJ_UPDATE_ALLOW_LOCAL_HTTP", L"1");
     if (!test_local_http_pipeline(work)) return 1;
     printf("PASS local HTTP check/download/verify/extract/apply, bad hash, incomplete zip and cancel\n");
@@ -414,6 +576,7 @@ int main(int argc, char** argv) {
     init_version_info();
     CHECK(!strcmp(g_version, "v4.5.6"));
 
+    SetEnvironmentVariableW(L"APPDATA", saved_appdata_len && saved_appdata_len < MAXP ? saved_appdata : NULL);
     printf("OK all launcher update tests passed\n");
     return 0;
 }

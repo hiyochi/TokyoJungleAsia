@@ -39,6 +39,11 @@
  *   this launcher; saves, settings, engine\, gamedata\ and .iso/.rap files stay. The game is
  *   rebuilt on next start when its version changed. --check-update opens the window and checks
  *   immediately (even with dont_ask=1 / -play). Logs go to logs\launcher-update.log.
+ *   RecompLauncher-owned installs always defer to RecompLauncher's own updater: recognised via
+ *   RECOMPLAUNCHER* env vars, its library.json (%APPDATA%\com.recomplauncher.app or portable
+ *   <dir>\data\library.json) and .recomplauncher-game-update, so direct double-click launches of a
+ *   RecompLauncher install neither self-update nor contact GitHub. --prepare exits to the build
+ *   before any update initialisation.
  *
  * For RecompLauncher (recomplauncher.json), only used when passed:
  *   --game <folder>   the extracted game folder or a .iso file, anywhere (instead of
@@ -65,6 +70,7 @@
 #include <richedit.h>
 #include <winhttp.h>
 #include <bcrypt.h>
+#include <tlhelp32.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -186,6 +192,7 @@ static const char g_build_version[] = "";
 #define WM_UPDATE_DONE     (WM_APP + 12)  /* lp: malloc'd UpdateDoneResult */
 static char g_version[64];           /* release tag, e.g. "v0.1.1"; "" for unlabelled dev builds */
 static int g_update_supported;       /* standalone release bundle, not source/RecompLauncher */
+static int g_update_owner_kind;      /* 0: standalone self-update, 1: RecompLauncher, 2: other/source */
 static volatile LONG g_upd_checking;
 static int g_upd_available;
 static char g_upd_tag[64];
@@ -394,21 +401,9 @@ static int env_nonempty(const wchar_t* name) {
     return n > 0 && n < 64;
 }
 
-/* Self-update only overwrites an unpacked standalone release bundle. RecompLauncher has its
- * own release updater (and sets RECOMPLAUNCHER / RECOMPLAUNCHER_MODE); a git checkout belongs
- * to Git. Both must never be replaced by a zip overlay. */
-static int update_can_self_update(const wchar_t* root) {
-    wchar_t v[8], p[MAXP];
-    DWORD n = GetEnvironmentVariableW(L"RECOMPLAUNCHER", v, 8);
-    if (n == 1 && v[0] == L'1') return 0;
-    if (env_nonempty(L"RECOMPLAUNCHER_MODE") || env_nonempty(L"RECOMPLAUNCHER_DATA")) return 0;
-    if (!path_join_cap(p, MAXP, root, L".git")) return 0;
-    if (exists(p)) return 0;
-    if (!path_join_cap(p, MAXP, root, L"source\\tokyojungle\\scripts\\tj_build_all.ps1") || !path_is_file(p)) return 0;
-    if (!path_join_cap(p, MAXP, root, L"source\\ps3recomp") || !path_is_dir(p)) return 0;
-    if (!path_join_cap(p, MAXP, root, L"tools\\zig\\zig.exe") || !path_is_file(p)) return 0;
-    return 1;
-}
+static int update_is_recomp_launcher_managed(const wchar_t* root);
+static int update_can_self_update(const wchar_t* root);
+static int update_owner_kind(const wchar_t* root);
 
 static int ascii_is_digit(char c) { return c >= '0' && c <= '9'; }
 static int ascii_is_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
@@ -765,6 +760,225 @@ static int update_parse_release_json(const char* data, size_t len, UpdateRelease
         return 0;
     }
     return out->zip_url[0] != 0 && out->sums_url[0] != 0;
+}
+
+/* ---- Is this folder owned by RecompLauncher? ------------------------------ */
+
+static int normalize_folder_cmp(const wchar_t* in, wchar_t* out, size_t cap) {
+    const wchar_t* p = in;
+    wchar_t unc[MAXP];
+    if (wcsncmp(p, L"\\\\?\\UNC\\", 8) == 0) {
+        int n = swprintf(unc, MAXP, L"\\\\%ls", p + 8);
+        if (n < 0 || n >= MAXP) return 0;
+        p = unc;
+    } else if (wcsncmp(p, L"\\\\?\\", 4) == 0) {
+        p += 4;
+    }
+    wchar_t full[MAXP];
+    DWORD n = GetFullPathNameW(p, MAXP, full, NULL);
+    if (!n || n >= MAXP) return 0;
+    for (wchar_t* q = full; *q; q++) if (*q == L'/') *q = L'\\';
+    size_t len = wcslen(full);
+    while (len > 3 && (full[len - 1] == L'\\' || full[len - 1] == L'/')) full[--len] = 0;
+    if (len >= cap) return 0;
+    memcpy(out, full, (len + 1) * sizeof(wchar_t));
+    return 1;
+}
+
+static int same_folder_path(const wchar_t* a, const wchar_t* b) {
+    wchar_t na[MAXP], nb[MAXP];
+    if (!normalize_folder_cmp(a, na, MAXP) || !normalize_folder_cmp(b, nb, MAXP)) return 0;
+    return _wcsicmp(na, nb) == 0;
+}
+
+static int installed_entry_matches(const char* obj, size_t olen, const wchar_t* root) {
+    char p8[2048];
+    if (!js_member_string(obj, olen, "path", p8, sizeof p8) || !p8[0]) return 0;
+    wchar_t wpath[2048];
+    if (MultiByteToWideChar(CP_UTF8, 0, p8, -1, wpath, 2048) <= 0) return 0;
+    return same_folder_path(wpath, root);
+}
+
+/* library.json has "installed": { "<id>": { "path": "...", ... } }. Only top-level
+ * "path" members of each record count (nested paths in settings/inputs never match). */
+static int library_lists_install_dir(const char* data, size_t len, const wchar_t* root) {
+    JsonCur cur;
+    if (!data || !js_top_find(data, len, "installed", &cur)) return 0;
+    js_ws(&cur);
+    if (cur.p >= cur.end) return 0;
+    const int is_obj = (*cur.p == '{');
+    if (!is_obj && *cur.p != '[') return 0;
+    const char close_ch = is_obj ? '}' : ']';
+    cur.p++;
+    js_ws(&cur);
+    if (cur.p < cur.end && *cur.p == close_ch) return 0;
+    for (;;) {
+        if (is_obj) {
+            if (!js_string(&cur, NULL, 0)) return 0;   /* map key (install id) */
+            js_ws(&cur);
+            if (cur.p >= cur.end || *cur.p != ':') return 0;
+            cur.p++;
+        }
+        js_ws(&cur);
+        if (cur.p >= cur.end || *cur.p != '{') return 0;
+        const char* start = cur.p;
+        if (!js_skip_value(&cur, 1)) return 0;
+        if (installed_entry_matches(start, (size_t)(cur.p - start), root)) return 1;
+        js_ws(&cur);
+        if (cur.p < cur.end && *cur.p == ',') { cur.p++; continue; }
+        if (cur.p < cur.end && *cur.p == close_ch) return 0;
+        return 0;
+    }
+}
+
+static int library_file_lists_install(const wchar_t* lib_file, const wchar_t* root) {
+    HANDLE f = CreateFileW(lib_file, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER sz;
+    char* buf = NULL;
+    int found = 0;
+    if (GetFileSizeEx(f, &sz) && sz.QuadPart > 2 && sz.QuadPart <= 32LL * 1024 * 1024) {
+        size_t want = (size_t)sz.QuadPart, got_total = 0;
+        buf = (char*)malloc(want + 1);
+        if (buf) {
+            while (got_total < want) {
+                DWORD chunk = (DWORD)((want - got_total) > 1024 * 1024 ? 1024 * 1024 : (want - got_total));
+                DWORD got = 0;
+                if (!ReadFile(f, buf + got_total, chunk, &got, NULL) || !got) break;
+                got_total += got;
+            }
+            CloseHandle(f);
+            f = INVALID_HANDLE_VALUE;
+            if (got_total == want) {
+                buf[want] = 0;
+                found = library_lists_install_dir(buf, want, root);
+            }
+        }
+    }
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    free(buf);
+    return found;
+}
+
+/* Portable RecompLauncher keeps <exe dir>\data\library.json when `portable` / `portable.txt`
+ * sits beside RecompLauncher.exe. Check portable copies currently running (covers installs
+ * on unrelated drives when RecompLauncher is running in the tray). */
+static int running_portable_rl_lists_install(const wchar_t* root) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe;
+    memset(&pe, 0, sizeof pe);
+    pe.dwSize = sizeof pe;
+    int found = 0;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"RecompLauncher.exe")) continue;
+            HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (!hp) continue;
+            wchar_t img[MAXP], pflag[MAXP], lib[MAXP];
+            DWORD len = MAXP;
+            int ok = QueryFullProcessImageNameW(hp, 0, img, &len) && len < MAXP;
+            CloseHandle(hp);
+            if (!ok) continue;
+            img[len] = 0;
+            wchar_t* slash = wcsrchr(img, L'\\');
+            if (!slash) continue;
+            *slash = 0;
+            if (path_join_cap(pflag, MAXP, img, L"portable") && path_is_file(pflag)) ok = 1;
+            else if (path_join_cap(pflag, MAXP, img, L"portable.txt") && path_is_file(pflag)) ok = 1;
+            else ok = 0;
+            if (!ok) continue;
+            if (path_join_cap(lib, MAXP, img, L"data\\library.json") &&
+                library_file_lists_install(lib, root)) {
+                found = 1;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+/* A copy downloaded (or adopted) into RecompLauncher belongs to RecompLauncher's updater,
+ * even when the player double-clicks TokyoJungle.exe in Explorer without RecompLauncher's
+ * environment variables. recomplauncher.json alone is NOT a marker: standalone release
+ * zips contain it too. */
+static int path_is_under_folder(const wchar_t* child, const wchar_t* parent) {
+    wchar_t nc[MAXP], np[MAXP];
+    if (!normalize_folder_cmp(child, nc, MAXP) || !normalize_folder_cmp(parent, np, MAXP)) return 0;
+    const size_t lp = wcslen(np);
+    return _wcsnicmp(nc, np, lp) == 0 && nc[lp] == L'\\' && nc[lp + 1] != 0;
+}
+
+static int update_is_recomp_launcher_managed(const wchar_t* root) {
+    if (env_nonempty(L"RECOMPLAUNCHER") || env_nonempty(L"RECOMPLAUNCHER_VERSION") ||
+        env_nonempty(L"RECOMPLAUNCHER_MODE") || env_nonempty(L"RECOMPLAUNCHER_DATA"))
+        return 1;
+
+    wchar_t p[MAXP];
+    /* RecompLauncher's unfinished/in-progress update folder (swap.rs FOLDER). */
+    if (path_join_cap(p, MAXP, root, L".recomplauncher-game-update") && exists(p)) return 1;
+
+    /* Standard per-user library index: %APPDATA%\com.recomplauncher.app\library.json. */
+    wchar_t appdata[MAXP], libfile[MAXP];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, MAXP);
+    int have_appdata = n > 0 && n < MAXP;
+    if (!have_appdata) {
+        if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, appdata))) have_appdata = 1;
+    }
+    if (have_appdata && path_join_cap(libfile, MAXP, appdata, L"com.recomplauncher.app\\library.json") &&
+        library_file_lists_install(libfile, root))
+        return 1;
+
+    /* Fallback if library.json is damaged and the game sits in RecompLauncher's default
+     * library root (<SystemDrive>:\Recomp Library) on a PC with a RecompLauncher data folder. */
+    if (have_appdata) {
+        wchar_t rl_data[MAXP], sysdrive[32] = L"C:", def_lib[MAXP];
+        GetEnvironmentVariableW(L"SystemDrive", sysdrive, 32);
+        sysdrive[31] = 0;
+        if (path_join_cap(rl_data, MAXP, appdata, L"com.recomplauncher.app") && path_is_dir(rl_data) &&
+            path_join_cap(def_lib, MAXP, sysdrive, L"Recomp Library") &&
+            path_is_under_folder(root, def_lib))
+            return 1;
+    }
+
+    if (running_portable_rl_lists_install(root)) return 1;
+
+    /* Portable copies near the game: an ancestor folder with portable(.txt) and data\library.json. */
+    wchar_t cur[MAXP];
+    wcsncpy(cur, root, MAXP - 1);
+    cur[MAXP - 1] = 0;
+    strip_trailing_slashes(cur);
+    for (int depth = 0; depth < 6 && cur[0]; depth++) {
+        int marker = 0;
+        if (path_join_cap(p, MAXP, cur, L"portable") && path_is_file(p)) marker = 1;
+        else if (path_join_cap(p, MAXP, cur, L"portable.txt") && path_is_file(p)) marker = 1;
+        if (marker && path_join_cap(libfile, MAXP, cur, L"data\\library.json") &&
+            library_file_lists_install(libfile, root))
+            return 1;
+        wchar_t* slash = wcsrchr(cur, L'\\');
+        if (!slash || slash <= cur + 2) break;
+        *slash = 0;
+    }
+    return 0;
+}
+
+/* Returns 0 = standalone self-update allowed, 1 = managed by RecompLauncher, 2 = Git source
+ * checkout or a folder without the complete release bundle layout. */
+static int update_owner_kind(const wchar_t* root) {
+    if (update_is_recomp_launcher_managed(root)) return 1;
+    wchar_t p[MAXP];
+    if (!path_join_cap(p, MAXP, root, L".git") || exists(p)) return 2;
+    if (!path_join_cap(p, MAXP, root, L"source\\tokyojungle\\scripts\\tj_build_all.ps1") || !path_is_file(p)) return 2;
+    if (!path_join_cap(p, MAXP, root, L"source\\ps3recomp") || !path_is_dir(p)) return 2;
+    if (!path_join_cap(p, MAXP, root, L"tools\\zig\\zig.exe") || !path_is_file(p)) return 2;
+    return 0;
+}
+
+static int update_can_self_update(const wchar_t* root) {
+    return update_owner_kind(root) == 0;
 }
 
 static void update_log_line(const wchar_t* fmt, ...) {
@@ -1511,7 +1725,8 @@ static void init_version_info(void) {
             if (update_valid_tag(buf)) strcpy(g_version, buf);
         }
     }
-    g_update_supported = update_can_self_update(g_base);
+    g_update_owner_kind = update_owner_kind(g_base);
+    g_update_supported = g_update_owner_kind == 0;
 }
 
 static void update_mutex_name(const wchar_t* root, wchar_t* out, size_t cap) {
@@ -1648,6 +1863,7 @@ typedef enum {
     S_UPD_CANCEL, S_UPD_DOWNLOADING, S_UPD_DOWNLOADING_UNKNOWN, S_UPD_VERIFYING,
     S_UPD_EXTRACTING, S_UPD_APPLYING, S_UPD_CANCELLED, S_UPD_CHECK_FAILED,
     S_FMT_UPD_CHECK_ERR, S_FMT_UPD_FAILED, S_UPD_FAIL_OPEN_LOG, S_UPD_START_NEW_FAIL,
+    S_UPD_MANAGED_BY_RL,
     S_COUNT
 } StrId;
 
@@ -1701,7 +1917,7 @@ static const wchar_t* const g_str_en[S_COUNT] = {
     L"Updates", L"Update now", L"Checking...", L"Cancel",
     L"Launcher version: %ls", L"Checking for updates...", L"New version %ls is available (current: %ls)",
     L"Up to date (%ls)",
-    L"Managed externally (RecompLauncher or source checkout): update it there.",
+    L"Not a standalone release bundle (e.g. a source checkout): update it with Git or download a release zip.",
     L"Launcher update",
     (L"Download and install version %ls (current: %ls)?\n\nThe full release package will be downloaded "
      L"and checked against SHA256SUMS.txt. Your saves, settings, extracted game data and built game stay "
@@ -1712,7 +1928,8 @@ static const wchar_t* const g_str_en[S_COUNT] = {
     L"Update cancelled.", L"Update check failed",
     L"Could not check for updates:\n\n%ls", L"Update failed:\n\n%ls",
     L"Update failed:\n\n%ls\n\nOpen the folder with launcher-update.log?",
-    L"Update installed, but TokyoJungle.exe could not be restarted automatically. Start it manually from:"
+    L"Update installed, but TokyoJungle.exe could not be restarted automatically. Start it manually from:",
+    L"Installed and managed by RecompLauncher: please update this game in RecompLauncher (Updates tab or the game's page)."
 };
 
 static const wchar_t* const g_str_zh[S_COUNT] = {
@@ -1765,7 +1982,7 @@ static const wchar_t* const g_str_zh[S_COUNT] = {
     L"检查更新", L"立即升级", L"正在检查…", L"取消",
     L"启动器版本：%ls", L"正在检查更新…", L"发现新版本 %ls（当前版本 %ls）",
     L"当前已是最新版本（%ls）",
-    L"当前由 RecompLauncher 管理或为源码目录，请通过对应方式更新。",
+    L"当前不是独立 Release 发行包（如源码目录）：请通过 Git 或下载 Release 包更新。",
     L"启动器更新",
     (L"下载并安装版本 %ls（当前版本 %ls）吗？\n\n将下载完整发行包并按 SHA256SUMS.txt 校验。你的存档、设置、"
      L"已解包的游戏数据和已构建的游戏都会保留；如新版本要求，下次启动时会重新构建游戏。"),
@@ -1775,7 +1992,8 @@ static const wchar_t* const g_str_zh[S_COUNT] = {
     L"已取消更新。", L"检查更新失败",
     L"无法检查更新：\n\n%ls", L"更新失败：\n\n%ls",
     L"更新失败：\n\n%ls\n\n是否打开 launcher-update.log 所在的日志文件夹？",
-    L"更新已安装，但未能自动重启 TokyoJungle.exe，请手动双击启动它："
+    L"更新已安装，但未能自动重启 TokyoJungle.exe，请手动双击启动它：",
+    L"本游戏由 RecompLauncher 下载和管理：请在 RecompLauncher 的“更新”页或游戏页面中升级。"
 };
 _Static_assert(sizeof(g_str_en) / sizeof(g_str_en[0]) == S_COUNT, "en string table size");
 _Static_assert(sizeof(g_str_zh) / sizeof(g_str_zh[0]) == S_COUNT, "zh string table size");
@@ -3074,7 +3292,8 @@ static void update_idle_status(void) {
     g_upd_status_style = 0;
     wchar_t cur[80];
     current_version_display_w(cur, 80);
-    if (!g_update_supported) wcsncpy(g_upd_status, ui_str(S_UPD_DISABLED), 511);
+    if (g_update_owner_kind == 1) wcsncpy(g_upd_status, ui_str(S_UPD_MANAGED_BY_RL), 511);
+    else if (!g_update_supported) wcsncpy(g_upd_status, ui_str(S_UPD_DISABLED), 511);
     else swprintf(g_upd_status, 512, ui_str(S_FMT_CURRENT_VER), cur);
     g_upd_status[511] = 0;
 }
@@ -3112,7 +3331,10 @@ static DWORD WINAPI update_check_thread(LPVOID pv) {
 
 static void start_update_check(HWND hwnd, int manual) {
     if (!g_update_supported) {
-        if (manual) MessageBoxW(hwnd, ui_str(S_UPD_DISABLED), ui_str(S_UPD_TITLE), MB_OK | MB_ICONINFORMATION);
+        if (manual) {
+            const int sid = g_update_owner_kind == 1 ? S_UPD_MANAGED_BY_RL : S_UPD_DISABLED;
+            MessageBoxW(hwnd, ui_str(sid), ui_str(S_UPD_TITLE), MB_OK | MB_ICONINFORMATION);
+        }
         return;
     }
     if (InterlockedCompareExchange(&g_upd_checking, 1, 0) != 0) return;
@@ -4009,8 +4231,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     const wchar_t* selfname = slash ? slash + 1 : self;
     join(g_ini, g_base, L"launcher.ini");
     init_ui_language();
-    init_version_info();
-    update_idle_status();
     load_settings();
     g_4k_ok = monitor_fits_4k();
     if (g_settings.scale == 3 && !g_4k_ok) g_settings.scale = 2;  /* moved to a smaller monitor */
@@ -4033,10 +4253,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     }
     g_arg_game_opt = arg_game;
     if (wcsstr(selfname, L"2K") || wcsstr(selfname, L"2k")) arg_2k = 1;
-    if (arg_prepare) return prepare(arg_game);
+    if (arg_prepare) return prepare(arg_game);   /* RecompLauncher owns --prepare: zero update work */
 
-    /* Remove staging/backup folders left behind by an earlier self-update (background). */
-    {
+    init_version_info();
+    update_idle_status();
+    /* Remove staging/backup folders left behind by an earlier self-update (standalone only). */
+    if (g_update_owner_kind == 0) {
         HANDLE ct = CreateThread(NULL, 0, cleanup_stale_updates, NULL, 0, NULL);
         if (ct) CloseHandle(ct);
     }

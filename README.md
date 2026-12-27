@@ -144,10 +144,18 @@ cache, `gamedata\` (extracted ISOs), `.iso`/`.rap` files and `.build` caches are
 restart the launcher notices `engine` was built from an older commit and shows **Build the game**
 (rebuild game code; saves and settings stay). Run `TokyoJungle.exe --check-update` to force the window
 open and check even when "start directly" is enabled. Upgrade logs go to `logs\launcher-update.log`.
-Self-update never overwrites Git source checkouts (`.git` present) or RecompLauncher-managed installs
-(RecompLauncher updates those itself), and `--prepare` never performs network update checks. Unzipping a
-new release over an old one manually still works; launchers from older releases need one manual upgrade
-first to get the self-update button.
+Self-update never overwrites Git source checkouts (`.git` present) or RecompLauncher-managed copies.
+A RecompLauncher install is recognised both from `RECOMPLAUNCHER` environment variables when launched by
+it and persistently from RecompLauncher's `library.json` (`%APPDATA%\com.recomplauncher.app\library.json`,
+portable `<exe dir>\data\library.json` including running portable copies, or default `<SystemDrive>:\Recomp Library`
+fallback) and its `.recomplauncher-game-update` swap folder. So even if a RecompLauncher download is started
+by double-clicking `TokyoJungle.exe` directly (no RecompLauncher environment), it makes **zero** update network
+requests and only points you to RecompLauncher's **Updates** tab / game page (and update settings there), whose
+atomic swap updater records the new release tag and file hashes, keeps saves and settings, and re-runs `prepare`
+for the new tag (our `--prepare` also rebuilds when `engine\version.txt` differs from the launcher's commit).
+`--prepare` exits straight to the build before any update initialisation. Unzipping a new release over an old
+standalone copy manually still works; launchers from older releases need one manual upgrade first to get the
+self-update button.
 
 **With [RecompLauncher](https://recomplauncher.com):** `recomplauncher.json` points to
 `hiyochi/TokyoJungleAsia` and accepts either a disc **`.iso`** or an extracted game folder (or `PS3_GAME`)
