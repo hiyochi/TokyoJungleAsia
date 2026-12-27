@@ -238,7 +238,7 @@ class LauncherIsoCTest(unittest.TestCase):
                 str(ROOT / "tests" / "test_launcher_iso.c"),
                 "-o", str(exe),
                 "-luser32", "-lgdi32", "-lcomctl32", "-ldwmapi", "-lshell32",
-                "-lole32", "-lwindowscodecs", "-luuid",
+                "-lole32", "-lwindowscodecs", "-luuid", "-lwinhttp", "-lbcrypt",
             ]
             env_c = dict(os.environ)
             # Keep zig's caches on the same drive inside the workspace so sandboxed runs

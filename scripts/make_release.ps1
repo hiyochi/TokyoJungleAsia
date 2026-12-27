@@ -4,7 +4,9 @@
 #       -Packages <site-packages> -CMake <dir> -Ninja <ninja.exe> -FFmpeg <ffmpeg.exe>
 #
 # Makes dist\TokyoJungle-Recomp-<version>-Windows-x64.zip with, at the top:
-#   TokyoJungle.exe        the launcher (compiled here with zig, TJ_COMMIT = this commit)
+#   TokyoJungle.exe        the launcher (compiled here with zig, TJ_COMMIT = this commit,
+#                          TJ_VERSION = release tag)
+#   version.txt            the release tag (self-update comparison and rebuilt launchers)
 #   recomplauncher.json, LICENSE, THIRD-PARTY.txt
 #   source\tokyojungle\    this commit (git archive) and COMMIT
 #   source\ps3recomp\      ps3recomp at the pinned commit with the patches applied (.tj-patched)
@@ -29,6 +31,10 @@ param(
     [switch]$Test
 )
 $ErrorActionPreference = 'Stop'
+if ($Version -notlike 'v*') { $Version = "v$Version" }
+if ($Version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') {
+    throw "Invalid release version '$Version' (expected vMAJOR.MINOR.PATCH, optional -prerelease)"
+}
 $Repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 if (-not $Ps3recomp) { $Ps3recomp = Join-Path (Split-Path $Repo) 'ps3recomp' }
 $Dist = Join-Path $Repo 'dist'
@@ -111,12 +117,16 @@ if ($FFmpeg) { Copy-Item $FFmpeg (Join-Path $T 'ffmpeg.exe') }
 if (-not $env:ZIG_GLOBAL_CACHE_DIR) { $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $Dist 'zig-cache' }
 $zigLocalCache = Join-Path $env:TEMP ('tj-release-zig-local-' + [guid]::NewGuid().ToString('N'))
 $env:ZIG_LOCAL_CACHE_DIR = $zigLocalCache
-& (Join-Path $Zig 'zig.exe') cc -target x86_64-windows-gnu -O2 -municode '-Wl,--subsystem,windows' "-DTJ_COMMIT=$Head" `
+& (Join-Path $Zig 'zig.exe') cc -target x86_64-windows-gnu -O2 -municode '-Wl,--subsystem,windows' `
+    "-DTJ_COMMIT=$Head" "-DTJ_VERSION=$Version" `
     (Join-Path $Src 'tools\launcher\launcher.c') (Join-Path $Src 'tools\launcher\launcher.rc') `
-    -luser32 -lgdi32 -lcomctl32 -ldwmapi -lshell32 -lole32 -lwindowscodecs -luuid -o (Join-Path $Stage 'TokyoJungle.exe')
+    -luser32 -lgdi32 -lcomctl32 -ldwmapi -lshell32 -lole32 -lwindowscodecs -luuid -lwinhttp -lbcrypt `
+    -o (Join-Path $Stage 'TokyoJungle.exe')
 if ($LASTEXITCODE) { throw "zig cc (launcher) failed ($LASTEXITCODE)" }
 Remove-Item (Join-Path $Stage 'TokyoJungle.pdb') -ErrorAction SilentlyContinue   # zig's debug info
 
+# version.txt lets later rebuilt launchers keep their release tag (and self-update compare it).
+Set-Content -LiteralPath (Join-Path $Stage 'version.txt') -Value $Version -Encoding ASCII
 foreach ($f in 'recomplauncher.json', 'LICENSE') { Copy-Item (Join-Path $Src $f) $Stage }
 Get-Content -Raw (Join-Path $Stage 'recomplauncher.json') | ConvertFrom-Json | Out-Null   # must parse
 @"

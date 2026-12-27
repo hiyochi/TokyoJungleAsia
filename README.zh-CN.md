@@ -153,8 +153,18 @@ powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
 4. 点击 **Build the game** 并等待。首次构建约 **5–30 分钟**，窗口会显示当前步骤。完成后出现正常的
    [启动器窗口](#启动器)，选好分辨率点击 **Play** 即可。
 
-**更新版本：** 解压新版覆盖旧目录，或拉取新代码。`TokyoJungle.exe` 检测到代码提交号变化时会显示构建界面，点击
-**Build the game** 即可；存档和设置会保留。纯命令行玩家也可在 PowerShell 中直接运行 `.\TokyoJungle.exe -play` 按上次设置启动游戏。
+**更新版本（独立 Release 包内置检测更新与一键自升级）：** 启动器窗口显示时，`TokyoJungle.exe` 会在后台异步检查
+GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞游戏启动；在 `launcher.ini` 的 `[launcher]` 段设
+`check_updates=0` 可关闭自动检查）。发现更高的正式版本号后，底部 **检查更新** 按钮会变成绿色的 **立即升级**，上方状态行显示新版本号。
+点击确认后，启动器会下载官方发行 zip、按官方 `SHA256SUMS.txt` 做 SHA-256 校验、解压到 `.build\` 暂存目录，再只替换发行包管理的条目
+（`source`、`tools`、`TokyoJungle.exe`、`recomplauncher.json`、`LICENSE`、`THIRD-PARTY.txt`、`version.txt`，任一步失败自动回滚已替换文件），
+完成后自动重启新版启动器。升级过程有进度窗口，下载、校验和解压阶段可随时取消。存档（`engine\savedata`）、`launcher.ini`、
+`controls.ini`、着色器缓存、`gamedata\`（已解包 ISO）、玩家的 `.iso` / `.rap` 文件和 `.build` 缓存都不会被动。重启后新启动器会发现
+`engine` 由旧提交构建而进入构建页，点击 **Build the game（构建游戏）** 重建即可，存档和设置保留。开启了“下次直接启动”的玩家可运行
+`TokyoJungle.exe --check-update` 强制打开窗口并立即检查更新，也可在窗口中随时点击 **检查更新** 手动检查。升级日志写入 `logs\launcher-update.log`。
+自升级只针对手动解压的独立 Release 包：带 `.git` 的 Git 源码目录、由 RecompLauncher 托管的安装（由 RecompLauncher 自己更新）以及 `--prepare`
+无窗口模式都不会覆盖升级。老版本启动器（尚不包含此功能）需要先手动解压新版覆盖一次；之后的新版本即可在界面内一键自升级。Git 源码目录仍用 `git pull` 更新。
+纯命令行玩家也可运行 `.\TokyoJungle.exe -play` 按上次设置直接启动游戏。
 
 **通过 [RecompLauncher](https://recomplauncher.com)：** 本 Fork 的 `recomplauncher.json` 声明仓库为 `hiyochi/TokyoJungleAsia`，`game` 输入支持直接选 **`.iso` 光盘镜像**或已解包的游戏目录 / `PS3_GAME`（RecompLauncher 侧检查 ISO 根目录的 `PS3_DISC.SFB`、文件夹的 `USRDIR/EBOOT.BIN` 与 Title ID），`.rap` 为可选项且亚版完全不需要。它会调用同一套构建流程（`TokyoJungle.exe --prepare --game=…`；ISO 自动解到安装目录的 `gamedata\` 并写入 `launcher.ini`，之后 RecompLauncher 点 Play 传 `--game=<iso>` 也会自动定位到已解包目录直接启动，默认跳过启动器设置窗口——想要窗口改分辨率/语言可在 RecompLauncher 设置里把 *Settings Window* 设为 *Show*）。需要注意：RecompLauncher 官方商店里列出的“Tokyo Jungle Recomp”条目若默认指向上游 `sumeriangod` 仓库，在线拉取的仍是仅支持美/欧版的上游代码——请选用指向本 Fork 的条目，或直接使用本 Fork 的一键 Release 包。
 
@@ -189,12 +199,13 @@ powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
 | **Skip the intro（跳过开场）** | 直接进入标题画面，跳过 logo 和片头动画；游戏内 **F1** 菜单也有此项。 |
 | **Start the game directly next time（下次直接启动游戏）** | 跳过启动器窗口。启动时按住 **Shift** 可再次显示该窗口。 |
 | **Saves** · **Logs** | **Saves（存档）** 打开存档目录（`engine\savedata`）；**Logs（日志）** 在启动器内置日志界面直接查看上次运行日志（默认 `logs\stdout.log`，可切换 `build.log` / `stderr.log` 标签，也可点“打开目录”用资源管理器打开 `logs\`）。 |
+| **Updates（检查更新 / 立即升级）** | 检查 GitHub 是否有更新的正式版；有新版本时变为绿色 **立即升级**，经 SHA-256 校验后一键自升级独立 Release 包（见上文“更新版本”）。 |
 
 窗口内按 Enter 开始游戏，Esc 退出，Tab 切换按钮焦点。
 
 **启动器界面语言（中文 / 英文）**：简体中文版 Windows 上默认显示简体中文界面（如 `开始游戏`、`构建游戏`、`游戏 ISO 或目录`），其他语言 Windows 上默认显示英文界面（`Play`、`Build the game`、`Game ISO or folder`）。这与游戏内的 **Language**（文本显示语言）相互独立。想手动切换启动器界面语言，在 `launcher.ini` 的 `[launcher]` 段加 `ui_lang=zh`（中文）或 `ui_lang=en`（英文），默认是 `ui_lang=auto`（跟随系统）；也可临时设置环境变量 `TJ_UI_LANG=zh` 或 `TJ_UI_LANG=en`（优先级高于 `launcher.ini`）。修改后重开启动器生效。RecompLauncher 自身的安装界面文字仍由 `recomplauncher.json` 决定（英文），不受此项影响。
 
-命令行参数（方便做 Steam 快捷方式）：`-play` 按已保存设置直接启动，`-2k` 强制 2560×1440，`-4k` 强制 3840×2160 全屏（需 4K 显示器），`-fullscreen` 强制全屏。
+命令行参数（方便做 Steam 快捷方式）：`-play` 按已保存设置直接启动，`-2k` 强制 2560×1440，`-4k` 强制 3840×2160 全屏（需 4K 显示器），`-fullscreen` 强制全屏，`--check-update` 强制打开启动器窗口并立即检查版本更新。
 
 ### 分辨率与抗锯齿
 

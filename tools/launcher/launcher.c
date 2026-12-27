@@ -31,6 +31,15 @@
  * source\ and tools\.
  *   --rebuild         builds again from scratch (the setup screen, then -Rebuild)
  *
+ * Release self-update (standalone release zips only, not git checkouts or RecompLauncher):
+ *   When the window is shown, checks GitHub Releases in the background (unless [launcher]
+ *   check_updates=0 in launcher.ini). A newer tag turns the Updates button into Update now.
+ *   Downloads the release zip, verifies SHA256SUMS.txt with SHA-256, unpacks to .build\
+ *   staging, replaces only release-managed files/dirs with rollback on failure, and restarts
+ *   this launcher; saves, settings, engine\, gamedata\ and .iso/.rap files stay. The game is
+ *   rebuilt on next start when its version changed. --check-update opens the window and checks
+ *   immediately (even with dont_ask=1 / -play). Logs go to logs\launcher-update.log.
+ *
  * For RecompLauncher (recomplauncher.json), only used when passed:
  *   --game <folder>   the extracted game folder or a .iso file, anywhere (instead of
  *                     [paths] game=); also --game=<path>
@@ -54,6 +63,9 @@
 #include <shobjidl.h>
 #include <shlobj.h>
 #include <richedit.h>
+#include <winhttp.h>
+#include <bcrypt.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,8 +80,10 @@ enum { ID_RES_720 = 101, ID_RES_2K, ID_RES_4K, ID_WINDOWED, ID_FULLSCREEN, ID_LA
        /* built-in live log view (replaces opening build.log in an external editor) */
        ID_LOG_BACK, ID_LOG_TAB_BUILD, ID_LOG_TAB_STDOUT, ID_LOG_TAB_STDERR,
        ID_LOG_LATEST, ID_LOG_FOLDER, ID_LOG_EDIT, ID_LOG_INFO,
+       ID_UPDATE,
        ID_LAST };
 #define ID_TIMER_LOG 2
+#define ID_TIMER_UPD 3
 
 typedef struct {
     int scale;       /* 1: 1280x720, 2: 2560x1440, 3: 3840x2160 (full screen on a 4K monitor) */
@@ -158,6 +172,36 @@ static const char g_commit[] = TJ_STR(TJ_COMMIT);
 #else
 static const char g_commit[] = "";
 #endif
+#ifdef TJ_VERSION
+static const char g_build_version[] = TJ_STR(TJ_VERSION);
+#else
+static const char g_build_version[] = "";
+#endif
+
+/* Release self-update state (independent of g_update, which is the engine rebuild flag). */
+#define UPDATE_REPO "hiyochi/TokyoJungleAsia"
+#define UPDATE_API_URL L"https://api.github.com/repos/" L"hiyochi/TokyoJungleAsia" L"/releases/latest"
+#define WM_UPDATE_CHECKED  (WM_APP + 10)  /* lp: malloc'd UpdateCheckResult */
+#define WM_UPDATE_PROGRESS (WM_APP + 11)  /* wp: 0..100 or -1 marquee, lp: malloc'd text */
+#define WM_UPDATE_DONE     (WM_APP + 12)  /* lp: malloc'd UpdateDoneResult */
+static char g_version[64];           /* release tag, e.g. "v0.1.1"; "" for unlabelled dev builds */
+static int g_update_supported;       /* standalone release bundle, not source/RecompLauncher */
+static volatile LONG g_upd_checking;
+static int g_upd_available;
+static char g_upd_tag[64];
+static wchar_t g_upd_tag_w[64];
+static wchar_t g_upd_status[512];
+static int g_upd_status_style;   /* 0: dim info, 1: update available accent, 2: error */
+static int g_y_update_info;
+static HWND g_main_hwnd, g_upd_wnd;
+static int g_upd_pct, g_upd_marquee_pos, g_upd_applying, g_update_restarted;
+static wchar_t g_upd_progress_text[512];
+static HANDLE g_upd_cancel_event;
+static wchar_t g_upd_stage_dir[MAXP];
+static wchar_t g_upd_relaunch[MAXP + 4 * MAXP];
+static int g_force_update_check;     /* --check-update: show the window and check once */
+static int g_auto_update_started;
+static const wchar_t* g_arg_game_opt; /* --game from the command line, kept for relaunch */
 
 /* The bootstrap (it used to be BUILD.bat). From the release zip: source\tokyojungle's build
  * script with the zip's tools\ (-Bundled). Otherwise: Git, this launcher's version of the
@@ -281,6 +325,1240 @@ static void save_settings(void) {
     }
 }
 
+/* ---- launcher release self-update: pure helpers and Win32 primitives ------- */
+
+static int path_join_cap(wchar_t* out, size_t cap, const wchar_t* a, const wchar_t* b) {
+    const size_t la = wcslen(a), lb = wcslen(b);
+    const int sep = la > 0 && a[la - 1] != L'\\' && a[la - 1] != L'/';
+    if (la + (size_t)sep + lb + 1 > cap) return 0;
+    memcpy(out, a, la * sizeof(wchar_t));
+    size_t p = la;
+    if (sep) out[p++] = L'\\';
+    memcpy(out + p, b, (lb + 1) * sizeof(wchar_t));
+    return 1;
+}
+
+static int path_is_file(const wchar_t* p) {
+    DWORD a = GetFileAttributesW(p);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int path_is_dir(const wchar_t* p) {
+    DWORD a = GetFileAttributesW(p);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+static int make_dirs_w(const wchar_t* dir) {
+    if (!dir || !dir[0]) return 0;
+    if (path_is_dir(dir)) return 1;
+    wchar_t tmp[MAXP];
+    if (wcslen(dir) >= MAXP) return 0;
+    wcscpy(tmp, dir);
+    strip_trailing_slashes(tmp);
+    wchar_t* slash = wcsrchr(tmp, L'\\');
+    if (slash && slash > tmp + 2) {
+        *slash = 0;
+        if (!make_dirs_w(tmp)) return 0;
+    }
+    return CreateDirectoryW(dir, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
+}
+
+/* Best-effort tree removal; never follows junctions/symlinks. */
+static void remove_tree_w(const wchar_t* path) {
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES) return;
+    if (a & FILE_ATTRIBUTE_REPARSE_POINT) {
+        if (a & FILE_ATTRIBUTE_DIRECTORY) RemoveDirectoryW(path);
+        else DeleteFileW(path);
+        return;
+    }
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) { DeleteFileW(path); return; }
+    wchar_t pattern[MAXP], child[MAXP];
+    WIN32_FIND_DATAW fd;
+    if (!path_join_cap(pattern, MAXP, path, L"*")) return;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            if (!path_join_cap(child, MAXP, path, fd.cFileName)) continue;
+            remove_tree_w(child);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(path);
+}
+
+static int env_nonempty(const wchar_t* name) {
+    wchar_t v[64];
+    DWORD n = GetEnvironmentVariableW(name, v, 64);
+    return n > 0 && n < 64;
+}
+
+/* Self-update only overwrites an unpacked standalone release bundle. RecompLauncher has its
+ * own release updater (and sets RECOMPLAUNCHER / RECOMPLAUNCHER_MODE); a git checkout belongs
+ * to Git. Both must never be replaced by a zip overlay. */
+static int update_can_self_update(const wchar_t* root) {
+    wchar_t v[8], p[MAXP];
+    DWORD n = GetEnvironmentVariableW(L"RECOMPLAUNCHER", v, 8);
+    if (n == 1 && v[0] == L'1') return 0;
+    if (env_nonempty(L"RECOMPLAUNCHER_MODE") || env_nonempty(L"RECOMPLAUNCHER_DATA")) return 0;
+    if (!path_join_cap(p, MAXP, root, L".git")) return 0;
+    if (exists(p)) return 0;
+    if (!path_join_cap(p, MAXP, root, L"source\\tokyojungle\\scripts\\tj_build_all.ps1") || !path_is_file(p)) return 0;
+    if (!path_join_cap(p, MAXP, root, L"source\\ps3recomp") || !path_is_dir(p)) return 0;
+    if (!path_join_cap(p, MAXP, root, L"tools\\zig\\zig.exe") || !path_is_file(p)) return 0;
+    return 1;
+}
+
+static int ascii_is_digit(char c) { return c >= '0' && c <= '9'; }
+static int ascii_is_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static int ascii_is_hex(char c) {
+    return ascii_is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+static int hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return 0;
+}
+
+/* Release tags go into URLs and version.txt: allow only safe ASCII identifier characters. */
+static int update_valid_tag(const char* s) {
+    if (!s) return 0;
+    const size_t n = strlen(s);
+    if (!n || n >= 64 || s[0] == '.' || s[0] == '-' || s[0] == '_') return 0;
+    int has_digit = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (ascii_is_digit(c)) has_digit = 1;
+        else if (!ascii_is_alpha(c) && c != '.' && c != '_' && c != '-' && c != '+') return 0;
+    }
+    return has_digit && !strstr(s, "..");
+}
+
+static const char* skip_v(const char* s) {
+    return (s[0] == 'v' || s[0] == 'V') ? s + 1 : s;
+}
+
+/* Compare numeric dot-separated core segments (missing segments count as 0). */
+static int compare_core_nums(const char* a, const char* ae, const char* b, const char* be) {
+    const char *pa = a, *pb = b;
+    while (pa < ae || pb < be) {
+        const char *qa = pa, *qb = pb;
+        while (qa < ae && *qa != '.') qa++;
+        while (qb < be && *qb != '.') qb++;
+        for (const char* q = pa; q < qa; q++) if (!ascii_is_digit(*q)) return 0;
+        for (const char* q = pb; q < qb; q++) if (!ascii_is_digit(*q)) return 0;
+        const char *za = pa, *zb = pb;
+        while (za < qa && *za == '0') za++;
+        while (zb < qb && *zb == '0') zb++;
+        const size_t la = (size_t)(qa - za), lb = (size_t)(qb - zb);
+        if (la != lb) return la < lb ? -1 : 1;
+        const int c = la ? memcmp(za, zb, la) : 0;
+        if (c) return c < 0 ? -1 : 1;
+        pa = qa < ae ? qa + 1 : ae;
+        pb = qb < be ? qb + 1 : be;
+    }
+    return 0;
+}
+
+/* Semver-ish release tag comparison: returns >0 when a is newer than b, 0 equal, <0 older.
+ * Leading v is optional; +build metadata is ignored; a prerelease sorts before its release. */
+static int update_compare_versions(const char* a, const char* b) {
+    if (!a || !b) return 0;
+    a = skip_v(a);
+    b = skip_v(b);
+    const char *ae = a, *be = b;
+    while (*ae && *ae != '-' && *ae != '+') ae++;
+    while (*be && *be != '-' && *be != '+') be++;
+    const int core = compare_core_nums(a, ae, b, be);
+    if (core) return core;
+    const char *ap = NULL, *ape = NULL, *bp = NULL, *bpe = NULL;
+    if (*ae == '-') { ap = ae + 1; ape = ap; while (*ape && *ape != '+') ape++; }
+    if (*be == '-') { bp = be + 1; bpe = bp; while (*bpe && *bpe != '+') bpe++; }
+    if (ap && bp && ap == ape) ap = NULL;   /* empty '-' suffix: treat as release */
+    if (bp && bp == bpe) bp = NULL;
+    if (!ap && !bp) return 0;
+    if (!ap) return 1;
+    if (!bp) return -1;
+    for (;;) {
+        const char *qa = ap, *qb = bp;
+        while (qa < ape && *qa != '.') qa++;
+        while (qb < bpe && *qb != '.') qb++;
+        int na = qa > ap, nb = qb > bp;
+        for (const char* q = ap; q < qa && na; q++) if (!ascii_is_digit(*q)) na = 0;
+        for (const char* q = bp; q < qb && nb; q++) if (!ascii_is_digit(*q)) nb = 0;
+        int c = 0;
+        if (na && nb) {
+            const char *za = ap, *zb = bp;
+            while (za < qa && *za == '0') za++;
+            while (zb < qb && *zb == '0') zb++;
+            if (qa - za != qb - zb) c = (qa - za < qb - zb) ? -1 : 1;
+            else c = qa > za ? memcmp(za, zb, (size_t)(qa - za)) : 0;
+        } else if (na != nb) {
+            c = na ? -1 : 1;   /* numeric identifiers sort before alphanumeric ones */
+        } else {
+            const size_t la = (size_t)(qa - ap), lb = (size_t)(qb - bp), m = la < lb ? la : lb;
+            c = m ? memcmp(ap, bp, m) : 0;
+            if (!c && la != lb) c = la < lb ? -1 : 1;
+        }
+        if (c) return c < 0 ? -1 : 1;
+        const int more_a = qa < ape, more_b = qb < bpe;
+        if (!more_a || !more_b) return more_a ? 1 : more_b ? -1 : 0;
+        ap = qa + 1; bp = qb + 1;
+    }
+}
+
+/* Find "<64 hex>  <filename>" (or " *<filename>") in SHA256SUMS.txt. Returns 1 on match. */
+static int update_parse_sha256_sums(const char* data, size_t len, const char* filename, char out[65]) {
+    if (!data || !filename || !filename[0]) return 0;
+    size_t pos = 0;
+    while (pos < len) {
+        size_t end = pos;
+        while (end < len && data[end] != '\n') end++;
+        size_t le = end;
+        while (le > pos && (data[le - 1] == '\r' || data[le - 1] == ' ' || data[le - 1] == '\t')) le--;
+        size_t p = pos;
+        while (p < le && (data[p] == ' ' || data[p] == '\t')) p++;
+        if (le - p >= 65) {
+            size_t h = p;
+            while (h < le && h - p < 64 && ascii_is_hex(data[h])) h++;
+            if (h - p == 64 && h < le && (data[h] == ' ' || data[h] == '\t')) {
+                while (h < le && (data[h] == ' ' || data[h] == '\t')) h++;
+                if (h < le && data[h] == '*') h++;
+                if (le - h == strlen(filename) && !memcmp(data + h, filename, le - h)) {
+                    for (int i = 0; i < 64; i++) {
+                        char c = data[p + i];
+                        out[i] = (c >= 'A' && c <= 'F') ? (char)(c - 'A' + 'a') : c;
+                    }
+                    out[64] = 0;
+                    return 1;
+                }
+            }
+        }
+        pos = end < len ? end + 1 : len;
+    }
+    return 0;
+}
+
+typedef struct {
+    char tag[64];
+    char zip_url[1024];
+    char sums_url[1024];
+    char page_url[1024];
+    int draft, prerelease;
+} UpdateRelease;
+
+/* Small bounds-checked JSON scanner: enough to read GitHub's release object without a
+ * third-party dependency. Unknown values are skipped recursively (depth-capped). */
+typedef struct { const char* p; const char* end; } JsonCur;
+
+static void js_ws(JsonCur* c) {
+    while (c->p < c->end && (*c->p == ' ' || *c->p == '\t' || *c->p == '\r' || *c->p == '\n')) c->p++;
+}
+
+static int js_hex4(JsonCur* c, unsigned* out) {
+    if (c->end - c->p < 4) return 0;
+    unsigned v = 0;
+    for (int i = 0; i < 4; i++) {
+        char ch = c->p[i];
+        if (!ascii_is_hex(ch)) return 0;
+        v = (v << 4) | (unsigned)hex_value(ch);
+    }
+    c->p += 4;
+    *out = v;
+    return 1;
+}
+
+static void js_putc(char* out, size_t cap, size_t* n, char ch) {
+    if (out && cap > 1 && *n < cap - 1) out[*n] = ch;
+    (*n)++;
+}
+
+static int js_string(JsonCur* c, char* out, size_t cap) {
+    js_ws(c);
+    if (c->p >= c->end || *c->p != '"') return 0;
+    c->p++;
+    size_t n = 0;
+    while (c->p < c->end) {
+        unsigned char ch = (unsigned char)*c->p++;
+        if (ch == '"') {
+            if (out && cap) out[n < cap ? n : cap - 1] = 0;
+            return 1;
+        }
+        if (ch < 0x20) return 0;
+        if (ch != '\\') { js_putc(out, cap, &n, (char)ch); continue; }
+        if (c->p >= c->end) return 0;
+        char e = *c->p++;
+        switch (e) {
+        case '"': case '\\': case '/': js_putc(out, cap, &n, e); break;
+        case 'b': js_putc(out, cap, &n, '\b'); break;
+        case 'f': js_putc(out, cap, &n, '\f'); break;
+        case 'n': js_putc(out, cap, &n, '\n'); break;
+        case 'r': js_putc(out, cap, &n, '\r'); break;
+        case 't': js_putc(out, cap, &n, '\t'); break;
+        case 'u': {
+            unsigned u;
+            if (!js_hex4(c, &u)) return 0;
+            if (u >= 0xD800 && u <= 0xDBFF && c->end - c->p >= 6 &&
+                c->p[0] == '\\' && c->p[1] == 'u') {
+                c->p += 2;
+                unsigned lo;
+                if (!js_hex4(c, &lo) || lo < 0xDC00 || lo > 0xDFFF) return 0;
+                u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+            }
+            if (u < 0x80) js_putc(out, cap, &n, (char)u);
+            else if (u < 0x800) {
+                js_putc(out, cap, &n, (char)(0xC0 | (u >> 6)));
+                js_putc(out, cap, &n, (char)(0x80 | (u & 0x3F)));
+            } else if (u < 0x10000) {
+                js_putc(out, cap, &n, (char)(0xE0 | (u >> 12)));
+                js_putc(out, cap, &n, (char)(0x80 | ((u >> 6) & 0x3F)));
+                js_putc(out, cap, &n, (char)(0x80 | (u & 0x3F)));
+            } else {
+                js_putc(out, cap, &n, (char)(0xF0 | (u >> 18)));
+                js_putc(out, cap, &n, (char)(0x80 | ((u >> 12) & 0x3F)));
+                js_putc(out, cap, &n, (char)(0x80 | ((u >> 6) & 0x3F)));
+                js_putc(out, cap, &n, (char)(0x80 | (u & 0x3F)));
+            }
+            break;
+        }
+        default: return 0;
+        }
+    }
+    return 0;
+}
+
+static int js_skip_value(JsonCur* c, int depth) {
+    if (depth > 64) return 0;
+    js_ws(c);
+    if (c->p >= c->end) return 0;
+    char ch = *c->p;
+    if (ch == '"') return js_string(c, NULL, 0);
+    if (ch == '{') {
+        c->p++;
+        js_ws(c);
+        if (c->p < c->end && *c->p == '}') { c->p++; return 1; }
+        for (;;) {
+            if (!js_string(c, NULL, 0)) return 0;
+            js_ws(c);
+            if (c->p >= c->end || *c->p != ':') return 0;
+            c->p++;
+            if (!js_skip_value(c, depth + 1)) return 0;
+            js_ws(c);
+            if (c->p < c->end && *c->p == ',') { c->p++; continue; }
+            if (c->p < c->end && *c->p == '}') { c->p++; return 1; }
+            return 0;
+        }
+    }
+    if (ch == '[') {
+        c->p++;
+        js_ws(c);
+        if (c->p < c->end && *c->p == ']') { c->p++; return 1; }
+        for (;;) {
+            if (!js_skip_value(c, depth + 1)) return 0;
+            js_ws(c);
+            if (c->p < c->end && *c->p == ',') { c->p++; continue; }
+            if (c->p < c->end && *c->p == ']') { c->p++; return 1; }
+            return 0;
+        }
+    }
+    if (c->end - c->p >= 4 && !memcmp(c->p, "true", 4)) { c->p += 4; return 1; }
+    if (c->end - c->p >= 5 && !memcmp(c->p, "false", 5)) { c->p += 5; return 1; }
+    if (c->end - c->p >= 4 && !memcmp(c->p, "null", 4)) { c->p += 4; return 1; }
+    const char* start = c->p;
+    while (c->p < c->end && *c->p && strchr("-+0123456789.eE", *c->p)) c->p++;
+    return c->p > start;
+}
+
+/* Position *out at the value of a top-level member of object [data, data+len). */
+static int js_top_find(const char* data, size_t len, const char* key, JsonCur* out) {
+    JsonCur c = { data, data + len };
+    js_ws(&c);
+    if (c.p >= c.end || *c.p != '{') return 0;
+    c.p++;
+    for (;;) {
+        js_ws(&c);
+        if (c.p >= c.end || *c.p == '}') return 0;
+        char k[128];
+        if (!js_string(&c, k, sizeof k)) return 0;
+        js_ws(&c);
+        if (c.p >= c.end || *c.p != ':') return 0;
+        c.p++;
+        js_ws(&c);
+        if (!strcmp(k, key)) { *out = c; return 1; }
+        if (!js_skip_value(&c, 0)) return 0;
+        js_ws(&c);
+        if (c.p < c.end && *c.p == ',') { c.p++; continue; }
+        return 0;
+    }
+}
+
+static int js_member_string(const char* data, size_t len, const char* key, char* out, size_t cap) {
+    JsonCur v;
+    if (!js_top_find(data, len, key, &v)) return 0;
+    return js_string(&v, out, cap);
+}
+
+static int js_member_bool(const char* data, size_t len, const char* key, int* out) {
+    JsonCur v;
+    if (!js_top_find(data, len, key, &v)) return 0;
+    js_ws(&v);
+    if (v.end - v.p >= 4 && !memcmp(v.p, "true", 4)) { *out = 1; return 1; }
+    if (v.end - v.p >= 5 && !memcmp(v.p, "false", 5)) { *out = 0; return 1; }
+    return 0;
+}
+
+static int json_https_or_local_url(const char* url, size_t cap) {
+    (void)cap;
+    if (!url || strncmp(url, "https://", 8) != 0) {
+        /* Cleartext URLs are accepted by the parser only for loopback integration tests;
+         * runtime URL policy still enforces TJ_UPDATE_ALLOW_LOCAL_HTTP. */
+        if (!url || (strncmp(url, "http://127.0.0.1", 16) && strncmp(url, "http://localhost", 16)))
+            return 0;
+    }
+    for (const char* p = url; *p; p++)
+        if ((unsigned char)*p < 0x20 || *p == '\\' || *p == '"') return 0;
+    return 1;
+}
+
+/* Parse GitHub's /releases/latest response and locate the release zip + SHA256SUMS assets. */
+static int update_parse_release_json(const char* data, size_t len, UpdateRelease* out) {
+    if (!data || !out || !len || len > 4u * 1024u * 1024u) return 0;
+    memset(out, 0, sizeof *out);
+    if (!js_member_string(data, len, "tag_name", out->tag, sizeof out->tag) ||
+        !update_valid_tag(out->tag)) return 0;
+    /* draft / prerelease are optional in synthetic test payloads; default to 0. */
+    if (!js_member_bool(data, len, "draft", &out->draft)) out->draft = 0;
+    if (!js_member_bool(data, len, "prerelease", &out->prerelease)) out->prerelease = 0;
+    (void)js_member_string(data, len, "html_url", out->page_url, sizeof out->page_url);
+
+    char want_zip[160], name[160], url[1024];
+    snprintf(want_zip, sizeof want_zip, "TokyoJungle-Recomp-%s-Windows-x64.zip", out->tag);
+    JsonCur arr;
+    if (!js_top_find(data, len, "assets", &arr)) return 0;
+    js_ws(&arr);
+    if (arr.p >= arr.end || *arr.p != '[') return 0;
+    arr.p++;
+    for (;;) {
+        js_ws(&arr);
+        if (arr.p < arr.end && *arr.p == ']') break;
+        if (arr.p >= arr.end || *arr.p != '{') return 0;
+        const char* obj_start = arr.p;
+        if (!js_skip_value(&arr, 1)) return 0;
+        const size_t obj_len = (size_t)(arr.p - obj_start);
+        name[0] = url[0] = 0;
+        if (js_member_string(obj_start, obj_len, "name", name, sizeof name) &&
+            js_member_string(obj_start, obj_len, "browser_download_url", url, sizeof url) &&
+            json_https_or_local_url(url, sizeof url)) {
+            if (!strcmp(name, want_zip) && !out->zip_url[0]) {
+                strncpy(out->zip_url, url, sizeof out->zip_url - 1);
+                out->zip_url[sizeof out->zip_url - 1] = 0;
+            } else if (!strcmp(name, "SHA256SUMS.txt") && !out->sums_url[0]) {
+                strncpy(out->sums_url, url, sizeof out->sums_url - 1);
+                out->sums_url[sizeof out->sums_url - 1] = 0;
+            }
+        }
+        js_ws(&arr);
+        if (arr.p < arr.end && *arr.p == ',') { arr.p++; continue; }
+        if (arr.p < arr.end && *arr.p == ']') break;
+        return 0;
+    }
+    return out->zip_url[0] != 0 && out->sums_url[0] != 0;
+}
+
+static void update_log_line(const wchar_t* fmt, ...) {
+    wchar_t dir[MAXP], path[MAXP], body[1800], line[2048];
+    if (!path_join_cap(dir, MAXP, g_base, L"logs")) return;
+    make_dirs_w(dir);
+    if (!path_join_cap(path, MAXP, dir, L"launcher-update.log")) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vswprintf(body, 1800, fmt, ap);
+    va_end(ap);
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    swprintf(line, 2048, L"[%04u-%02u-%02u %02u:%02u:%02u] %ls\r\n",
+             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, body);
+    HANDLE f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    int ulen = WideCharToMultiByte(CP_UTF8, 0, line, -1, NULL, 0, NULL, NULL);
+    if (ulen > 1) {
+        char* u = (char*)malloc((size_t)ulen);
+        if (u) {
+            int got = WideCharToMultiByte(CP_UTF8, 0, line, -1, u, ulen, NULL, NULL);
+            DWORD w = 0;
+            if (got > 1) WriteFile(f, u, (DWORD)(got - 1), &w, NULL);
+            free(u);
+        }
+    }
+    CloseHandle(f);
+}
+
+static void set_err_win(wchar_t* err, size_t cap, const wchar_t* what, DWORD code) {
+    if (err && cap) swprintf(err, cap, L"%ls (error %lu)", what, (unsigned long)code);
+}
+
+static void set_err_text(wchar_t* err, size_t cap, const wchar_t* text) {
+    if (err && cap) {
+        wcsncpy(err, text ? text : L"", cap - 1);
+        err[cap - 1] = 0;
+    }
+}
+
+static int local_http_allowed(void) {
+    wchar_t v[16] = L"";
+    GetEnvironmentVariableW(L"TJ_UPDATE_ALLOW_LOCAL_HTTP", v, 16);
+    return !_wcsicmp(v, L"1") || !_wcsicmp(v, L"true");
+}
+
+static int is_loopback_host(const wchar_t* host) {
+    return !_wcsicmp(host, L"127.0.0.1") || !_wcsicmp(host, L"localhost") ||
+           !_wcsicmp(host, L"::1") || !_wcsicmp(host, L"[::1]");
+}
+
+static int narrow_loopback_http(const char* url) {
+    return !strncmp(url, "http://127.0.0.1:", 17) || !strncmp(url, "http://127.0.0.1/", 17) ||
+           !strncmp(url, "http://localhost:", 17) || !strncmp(url, "http://localhost/", 17) ||
+           !strncmp(url, "http://[::1]:", 13) || !strncmp(url, "http://[::1]/", 13);
+}
+
+static int release_asset_url_allowed(const char* url) {
+    if (!strncmp(url, "https://github.com/", 19)) return 1;
+    return local_http_allowed() && narrow_loopback_http(url);
+}
+
+/* Crack a URL and enforce HTTPS everywhere except loopback HTTP for explicit local tests. */
+static int crack_update_url(const wchar_t* url, URL_COMPONENTSW* uc,
+                           wchar_t* host, DWORD host_cap,
+                           wchar_t* path, DWORD path_cap,
+                           wchar_t* extra, DWORD extra_cap,
+                           DWORD* flags, wchar_t* err, size_t err_cap) {
+    memset(uc, 0, sizeof *uc);
+    host[0] = path[0] = extra[0] = 0;
+    uc->dwStructSize = sizeof *uc;
+    uc->lpszHostName = host; uc->dwHostNameLength = host_cap;
+    uc->lpszUrlPath = path; uc->dwUrlPathLength = path_cap;
+    uc->lpszExtraInfo = extra; uc->dwExtraInfoLength = extra_cap;
+    if (!WinHttpCrackUrl(url, 0, 0, uc)) {
+        set_err_win(err, err_cap, L"Invalid URL", GetLastError());
+        return 0;
+    }
+    if (uc->nScheme == INTERNET_SCHEME_HTTPS) {
+        *flags = WINHTTP_FLAG_SECURE;
+        return 1;
+    }
+    if (uc->nScheme == INTERNET_SCHEME_HTTP && is_loopback_host(host) && local_http_allowed()) {
+        *flags = 0;
+        return 1;
+    }
+    set_err_text(err, err_cap, L"Refusing non-HTTPS download URL");
+    return 0;
+}
+
+typedef void (*HttpProgressFn)(uint64_t done, uint64_t total, void* ctx);
+
+/* GET a URL into a malloc'd memory buffer (file_out == NULL) or a file on disk.
+ * Returns 1 on success, 0 on error, -1 on cancel. */
+static int http_get(const wchar_t* url, const wchar_t* file_out, size_t max_mem,
+                    unsigned char** mem_out, size_t* mem_len, HANDLE cancel_event,
+                    HttpProgressFn on_progress, void* progress_ctx,
+                    wchar_t* err, size_t err_cap) {
+    int rc = 0;
+    HINTERNET hSession = NULL, hConnect = NULL, hReq = NULL;
+    HANDLE out_file = INVALID_HANDLE_VALUE;
+    unsigned char* mem = NULL;
+    size_t mem_cap = 0, mem_used = 0;
+    wchar_t cur_url[4096];
+    wcsncpy(cur_url, url, 4095);
+    cur_url[4095] = 0;
+
+    hSession = WinHttpOpen(L"TokyoJungle-Recomp-Launcher/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) {
+        set_err_win(err, err_cap, L"WinHttpOpen failed", GetLastError());
+        return 0;
+    }
+    /* Resolve/connect/send 15s, receive 30s of inactivity (a 220 MB download may run long). */
+    WinHttpSetTimeouts(hSession, 15000, 15000, 15000, 30000);
+    DWORD disable_redirects = WINHTTP_DISABLE_REDIRECTS;
+    WinHttpSetOption(hSession, WINHTTP_OPTION_DISABLE_FEATURE, &disable_redirects, sizeof disable_redirects);
+
+    for (int redirect = 0; redirect < 6; redirect++) {
+        URL_COMPONENTSW uc;
+        wchar_t host[256], path[2048], extra[2048], req_path[4096];
+        DWORD rflags = 0;
+        if (!crack_update_url(cur_url, &uc, host, 256, path, 2048, extra, 2048,
+                              &rflags, err, err_cap)) goto done;
+        int n = swprintf(req_path, 4096, L"%ls%ls", path, extra);
+        if (n < 0 || n >= 4096) {
+            set_err_text(err, err_cap, L"URL path too long");
+            goto done;
+        }
+        hConnect = WinHttpConnect(hSession, host, uc.nPort, 0);
+        if (!hConnect) {
+            set_err_win(err, err_cap, L"WinHttpConnect failed", GetLastError());
+            goto done;
+        }
+        hReq = WinHttpOpenRequest(hConnect, L"GET", req_path, NULL, WINHTTP_NO_REFERER,
+                                  WINHTTP_DEFAULT_ACCEPT_TYPES, rflags);
+        if (!hReq) {
+            set_err_win(err, err_cap, L"WinHttpOpenRequest failed", GetLastError());
+            goto done;
+        }
+        const wchar_t* headers = L"Accept: */*\r\nX-GitHub-Api-Version: 2022-11-28";
+        WinHttpAddRequestHeaders(hReq, headers, (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        if (!WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+            DWORD gle = GetLastError();
+            set_err_win(err, err_cap, L"Connecting to update server failed", gle);
+            goto done;
+        }
+        if (!WinHttpReceiveResponse(hReq, NULL)) {
+            DWORD gle = GetLastError();
+            set_err_win(err, err_cap, L"Waiting for update server response failed", gle);
+            goto done;
+        }
+        DWORD status = 0, status_sz = sizeof status;
+        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
+        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+            DWORD lsz = 0;
+            WinHttpQueryHeaders(hReq, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                                NULL, &lsz, WINHTTP_NO_HEADER_INDEX);
+            if (!lsz || lsz > 65536 || redirect == 5) {
+                set_err_text(err, err_cap, L"Invalid or excessive HTTP redirect from update server");
+                goto done;
+            }
+            wchar_t* loc = (wchar_t*)calloc(lsz / sizeof(wchar_t) + 8, sizeof(wchar_t));
+            if (!loc) { set_err_text(err, err_cap, L"Out of memory"); goto done; }
+            DWORD cap_bytes = lsz;
+            BOOL got_loc = WinHttpQueryHeaders(hReq, WINHTTP_QUERY_LOCATION,
+                                               WINHTTP_HEADER_NAME_BY_INDEX, loc, &cap_bytes,
+                                               WINHTTP_NO_HEADER_INDEX);
+            wchar_t next[4096];
+            int ok_next = 0;
+            if (got_loc && loc[0]) {
+                if (!_wcsnicmp(loc, L"https://", 8) || !_wcsnicmp(loc, L"http://", 7)) {
+                    wcsncpy(next, loc, 4095); next[4095] = 0; ok_next = wcslen(loc) < 4096;
+                } else if (loc[0] == L'/') {
+                    const wchar_t* scheme = rflags ? L"https" : L"http";
+                    const wchar_t* pre = wcschr(host, L':') && host[0] != L'[' ? L"[" : L"";
+                    const wchar_t* post = wcschr(host, L':') && host[0] != L'[' ? L"]" : L"";
+                    int m = swprintf(next, 4096, L"%ls://%ls%ls%ls:%u%ls", scheme, pre, host, post,
+                                     (unsigned)uc.nPort, loc);
+                    ok_next = m >= 0 && m < 4096;
+                }
+            }
+            free(loc);
+            if (!ok_next) {
+                set_err_text(err, err_cap, L"Could not resolve update server redirect");
+                goto done;
+            }
+            wcsncpy(cur_url, next, 4095);
+            cur_url[4095] = 0;
+            WinHttpCloseHandle(hReq); hReq = NULL;
+            WinHttpCloseHandle(hConnect); hConnect = NULL;
+            continue;
+        }
+        if (status != 200) {
+            if (err && err_cap) swprintf(err, err_cap, L"Update server returned HTTP %lu", (unsigned long)status);
+            goto done;
+        }
+
+        ULONGLONG total = 0;
+        wchar_t cl[64];
+        DWORD clsz = sizeof cl;
+        if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX,
+                                cl, &clsz, WINHTTP_NO_HEADER_INDEX)) {
+            cl[63] = 0;
+            total = _wcstoui64(cl, NULL, 10);
+        }
+        if (file_out) {
+            out_file = CreateFileW(file_out, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL, NULL);
+            if (out_file == INVALID_HANDLE_VALUE) {
+                set_err_win(err, err_cap, L"Could not write download to disk", GetLastError());
+                goto done;
+            }
+        } else {
+            mem_cap = total > 0 && total <= max_mem ? (size_t)total + 1 : 65536;
+            if (mem_cap > max_mem + 1) mem_cap = max_mem + 1;
+            mem = (unsigned char*)malloc(mem_cap);
+            if (!mem) { set_err_text(err, err_cap, L"Out of memory"); goto done; }
+        }
+
+        unsigned char buf[65536];
+        uint64_t done_bytes = 0;
+        for (;;) {
+            if (cancel_event && WaitForSingleObject(cancel_event, 0) == WAIT_OBJECT_0) {
+                rc = -1;
+                goto done;
+            }
+            DWORD got = 0;
+            if (!WinHttpReadData(hReq, buf, sizeof buf, &got)) {
+                DWORD gle = GetLastError();
+                if (cancel_event && WaitForSingleObject(cancel_event, 0) == WAIT_OBJECT_0) rc = -1;
+                else { set_err_win(err, err_cap, L"Download interrupted", gle); rc = 0; }
+                goto done;
+            }
+            if (!got) break;
+            if (file_out) {
+                DWORD wrote = 0;
+                if (!WriteFile(out_file, buf, got, &wrote, NULL) || wrote != got) {
+                    set_err_win(err, err_cap, L"Writing downloaded file failed", GetLastError());
+                    goto done;
+                }
+            } else {
+                if (mem_used + got > max_mem) {
+                    set_err_text(err, err_cap, L"Update response exceeded size limit");
+                    goto done;
+                }
+                if (mem_used + got + 1 > mem_cap) {
+                    size_t nc = mem_cap * 2;
+                    if (nc < mem_used + got + 1) nc = mem_used + got + 1;
+                    if (nc > max_mem + 1) nc = max_mem + 1;
+                    unsigned char* nm = (unsigned char*)realloc(mem, nc);
+                    if (!nm) { set_err_text(err, err_cap, L"Out of memory"); goto done; }
+                    mem = nm; mem_cap = nc;
+                }
+                memcpy(mem + mem_used, buf, got);
+                mem_used += got;
+                mem[mem_used] = 0;
+            }
+            done_bytes += got;
+            if (on_progress) on_progress(done_bytes, total, progress_ctx);
+        }
+        if (out_file != INVALID_HANDLE_VALUE) { CloseHandle(out_file); out_file = INVALID_HANDLE_VALUE; }
+        if (!file_out) {
+            if (mem_used + 1 > mem_cap) {
+                unsigned char* nm = (unsigned char*)realloc(mem, mem_used + 1);
+                if (nm) { mem = nm; mem_cap = mem_used + 1; }
+            }
+            mem[mem_used] = 0;
+            if (mem_out) *mem_out = mem; else free(mem);
+            if (mem_len) *mem_len = mem_used;
+            mem = NULL;
+        }
+        rc = 1;
+        break;
+    }
+
+done:
+    if (hReq) WinHttpCloseHandle(hReq);
+    if (hConnect) WinHttpCloseHandle(hConnect);
+    if (hSession) WinHttpCloseHandle(hSession);
+    if (out_file != INVALID_HANDLE_VALUE) CloseHandle(out_file);
+    free(mem);
+    return rc;
+}
+
+static int is_cancelled(HANDLE ev) {
+    return ev && WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
+}
+
+/* Return codes shared by check / stage helpers: 1 ok, 0 failure, -1 cancelled. */
+enum {
+    UPD_PHASE_CHECKSUM = 0, UPD_PHASE_DOWNLOAD, UPD_PHASE_VERIFY,
+    UPD_PHASE_EXTRACT, UPD_PHASE_APPLY
+};
+typedef void (*UpdateProgressFn)(int percent, int phase, uint64_t done, uint64_t total, void* ctx);
+
+/* CNG SHA-256 of a file; returns 1 ok, 0 error, -1 cancelled. */
+static int update_sha256_file(const wchar_t* path, char out_hex[65], HANDLE cancel_event,
+                              UpdateProgressFn cb, void* cb_ctx, int base_pct, int span_pct) {
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE hHash = NULL;
+    unsigned char* hash_obj = NULL;
+    unsigned char* buf = NULL;
+    HANDLE f = INVALID_HANDLE_VALUE;
+    int rc = 0;
+    ULONG obj_len = 0, hash_len = 0, cb_size = 0;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) != 0) goto done;
+    if (BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&obj_len, sizeof obj_len, &cb_size, 0) != 0 ||
+        BCryptGetProperty(alg, BCRYPT_HASH_LENGTH, (PUCHAR)&hash_len, sizeof hash_len, &cb_size, 0) != 0 ||
+        !obj_len || hash_len < 32) goto done;
+    hash_obj = (unsigned char*)malloc(obj_len);
+    buf = (unsigned char*)malloc(1024 * 1024);
+    if (!hash_obj || !buf) goto done;
+    if (BCryptCreateHash(alg, &hHash, hash_obj, obj_len, NULL, 0, 0) != 0) goto done;
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) goto done;
+    LARGE_INTEGER fsz;
+    uint64_t total = GetFileSizeEx(f, &fsz) && fsz.QuadPart > 0 ? (uint64_t)fsz.QuadPart : 0;
+    uint64_t done_bytes = 0;
+    if (cb) cb(base_pct, UPD_PHASE_VERIFY, 0, total, cb_ctx);
+    for (;;) {
+        if (is_cancelled(cancel_event)) { rc = -1; goto done; }
+        DWORD got = 0;
+        if (!ReadFile(f, buf, 1024 * 1024, &got, NULL)) goto done;
+        if (!got) break;
+        if (BCryptHashData(hHash, buf, got, 0) != 0) goto done;
+        done_bytes += got;
+        int pct = base_pct;
+        if (total > 0) {
+            uint64_t adv = (uint64_t)span_pct * done_bytes / total;
+            if (adv > (uint64_t)span_pct) adv = (uint64_t)span_pct;
+            pct = base_pct + (int)adv;
+        }
+        if (cb) cb(pct, UPD_PHASE_VERIFY, done_bytes, total, cb_ctx);
+    }
+    unsigned char digest[32];
+    if (BCryptFinishHash(hHash, digest, sizeof digest, 0) != 0) goto done;
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        out_hex[i * 2] = hex[digest[i] >> 4];
+        out_hex[i * 2 + 1] = hex[digest[i] & 15];
+    }
+    out_hex[64] = 0;
+    rc = 1;
+
+done:
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    if (hHash) BCryptDestroyHash(hHash);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    free(hash_obj);
+    free(buf);
+    return rc;
+}
+
+static void ascii_to_wide(const char* s, wchar_t* out, size_t cap) {
+    size_t i = 0;
+    if (!cap) return;
+    for (; s && s[i] && i + 1 < cap; i++) out[i] = (wchar_t)(unsigned char)s[i];
+    out[i] = 0;
+}
+
+static void url_to_wide(const char* s, wchar_t* out, size_t cap) {
+    if (!cap) return;
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap) <= 0) ascii_to_wide(s, out, cap);
+}
+
+static int update_check_latest(const wchar_t* api_url, HANDLE cancel_event,
+                               UpdateRelease* out, wchar_t* err, size_t err_cap) {
+    wchar_t env_url[2048], url_buf[2048];
+    const wchar_t* use_url = api_url;
+    if (!use_url || !use_url[0]) {
+        use_url = UPDATE_API_URL;
+        if (local_http_allowed() &&
+            GetEnvironmentVariableW(L"TJ_UPDATE_API_URL", env_url, 2048) && env_url[0]) {
+            use_url = env_url;
+        }
+    }
+    wcsncpy(url_buf, use_url, 2047); url_buf[2047] = 0;
+    char narrow[2048];
+    int n = WideCharToMultiByte(CP_UTF8, 0, url_buf, -1, narrow, sizeof narrow, NULL, NULL);
+    static const char api_prefix[] = "https://api.github.com/repos/" "hiyochi/TokyoJungleAsia" "/releases";
+    int ok_url = n > 0 && (!wcscmp(url_buf, UPDATE_API_URL) ||
+                           !strncmp(narrow, api_prefix, sizeof api_prefix - 1) ||
+                           (local_http_allowed() && narrow_loopback_http(narrow)));
+    if (!ok_url) {
+        set_err_text(err, err_cap, L"Refusing untrusted update feed URL");
+        return 0;
+    }
+    unsigned char* data = NULL;
+    size_t len = 0;
+    int rc = http_get(url_buf, NULL, 4u * 1024u * 1024u, &data, &len, cancel_event,
+                      NULL, NULL, err, err_cap);
+    if (rc != 1) {
+        if (rc == -1) set_err_text(err, err_cap, L"Update check cancelled");
+        return rc;
+    }
+    UpdateRelease tmp;
+    int ok = update_parse_release_json((const char*)data, len, &tmp);
+    free(data);
+    if (!ok) {
+        set_err_text(err, err_cap, L"Could not parse release metadata (missing tag or assets)");
+        return 0;
+    }
+    if (tmp.draft || tmp.prerelease) {
+        set_err_text(err, err_cap, L"Latest release is marked draft or prerelease");
+        return 0;
+    }
+    if (!release_asset_url_allowed(tmp.zip_url) || !release_asset_url_allowed(tmp.sums_url)) {
+        set_err_text(err, err_cap, L"Release asset URL is not on official github.com host");
+        return 0;
+    }
+    *out = tmp;   /* commit to caller's struct only after every check succeeded */
+    return 1;
+}
+
+static int run_tar_extract(const wchar_t* zip_path, const wchar_t* extract_dir,
+                           HANDLE cancel_event, wchar_t* err, size_t err_cap) {
+    wchar_t sysdir[MAXP], tar_exe[MAXP];
+    DWORD n = GetEnvironmentVariableW(L"SystemRoot", sysdir, MAXP);
+    if (!n || n >= MAXP) wcscpy(sysdir, L"C:\\Windows");
+    if (!path_join_cap(tar_exe, MAXP, sysdir, L"System32\\tar.exe") || !path_is_file(tar_exe)) {
+        set_err_text(err, err_cap, L"Windows System32 tar.exe was not found");
+        return 0;
+    }
+    if (!make_dirs_w(extract_dir)) {
+        set_err_win(err, err_cap, L"Could not create extraction folder", GetLastError());
+        return 0;
+    }
+    wchar_t cmd[3 * MAXP + 32];
+    int cn = swprintf(cmd, 3 * MAXP + 32, L"\"%ls\" -xf \"%ls\" -C \"%ls\"",
+                      tar_exe, zip_path, extract_dir);
+    if (cn < 0 || cn >= (int)(3 * MAXP + 32)) {
+        set_err_text(err, err_cap, L"Extraction path too long");
+        return 0;
+    }
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, FALSE };
+    STARTUPINFOW si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof pi);
+    HANDLE job = CreateJobObjectW(&sa, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim;
+        memset(&lim, 0, sizeof lim);
+        lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim);
+    }
+    BOOL started = CreateProcessW(tar_exe, cmd, NULL, NULL, FALSE,
+                                  CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, extract_dir, &si, &pi);
+    if (!started) {
+        DWORD gle = GetLastError();
+        if (job) CloseHandle(job);
+        set_err_win(err, err_cap, L"Could not start tar.exe to extract update", gle);
+        return 0;
+    }
+    if (job) AssignProcessToJobObject(job, pi.hProcess);
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+
+    int rc = 0;
+    ULONGLONG t0 = GetTickCount64();
+    for (;;) {
+        DWORD wr = WaitForSingleObject(pi.hProcess, 150);
+        if (wr == WAIT_OBJECT_0) {
+            DWORD code = 1;
+            GetExitCodeProcess(pi.hProcess, &code);
+            if (code == 0) rc = 1;
+            else {
+                if (err && err_cap) swprintf(err, err_cap, L"tar.exe failed to extract release (exit code %lu)",
+                                             (unsigned long)code);
+                rc = 0;
+            }
+            break;
+        }
+        if (is_cancelled(cancel_event)) {
+            if (job) CloseHandle(job);
+            job = NULL;   /* kill-on-close already ended tar and its children */
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 3000);
+            rc = -1;
+            break;
+        }
+        if (GetTickCount64() - t0 > 20ULL * 60ULL * 1000ULL) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 3000);
+            set_err_text(err, err_cap, L"Extracting release timed out");
+            rc = 0;
+            break;
+        }
+    }
+    if (job) CloseHandle(job);
+    CloseHandle(pi.hProcess);
+    return rc;
+}
+
+static int verify_extracted_tree(const wchar_t* extract, wchar_t* err, size_t err_cap) {
+    static const wchar_t* const files[] = {
+        L"TokyoJungle.exe", L"recomplauncher.json", L"LICENSE", L"THIRD-PARTY.txt",
+        L"source\\tokyojungle\\scripts\\tj_build_all.ps1", L"tools\\zig\\zig.exe"
+    };
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        wchar_t p[MAXP];
+        if (!path_join_cap(p, MAXP, extract, files[i]) || !path_is_file(p)) {
+            if (err && err_cap) swprintf(err, err_cap, L"Release package is missing expected file: %ls", files[i]);
+            return 0;
+        }
+    }
+    wchar_t pdir[MAXP];
+    if (!path_join_cap(pdir, MAXP, extract, L"source\\ps3recomp") || !path_is_dir(pdir)) {
+        set_err_text(err, err_cap, L"Release package is missing source\\ps3recomp");
+        return 0;
+    }
+    /* Basic executable sanity check (PE MZ header and non-trivial size). */
+    wchar_t exe[MAXP];
+    path_join_cap(exe, MAXP, extract, L"TokyoJungle.exe");
+    HANDLE f = CreateFileW(exe, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) { set_err_text(err, err_cap, L"Cannot read launcher in package"); return 0; }
+    LARGE_INTEGER sz; sz.QuadPart = 0;
+    char mz[2] = { 0, 0 };
+    DWORD got = 0;
+    BOOL ok = GetFileSizeEx(f, &sz) && sz.QuadPart >= 65536 &&
+              ReadFile(f, mz, 2, &got, NULL) && got == 2 && mz[0] == 'M' && mz[1] == 'Z';
+    CloseHandle(f);
+    if (!ok) set_err_text(err, err_cap, L"Launcher executable in package failed validation");
+    return ok;
+}
+
+typedef struct {
+    UpdateProgressFn cb; void* ctx; int phase; int base_pct, span_pct;
+} PipeHttpCtx;
+
+static void pipe_http_progress(uint64_t done, uint64_t total, void* ctx) {
+    PipeHttpCtx* p = (PipeHttpCtx*)ctx;
+    if (!p->cb) return;
+    int pct = p->base_pct;
+    if (total > 0) {
+        uint64_t adv = (uint64_t)p->span_pct * done / total;
+        if (adv > (uint64_t)p->span_pct) adv = (uint64_t)p->span_pct;
+        pct = p->base_pct + (int)adv;
+    }
+    p->cb(pct, p->phase, done, total, p->ctx);
+}
+
+static int write_small_ascii(const wchar_t* path, const char* text) {
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    DWORD n = (DWORD)strlen(text), wrote = 0;
+    BOOL ok = WriteFile(f, text, n, &wrote, NULL) && wrote == n;
+    CloseHandle(f);
+    return ok;
+}
+
+/* Download checksums + release zip, verify SHA-256, extract to stage_dir\extract and
+ * preflight its layout. Does not modify anything in the live install folder.
+ * Returns 1 ok (extract_out set), 0 error, -1 cancelled. */
+static int update_stage_release(const wchar_t* stage_dir, const UpdateRelease* rel,
+                                HANDLE cancel_event, UpdateProgressFn cb, void* cb_ctx,
+                                wchar_t* extract_out, size_t extract_cap,
+                                wchar_t* err, size_t err_cap) {
+    if (!rel || !update_valid_tag(rel->tag) ||
+        !release_asset_url_allowed(rel->zip_url) || !release_asset_url_allowed(rel->sums_url)) {
+        set_err_text(err, err_cap, L"Invalid release tag or asset URL");
+        return 0;
+    }
+    wchar_t extract[MAXP], zip_path[MAXP], sums_url_w[1024], zip_url_w[1024];
+    url_to_wide(rel->sums_url, sums_url_w, 1024);
+    url_to_wide(rel->zip_url, zip_url_w, 1024);
+    if (!path_join_cap(extract, MAXP, stage_dir, L"extract") ||
+        !path_join_cap(zip_path, MAXP, stage_dir, L"package.zip") || !make_dirs_w(extract)) {
+        set_err_win(err, err_cap, L"Could not create update staging folder", GetLastError());
+        return 0;
+    }
+    if (cb) cb(0, UPD_PHASE_CHECKSUM, 0, 0, cb_ctx);
+    unsigned char* sums = NULL;
+    size_t sums_len = 0;
+    PipeHttpCtx sums_ctx = { cb, cb_ctx, UPD_PHASE_CHECKSUM, 0, 5 };
+    int rc = http_get(sums_url_w, NULL, 1024 * 1024, &sums, &sums_len, cancel_event,
+                      pipe_http_progress, &sums_ctx, err, err_cap);
+    if (rc != 1) { free(sums); return rc; }
+
+    char want_name_a[160], want_hex[65] = { 0 };
+    wchar_t want_name_w[160];
+    int nn = snprintf(want_name_a, sizeof want_name_a, "TokyoJungle-Recomp-%s-Windows-x64.zip", rel->tag);
+    ascii_to_wide(want_name_a, want_name_w, 160);
+    if (nn < 0 || nn >= (int)sizeof want_name_a ||
+        !update_parse_sha256_sums((const char*)sums, sums_len, want_name_a, want_hex)) {
+        free(sums);
+        set_err_text(err, err_cap, L"SHA256SUMS.txt has no valid checksum for the release zip");
+        return 0;
+    }
+    free(sums);
+    if (is_cancelled(cancel_event)) return -1;
+
+    PipeHttpCtx zip_ctx = { cb, cb_ctx, UPD_PHASE_DOWNLOAD, 5, 65 };
+    rc = http_get(zip_url_w, zip_path, 0, NULL, NULL, cancel_event,
+                  pipe_http_progress, &zip_ctx, err, err_cap);
+    if (rc != 1) {
+        if (rc == -1) DeleteFileW(zip_path);
+        return rc;
+    }
+    if (is_cancelled(cancel_event)) { DeleteFileW(zip_path); return -1; }
+
+    char got_hex[65] = { 0 };
+    rc = update_sha256_file(zip_path, got_hex, cancel_event, cb, cb_ctx, 70, 15);
+    if (rc != 1) { DeleteFileW(zip_path); return rc; }
+    if (strcmp(want_hex, got_hex)) {
+        DeleteFileW(zip_path);
+        if (err && err_cap)
+            swprintf(err, err_cap, L"SHA-256 mismatch for %ls: expected %hs, got %hs",
+                     want_name_w, want_hex, got_hex);
+        return 0;
+    }
+
+    if (cb) cb(85, UPD_PHASE_EXTRACT, 0, 0, cb_ctx);
+    rc = run_tar_extract(zip_path, extract, cancel_event, err, err_cap);
+    if (rc != 1) return rc;
+    if (cb) cb(95, UPD_PHASE_EXTRACT, 0, 0, cb_ctx);
+    if (!verify_extracted_tree(extract, err, err_cap)) return 0;
+    if (extract_out) {
+        if (wcslen(extract) >= extract_cap) {
+            set_err_text(err, err_cap, L"Extraction path too long");
+            return 0;
+        }
+        wcscpy(extract_out, extract);
+    }
+    return 1;
+}
+
+/* Replace only the release-managed directories/files, keeping engine\, launcher.ini,
+ * gamedata\, saves, logs, .build\ (outside staging) and player files. On any failure roll
+ * back everything already moved. Running TokyoJungle.exe can be renamed on Windows. */
+static int update_apply_staged(const wchar_t* root, const wchar_t* extract, const wchar_t* backup,
+                               const char* tag, wchar_t* err, size_t err_cap) {
+    static const struct { const wchar_t* name; int is_dir; } items[] = {
+        { L"source", 1 }, { L"tools", 1 }, { L"TokyoJungle.exe", 0 },
+        { L"recomplauncher.json", 0 }, { L"THIRD-PARTY.txt", 0 },
+        { L"LICENSE", 0 }, { L"version.txt", 0 }
+    };
+    enum { N_ITEMS = sizeof items / sizeof items[0] };
+    if (!update_valid_tag(tag)) { set_err_text(err, err_cap, L"Invalid version tag"); return 0; }
+    wchar_t ver_path[MAXP];
+    char vtext[80];
+    snprintf(vtext, sizeof vtext, "%s\r\n", tag);
+    if (!path_join_cap(ver_path, MAXP, extract, L"version.txt") ||
+        !write_small_ascii(ver_path, vtext) || !make_dirs_w(backup)) {
+        set_err_win(err, err_cap, L"Could not prepare staged update files", GetLastError());
+        return 0;
+    }
+    /* Preflight before moving a single live file. */
+    for (int i = 0; i < N_ITEMS; i++) {
+        wchar_t src[MAXP];
+        if (!path_join_cap(src, MAXP, extract, items[i].name) ||
+            (items[i].is_dir ? !path_is_dir(src) : !path_is_file(src))) {
+            if (err && err_cap)
+                swprintf(err, err_cap, L"Staged update is incomplete: missing %ls", items[i].name);
+            return 0;
+        }
+    }
+
+    wchar_t marker[MAXP];
+    if (!path_join_cap(marker, MAXP, backup, L"INCOMPLETE_APPLY") || !write_small_ascii(marker, "1\r\n")) {
+        set_err_win(err, err_cap, L"Could not write update transaction marker", GetLastError());
+        return 0;
+    }
+
+    int had_old[N_ITEMS] = { 0 }, placed[N_ITEMS] = { 0 };
+    int i = 0, fail_code = 0;
+    const wchar_t* fail_name = L"";
+    for (i = 0; i < N_ITEMS; i++) {
+        wchar_t dst[MAXP], src[MAXP], bak[MAXP];
+        path_join_cap(dst, MAXP, root, items[i].name);
+        path_join_cap(src, MAXP, extract, items[i].name);
+        path_join_cap(bak, MAXP, backup, items[i].name);
+        if (exists(dst)) {
+            if (!MoveFileExW(dst, bak, 0)) {
+                fail_code = (int)GetLastError(); fail_name = items[i].name;
+                goto rollback;
+            }
+            had_old[i] = 1;
+        }
+        if (!MoveFileExW(src, dst, 0)) {
+            fail_code = (int)GetLastError(); fail_name = items[i].name;
+            goto rollback;
+        }
+        placed[i] = 1;
+    }
+    DeleteFileW(marker);   /* committed: old backup can be cleaned on next start */
+    return 1;
+
+rollback: {
+        int rollback_ok = 1;
+        for (int k = i; k >= 0; k--) {
+            wchar_t dst[MAXP], src[MAXP], bak[MAXP];
+            path_join_cap(dst, MAXP, root, items[k].name);
+            path_join_cap(src, MAXP, extract, items[k].name);
+            path_join_cap(bak, MAXP, backup, items[k].name);
+            if (placed[k] && !MoveFileExW(dst, src, 0)) rollback_ok = 0;
+            if (had_old[k]) {
+                if (exists(dst)) rollback_ok = 0;
+                else if (!MoveFileExW(bak, dst, 0)) rollback_ok = 0;
+            }
+        }
+        if (rollback_ok) DeleteFileW(marker);   /* keep marker only if backup still matters */
+        update_log_line(L"Self-update failed while replacing %ls (error %d), rollback %ls",
+                        fail_name, fail_code, rollback_ok ? L"succeeded" : L"INCOMPLETE");
+        if (err && err_cap) {
+            if (rollback_ok)
+                swprintf(err, err_cap, L"Could not replace %ls (error %d). Previous files were restored.",
+                         fail_name, fail_code);
+            else
+                swprintf(err, err_cap, L"Could not replace %ls (error %d), and rollback was incomplete. "
+                         L"Your original files are kept in backup folder:\n%ls", fail_name, fail_code, backup);
+        }
+        return 0;
+    }
+}
+
+static void init_version_info(void) {
+    g_version[0] = 0;
+    if (g_build_version[0] && update_valid_tag(g_build_version)) {
+        strncpy(g_version, g_build_version, sizeof g_version - 1);
+        g_version[sizeof g_version - 1] = 0;
+    } else {
+        wchar_t vp[MAXP];
+        char buf[128];
+        DWORD got = 0;
+        if (path_join_cap(vp, MAXP, g_base, L"version.txt")) {
+            HANDLE f = CreateFileW(vp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            if (f != INVALID_HANDLE_VALUE) {
+                if (ReadFile(f, buf, sizeof buf - 1, &got, NULL)) buf[got] = 0; else buf[0] = 0;
+                CloseHandle(f);
+            } else buf[0] = 0;
+        } else buf[0] = 0;
+        size_t start = 0, len = strlen(buf);
+        while (start < len && (buf[start] == ' ' || buf[start] == '\t')) start++;
+        while (len > start && (buf[len - 1] == '\r' || buf[len - 1] == '\n' ||
+                              buf[len - 1] == ' ' || buf[len - 1] == '\t')) len--;
+        if (len > start && len - start < sizeof g_version) {
+            memmove(buf, buf + start, len - start);
+            buf[len - start] = 0;
+            if (update_valid_tag(buf)) strcpy(g_version, buf);
+        }
+    }
+    g_update_supported = update_can_self_update(g_base);
+}
+
+static void update_mutex_name(const wchar_t* root, wchar_t* out, size_t cap) {
+    uint64_t h = 14695981039346656037ULL;
+    for (const wchar_t* p = root; *p; p++) {
+        wchar_t c = *p;
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+        h ^= (uint64_t)c;
+        h *= 1099511628211ULL;
+    }
+    swprintf(out, cap, L"Local\\TokyoJungleUpdate_%016llX", (unsigned long long)h);
+}
+
+/* Background cleanup of staging/backup folders left by a previous self-update. If another
+ * launcher instance is currently applying an update, leave its folders alone. */
+static DWORD WINAPI cleanup_stale_updates(LPVOID unused) {
+    (void)unused;
+    wchar_t mname[128];
+    update_mutex_name(g_base, mname, 128);
+    HANDLE mutex = CreateMutexW(NULL, FALSE, mname);
+    if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(mutex); return 0; }
+    wchar_t bdir[MAXP], pattern[MAXP];
+    if (path_join_cap(bdir, MAXP, g_base, L".build") &&
+        path_join_cap(pattern, MAXP, bdir, L"tj-update-*")) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(pattern, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                wchar_t full[MAXP];
+                if (!path_join_cap(full, MAXP, bdir, fd.cFileName)) continue;
+                if (g_upd_stage_dir[0] && !_wcsicmp(full, g_upd_stage_dir)) continue;
+                wchar_t marker[MAXP];
+                if (path_join_cap(marker, MAXP, full, L"backup\\INCOMPLETE_APPLY") && path_is_file(marker)) {
+                    /* Interrupted mid-apply or rollback incomplete: never delete the old files. */
+                    update_log_line(L"Preserving interrupted self-update backup folder for recovery: %ls", full);
+                    continue;
+                }
+                remove_tree_w(full);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+    if (mutex) CloseHandle(mutex);
+    return 0;
+}
+
 static int lang_index(void) {
     for (int i = 0; i < g_lang_count; i++)
         if (g_langs[i]->ps3 == g_settings.language) return i;
@@ -364,6 +1642,12 @@ typedef enum {
     S_FMT_BUILD_ERR_PREFIX, S_FMT_BUILD_ERR_CODE, S_MENU_PICK_ISO, S_MENU_PICK_FOLDER,
     S_ERR_COPY_RAP, S_MISSING_FOLDER, S_NOT_BUILT, S_ERR_START_GAME, S_CRASH_MSG,
     S_LOG_TITLE, S_LOG_BACK, S_LOG_LATEST, S_LOG_FOLDER, S_FMT_LOG_INFO, S_LOG_EMPTY,
+    S_BTN_UPDATE, S_BTN_UPDATE_NOW, S_BTN_UPDATE_CHECKING, S_BTN_CANCEL,
+    S_FMT_CURRENT_VER, S_UPD_CHECKING, S_FMT_UPDATE_AVAILABLE, S_FMT_UP_TO_DATE,
+    S_UPD_DISABLED, S_UPD_TITLE, S_FMT_UPD_CONFIRM, S_FMT_UP_TO_DATE_MSG,
+    S_UPD_CANCEL, S_UPD_DOWNLOADING, S_UPD_DOWNLOADING_UNKNOWN, S_UPD_VERIFYING,
+    S_UPD_EXTRACTING, S_UPD_APPLYING, S_UPD_CANCELLED, S_UPD_CHECK_FAILED,
+    S_FMT_UPD_CHECK_ERR, S_FMT_UPD_FAILED, S_UPD_FAIL_OPEN_LOG, S_UPD_START_NEW_FAIL,
     S_COUNT
 } StrId;
 
@@ -413,7 +1697,22 @@ static const wchar_t* const g_str_en[S_COUNT] = {
     L"Open the logs folder?",
     L"Live log", L"Back", L"Go to latest", L"Open folder",
     L"%ls  (%llu KB)  ·  auto-refresh 1s, Esc to go back",
-    L"No log file yet (it appears once the build or game starts writing)."
+    L"No log file yet (it appears once the build or game starts writing).",
+    L"Updates", L"Update now", L"Checking...", L"Cancel",
+    L"Launcher version: %ls", L"Checking for updates...", L"New version %ls is available (current: %ls)",
+    L"Up to date (%ls)",
+    L"Managed externally (RecompLauncher or source checkout): update it there.",
+    L"Launcher update",
+    (L"Download and install version %ls (current: %ls)?\n\nThe full release package will be downloaded "
+     L"and checked against SHA256SUMS.txt. Your saves, settings, extracted game data and built game stay "
+     L"in place; if the new version needs it, the game is rebuilt on the next start."),
+    L"You already have the latest release (%ls).",
+    L"Cancelling...", L"Downloading update: %llu / %llu MB", L"Downloading update: %llu MB",
+    L"Verifying SHA-256 checksum...", L"Extracting release package...", L"Installing update...",
+    L"Update cancelled.", L"Update check failed",
+    L"Could not check for updates:\n\n%ls", L"Update failed:\n\n%ls",
+    L"Update failed:\n\n%ls\n\nOpen the folder with launcher-update.log?",
+    L"Update installed, but TokyoJungle.exe could not be restarted automatically. Start it manually from:"
 };
 
 static const wchar_t* const g_str_zh[S_COUNT] = {
@@ -462,7 +1761,21 @@ static const wchar_t* const g_str_zh[S_COUNT] = {
     L"是否打开日志文件夹？",
     L"实时日志", L"返回", L"跳到最新", L"打开目录",
     L"%ls（%llu KB）· 每秒自动刷新，Esc 返回",
-    L"还没有日志文件（构建或游戏开始写入后会出现）。"
+    L"还没有日志文件（构建或游戏开始写入后会出现）。",
+    L"检查更新", L"立即升级", L"正在检查…", L"取消",
+    L"启动器版本：%ls", L"正在检查更新…", L"发现新版本 %ls（当前版本 %ls）",
+    L"当前已是最新版本（%ls）",
+    L"当前由 RecompLauncher 管理或为源码目录，请通过对应方式更新。",
+    L"启动器更新",
+    (L"下载并安装版本 %ls（当前版本 %ls）吗？\n\n将下载完整发行包并按 SHA256SUMS.txt 校验。你的存档、设置、"
+     L"已解包的游戏数据和已构建的游戏都会保留；如新版本要求，下次启动时会重新构建游戏。"),
+    L"当前已是最新正式版（%ls）。",
+    L"正在取消…", L"正在下载更新：%llu / %llu MB", L"正在下载更新：%llu MB",
+    L"正在校验 SHA-256…", L"正在解压发行包…", L"正在安装更新…",
+    L"已取消更新。", L"检查更新失败",
+    L"无法检查更新：\n\n%ls", L"更新失败：\n\n%ls",
+    L"更新失败：\n\n%ls\n\n是否打开 launcher-update.log 所在的日志文件夹？",
+    L"更新已安装，但未能自动重启 TokyoJungle.exe，请手动双击启动它："
 };
 _Static_assert(sizeof(g_str_en) / sizeof(g_str_en[0]) == S_COUNT, "en string table size");
 _Static_assert(sizeof(g_str_zh) / sizeof(g_str_zh[0]) == S_COUNT, "zh string table size");
@@ -498,6 +1811,10 @@ static const wchar_t* btn_name(int id) {
     case ID_LOG_TAB_STDERR: return L"stderr.log";
     case ID_LOG_LATEST:     return ui_str(S_LOG_LATEST);
     case ID_LOG_FOLDER:     return ui_str(S_LOG_FOLDER);
+    case ID_UPDATE:         return g_upd_checking ? ui_str(S_BTN_UPDATE_CHECKING)
+                                              : g_upd_available ? ui_str(S_BTN_UPDATE_NOW)
+                                                                : ui_str(S_BTN_UPDATE);
+    case IDCANCEL:          return ui_str(S_BTN_CANCEL);
     }
     return L"";
 }
@@ -682,6 +1999,9 @@ static void paint(HWND hwnd, HDC dc) {
                 ui_str(S_HINT_LANG), DT_LEFT | DT_SINGLELINE);
     }
     }
+    if (g_upd_status[0])
+        text_at(mem, g_f_hint, g_upd_status_style == 1 ? C_ACCENT : g_upd_status_style == 2 ? C_ERR : C_DIM,
+                m, g_y_update_info, w, S(22), g_upd_status, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old);
@@ -851,7 +2171,8 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
         const int off = (d->itemState & ODS_DISABLED) != 0;
         const int log_tab_on = g_log_view && id >= ID_LOG_TAB_BUILD && id <= ID_LOG_TAB_STDERR &&
                                g_log_source == id - ID_LOG_TAB_BUILD;
-        const int accent = !off && (id == ID_PLAY || id == ID_BUILD || log_tab_on || is_on(id));
+        const int accent = !off && (id == ID_PLAY || id == ID_BUILD || log_tab_on || is_on(id) ||
+                                    (id == ID_UPDATE && g_upd_available));
         COLORREF fill = accent ? (hot || down ? C_ACCENT_HOT : C_ACCENT)
                                : (!off && (hot || down) ? C_PANEL_HOT : C_PANEL);
         fill_round(mem, &r, fill, fill, S(10));
@@ -1250,6 +2571,8 @@ static void find_rap(void) {
         if (SUCCEEDED(SHGetFolderPathW(NULL, places[i], NULL, 0, dir))) rap_from_shortcuts(dir, name, 2);
 }
 
+static void update_refresh_ui(HWND hwnd);
+
 /* After a change: what was picked, what can be clicked, what screen readers hear. */
 static void setup_refresh(HWND hwnd) {
     g_release = game_release(g_game);
@@ -1264,6 +2587,7 @@ static void setup_refresh(HWND hwnd) {
     else swprintf(text, MAXP + 32, ui_str(S_FMT_LICENSE), g_rap[0] ? g_rap : ui_str(S_NOT_FOUND));
     SetWindowTextW(GetDlgItem(hwnd, ID_RAP), text);
     for (int id = ID_FOLDER; id <= ID_BUILDLOG; id++) InvalidateRect(GetDlgItem(hwnd, id), NULL, FALSE);
+    update_refresh_ui(hwnd);
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
@@ -1726,6 +3050,461 @@ static void log_view_leave(HWND hwnd) {
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
+/* ---- launcher release self-update: background threads and progress UI ----- */
+
+static void start_update_apply(HWND hwnd);
+static UpdateRelease g_upd_release;
+
+static wchar_t* dup_w(const wchar_t* s) {
+    size_t n = wcslen(s) + 1;
+    wchar_t* p = (wchar_t*)malloc(n * sizeof(wchar_t));
+    if (p) memcpy(p, s, n * sizeof(wchar_t));
+    return p;
+}
+
+static void current_version_display_w(wchar_t* out, size_t cap) {
+    if (g_version[0]) { ascii_to_wide(g_version, out, cap); return; }
+    char nb[80];
+    if (g_commit[0]) snprintf(nb, sizeof nb, "commit:%.8s", g_commit);
+    else snprintf(nb, sizeof nb, "dev");
+    ascii_to_wide(nb, out, cap);
+}
+
+static void update_idle_status(void) {
+    g_upd_status_style = 0;
+    wchar_t cur[80];
+    current_version_display_w(cur, 80);
+    if (!g_update_supported) wcsncpy(g_upd_status, ui_str(S_UPD_DISABLED), 511);
+    else swprintf(g_upd_status, 512, ui_str(S_FMT_CURRENT_VER), cur);
+    g_upd_status[511] = 0;
+}
+
+static void update_refresh_ui(HWND hwnd) {
+    if (!hwnd) return;
+    HWND b = GetDlgItem(hwnd, ID_UPDATE);
+    if (b) {
+        EnableWindow(b, !g_upd_checking && !g_building && !g_upd_wnd);
+        SetWindowTextW(b, btn_name(ID_UPDATE));
+        InvalidateRect(b, NULL, FALSE);
+    }
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+typedef struct { HWND hwnd; int manual; } CheckThreadArg;
+typedef struct { int manual, ok; UpdateRelease rel; wchar_t err[1024]; } UpdateCheckResult;
+typedef struct { HWND hwnd; } ApplyThreadArg;
+typedef struct { int status; wchar_t tag[64]; wchar_t err[1200]; } UpdateDoneResult;
+
+static DWORD WINAPI update_check_thread(LPVOID pv) {
+    CheckThreadArg* arg = (CheckThreadArg*)pv;
+    HWND hwnd = arg->hwnd;
+    int manual = arg->manual;
+    free(arg);
+    UpdateCheckResult* r = (UpdateCheckResult*)calloc(1, sizeof *r);
+    if (!r) { InterlockedExchange(&g_upd_checking, 0); return 1; }
+    r->manual = manual;
+    r->ok = update_check_latest(NULL, NULL, &r->rel, r->err, sizeof r->err / sizeof r->err[0]);
+    InterlockedExchange(&g_upd_checking, 0);
+    HWND target = g_main_hwnd ? g_main_hwnd : hwnd;
+    if (!IsWindow(target) || !PostMessageW(target, WM_UPDATE_CHECKED, 0, (LPARAM)r)) free(r);
+    return 0;
+}
+
+static void start_update_check(HWND hwnd, int manual) {
+    if (!g_update_supported) {
+        if (manual) MessageBoxW(hwnd, ui_str(S_UPD_DISABLED), ui_str(S_UPD_TITLE), MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (InterlockedCompareExchange(&g_upd_checking, 1, 0) != 0) return;
+    if (manual) {
+        g_upd_available = 0;
+        g_upd_tag[0] = g_upd_tag_w[0] = 0;
+    }
+    g_upd_status_style = 0;
+    wcsncpy(g_upd_status, ui_str(S_UPD_CHECKING), 511);
+    g_upd_status[511] = 0;
+    update_refresh_ui(hwnd);
+    CheckThreadArg* arg = (CheckThreadArg*)malloc(sizeof *arg);
+    if (arg) { arg->hwnd = hwnd; arg->manual = manual; }
+    HANDLE th = arg ? CreateThread(NULL, 0, update_check_thread, arg, 0, NULL) : NULL;
+    if (!th) {
+        free(arg);
+        InterlockedExchange(&g_upd_checking, 0);
+        update_idle_status();
+        update_refresh_ui(hwnd);
+        if (manual) MessageBoxW(hwnd, ui_str(S_UPD_CHECK_FAILED), ui_str(S_UPD_TITLE), MB_OK | MB_ICONWARNING);
+        return;
+    }
+    CloseHandle(th);
+}
+
+static void prompt_and_start_update(HWND hwnd) {
+    if (!g_upd_available || g_building) return;
+    wchar_t cur[80], msg[1024];
+    current_version_display_w(cur, 80);
+    swprintf(msg, 1024, ui_str(S_FMT_UPD_CONFIRM), g_upd_tag_w, cur);
+    if (MessageBoxW(hwnd, msg, ui_str(S_UPD_TITLE),
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1) == IDYES)
+        start_update_apply(hwnd);
+}
+
+/* Reports pipeline progress on the modal progress window via WM_UPDATE_PROGRESS. */
+static void ui_update_progress(int percent, int phase, uint64_t done, uint64_t total, void* ctx) {
+    (void)ctx;
+    HWND target = g_main_hwnd;
+    if (!target) return;
+    wchar_t text[512];
+    switch (phase) {
+    case UPD_PHASE_DOWNLOAD:
+        if (total > 0)
+            swprintf(text, 512, ui_str(S_UPD_DOWNLOADING), (unsigned long long)((done + 524288) / 1048576),
+                     (unsigned long long)((total + 524288) / 1048576));
+        else
+            swprintf(text, 512, ui_str(S_UPD_DOWNLOADING_UNKNOWN),
+                     (unsigned long long)((done + 524288) / 1048576));
+        break;
+    case UPD_PHASE_VERIFY:    wcscpy(text, ui_str(S_UPD_VERIFYING)); break;
+    case UPD_PHASE_EXTRACT:   wcscpy(text, ui_str(S_UPD_EXTRACTING)); break;
+    case UPD_PHASE_APPLY:     wcscpy(text, ui_str(S_UPD_APPLYING)); break;
+    default:
+        swprintf(text, 512, ui_str(S_UPD_DOWNLOADING_UNKNOWN),
+                 (unsigned long long)((done + 524288) / 1048576));
+        break;
+    }
+    wchar_t* copy = dup_w(text);
+    if (!copy) return;
+    /* Negative percent = animated indeterminate bar (tar extraction). */
+    WPARAM wp = phase == UPD_PHASE_EXTRACT ? (WPARAM)-1 : (WPARAM)percent;
+    if (!PostMessageW(target, WM_UPDATE_PROGRESS, wp, (LPARAM)copy)) free(copy);
+}
+
+static DWORD WINAPI update_apply_thread(LPVOID pv) {
+    ApplyThreadArg* arg = (ApplyThreadArg*)pv;
+    HWND hwnd = arg->hwnd;
+    free(arg);
+    UpdateDoneResult* r = (UpdateDoneResult*)calloc(1, sizeof *r);
+    if (!r) return 1;
+    ascii_to_wide(g_upd_tag, r->tag, 64);
+
+    wchar_t mname[128];
+    update_mutex_name(g_base, mname, 128);
+    HANDLE mutex = CreateMutexW(NULL, FALSE, mname);
+    if (!mutex || WaitForSingleObject(mutex, 0) != WAIT_OBJECT_0) {
+        if (mutex) CloseHandle(mutex);
+        set_err_text(r->err, 1200, L"Another launcher instance is currently updating this folder.");
+        r->status = 0;
+    } else {
+        wchar_t extract[MAXP], backup[MAXP];
+        path_join_cap(backup, MAXP, g_upd_stage_dir, L"backup");
+        int rc = update_stage_release(g_upd_stage_dir, &g_upd_release, g_upd_cancel_event,
+                                      ui_update_progress, NULL, extract, MAXP,
+                                      r->err, sizeof r->err / sizeof r->err[0]);
+        if (rc == -1) {
+            r->status = -1;
+        } else if (rc == 0) {
+            r->status = 0;
+        } else {
+            /* File renames are fast and cannot be safely interrupted halfway. */
+            PostMessageW(hwnd, WM_UPDATE_PROGRESS, (WPARAM)-2, 0);
+            g_upd_applying = 1;
+            update_log_line(L"Applying staged release %ls into %ls", r->tag, g_base);
+            r->status = update_apply_staged(g_base, extract, backup, g_upd_tag,
+                                            r->err, sizeof r->err / sizeof r->err[0]) ? 1 : 0;
+            if (r->status == 1) update_log_line(L"Self-update to %ls installed; restarting launcher", r->tag);
+        }
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+    }
+    if (!IsWindow(hwnd) || !PostMessageW(hwnd, WM_UPDATE_DONE, 0, (LPARAM)r)) free(r);
+    return 0;
+}
+
+static void upd_request_cancel(HWND hwnd) {
+    if (g_upd_applying) return;
+    if (g_upd_cancel_event) SetEvent(g_upd_cancel_event);
+    HWND c = GetDlgItem(hwnd, IDCANCEL);
+    if (c) { EnableWindow(c, FALSE); InvalidateRect(c, NULL, FALSE); }
+    wcsncpy(g_upd_progress_text, ui_str(S_UPD_CANCEL), 511);
+    g_upd_progress_text[511] = 0;
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static LRESULT CALLBACK upd_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE:
+        g_upd_wnd = hwnd;
+        add(hwnd, IDCANCEL, 180, 130, 120, 36);
+        SetTimer(hwnd, ID_TIMER_UPD, 40, NULL);
+        SetFocus(GetDlgItem(hwnd, IDCANCEL));
+        return 0;
+    case WM_TIMER:
+        if (wp == ID_TIMER_UPD && g_upd_pct < 0) {
+            g_upd_marquee_pos += 6;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP mb = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+        HGDIOBJ old = SelectObject(mem, mb);
+        FillRect(mem, &rc, g_bg);
+        SetBkMode(mem, TRANSPARENT);
+        text_at(mem, g_f_hint, C_TEXT, S(24), S(16), rc.right - 2 * S(24), S(46),
+                g_upd_progress_text, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+        RECT bar = { S(24), S(76), rc.right - S(24), S(94) };
+        fill_round(mem, &bar, C_PANEL, C_PANEL, S(8));
+        int bw = (int)(bar.right - bar.left);
+        if (g_upd_pct < 0) {
+            int pill = bw / 4, span = bw + pill;
+            int pos = g_upd_marquee_pos % (span > 0 ? span : 1) - pill;
+            RECT f = { bar.left + pos, bar.top, bar.left + pos + pill, bar.bottom };
+            RECT clip;
+            if (IntersectRect(&clip, &f, &bar)) fill_round(mem, &clip, C_ACCENT, C_ACCENT, S(8));
+        } else {
+            int p = g_upd_pct < 0 ? 0 : g_upd_pct > 100 ? 100 : g_upd_pct;
+            RECT f = bar;
+            f.right = bar.left + bw * p / 100;
+            if (f.right - f.left >= S(8)) fill_round(mem, &f, C_ACCENT, C_ACCENT, S(8));
+        }
+        BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(mb);
+        DeleteDC(mem);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_DRAWITEM:
+        draw_button((const DRAWITEMSTRUCT*)lp);
+        return TRUE;
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDCANCEL) upd_request_cancel(hwnd);
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) upd_request_cancel(hwnd);
+        return 0;
+    case WM_CLOSE:
+        upd_request_cancel(hwnd);   /* never destroy while worker still posts progress */
+        return 0;
+    case WM_DESTROY:
+        KillTimer(hwnd, ID_TIMER_UPD);
+        if (g_upd_wnd == hwnd) g_upd_wnd = NULL;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void start_update_apply(HWND owner) {
+    if (!g_upd_available || g_building || g_upd_wnd) return;
+    save_settings();
+    wchar_t bdir[MAXP], relname[128];
+    if (!path_join_cap(bdir, MAXP, g_base, L".build") || !make_dirs_w(bdir)) {
+        wchar_t detail[128], body[512];
+        set_err_win(detail, 128, L".build folder is not writable", GetLastError());
+        swprintf(body, 512, ui_str(S_FMT_UPD_FAILED), detail);
+        MessageBoxW(owner, body, ui_str(S_UPD_TITLE), MB_OK | MB_ICONERROR);
+        return;
+    }
+    swprintf(relname, 128, L"tj-update-%lu-%llu", (unsigned long)GetCurrentProcessId(),
+             (unsigned long long)GetTickCount64());
+    if (!path_join_cap(g_upd_stage_dir, MAXP, bdir, relname)) return;
+
+    /* Relaunch into the new release's setup screen (engine rebuild is offered when needed). */
+    wchar_t self[MAXP], gpath[MAXP];
+    path_join_cap(self, MAXP, g_base, L"TokyoJungle.exe");
+    gpath[0] = 0;
+    const wchar_t* chosen = (g_setup && g_game[0]) ? g_game : g_arg_game_opt;
+    if (chosen && chosen[0]) {
+        wcsncpy(gpath, chosen, MAXP - 1);
+        gpath[MAXP - 1] = 0;
+        strip_trailing_slashes(gpath);
+    }
+    swprintf(g_upd_relaunch, sizeof g_upd_relaunch / sizeof g_upd_relaunch[0], L"\"%ls\"%ls%ls%ls",
+             self, gpath[0] ? L" --game \"" : L"", gpath, gpath[0] ? L"\"" : L"");
+
+    if (g_upd_cancel_event) { CloseHandle(g_upd_cancel_event); g_upd_cancel_event = NULL; }
+    g_upd_cancel_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!g_upd_cancel_event) return;
+    g_upd_applying = 0;
+    g_upd_pct = 0;
+    g_upd_marquee_pos = 0;
+    swprintf(g_upd_progress_text, 512, ui_str(S_UPD_DOWNLOADING_UNKNOWN), 0ULL);
+
+    static int s_class_registered;
+    if (!s_class_registered) {
+        WNDCLASSEXW wc = { sizeof wc };
+        wc.lpfnWndProc = upd_wnd_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hbrBackground = g_bg;
+        wc.hIcon = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, 32, 32, 0);
+        wc.lpszClassName = L"TokyoJungleUpdateWnd";
+        RegisterClassExW(&wc);
+        s_class_registered = 1;
+    }
+    RECT cr = { 0, 0, S(480), S(182) };
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRect(&cr, style, FALSE);
+    int w = cr.right - cr.left, h = cr.bottom - cr.top;
+    RECT orc;
+    GetWindowRect(owner, &orc);
+    HWND mw = CreateWindowExW(WS_EX_DLGMODALFRAME, L"TokyoJungleUpdateWnd", ui_str(S_UPD_TITLE), style,
+                              (orc.left + orc.right - w) / 2, (orc.top + orc.bottom - h) / 2, w, h,
+                              owner, NULL, GetModuleHandleW(NULL), NULL);
+    if (!mw) {
+        CloseHandle(g_upd_cancel_event); g_upd_cancel_event = NULL;
+        return;
+    }
+    ShowWindow(mw, SW_SHOW);
+    UpdateWindow(mw);
+    EnableWindow(owner, FALSE);
+    update_refresh_ui(owner);
+
+    ApplyThreadArg* arg = (ApplyThreadArg*)malloc(sizeof *arg);
+    if (arg) arg->hwnd = owner;
+    HANDLE th = arg ? CreateThread(NULL, 0, update_apply_thread, arg, 0, NULL) : NULL;
+    if (!th) {
+        free(arg);
+        DestroyWindow(mw);
+        EnableWindow(owner, TRUE);
+        CloseHandle(g_upd_cancel_event); g_upd_cancel_event = NULL;
+        update_refresh_ui(owner);
+        return;
+    }
+    CloseHandle(th);
+}
+
+static void status_line_from_error(const wchar_t* err) {
+    size_t n = 0;
+    while (err[n] && err[n] != L'\r' && err[n] != L'\n' && n < 511) {
+        g_upd_status[n] = err[n];
+        n++;
+    }
+    g_upd_status[n] = 0;
+}
+
+static void handle_update_check_result(HWND hwnd, UpdateCheckResult* r) {
+    wchar_t msg[1200];
+    int manual = r->manual;
+    if (!r->ok) {
+        if (manual) {
+            g_upd_status_style = 2;
+            wcsncpy(g_upd_status, ui_str(S_UPD_CHECK_FAILED), 511);
+            g_upd_status[511] = 0;
+        } else {
+            update_idle_status();
+            update_log_line(L"Background update check failed (offline? keep current version): %ls", r->err);
+        }
+        wcsncpy(msg, r->err, 1199); msg[1199] = 0;
+        free(r);
+        update_refresh_ui(hwnd);
+        if (manual && msg[0]) MessageBoxW(hwnd, msg, ui_str(S_UPD_TITLE), MB_OK | MB_ICONWARNING);
+        return;
+    }
+    int newer = g_version[0] ? update_compare_versions(r->rel.tag, g_version) > 0 : manual;
+    if (newer) {
+        g_upd_available = 1;
+        g_upd_status_style = 1;
+        strncpy(g_upd_tag, r->rel.tag, sizeof g_upd_tag - 1);
+        g_upd_tag[sizeof g_upd_tag - 1] = 0;
+        ascii_to_wide(g_upd_tag, g_upd_tag_w, 64);
+        g_upd_release = r->rel;
+        wchar_t cur[80];
+        current_version_display_w(cur, 80);
+        swprintf(g_upd_status, 512, ui_str(S_FMT_UPDATE_AVAILABLE), g_upd_tag_w, cur);
+    } else {
+        g_upd_available = 0;
+        g_upd_status_style = 0;
+        g_upd_tag[0] = g_upd_tag_w[0] = 0;
+        wchar_t tagw[64];
+        ascii_to_wide(r->rel.tag, tagw, 64);
+        swprintf(g_upd_status, 512, ui_str(S_FMT_UP_TO_DATE), tagw);
+        swprintf(msg, 1200, ui_str(S_FMT_UP_TO_DATE_MSG), tagw);
+    }
+    free(r);
+    update_refresh_ui(hwnd);
+    if (newer && manual) prompt_and_start_update(hwnd);
+    else if (!newer && manual) MessageBoxW(hwnd, msg, ui_str(S_UPD_TITLE), MB_OK | MB_ICONINFORMATION);
+}
+
+static void handle_update_progress(HWND hwnd, WPARAM wp, LPARAM lp) {
+    if ((int)wp == -2) {
+        g_upd_applying = 1;
+        HWND c = GetDlgItem(g_upd_wnd, IDCANCEL);
+        if (c) { EnableWindow(c, FALSE); InvalidateRect(c, NULL, FALSE); }
+        return;
+    }
+    g_upd_pct = (int)wp;
+    if (lp) {
+        wcsncpy(g_upd_progress_text, (const wchar_t*)lp, 511);
+        g_upd_progress_text[511] = 0;
+        free((void*)lp);
+        if (g_upd_wnd) {
+            InvalidateRect(g_upd_wnd, NULL, FALSE);
+            HWND c = GetDlgItem(g_upd_wnd, IDCANCEL);
+            if (c && !g_upd_applying) EnableWindow(c, TRUE);
+        }
+    }
+}
+
+static void handle_update_done(HWND hwnd, UpdateDoneResult* r) {
+    if (g_upd_wnd) { HWND m = g_upd_wnd; g_upd_wnd = NULL; DestroyWindow(m); }
+    EnableWindow(hwnd, TRUE);
+    if (g_upd_cancel_event) { CloseHandle(g_upd_cancel_event); g_upd_cancel_event = NULL; }
+    g_upd_applying = 0;
+
+    if (r->status == 1) {
+        free(r);
+        save_settings();
+        wchar_t cmd[MAXP * 4];
+        wcsncpy(cmd, g_upd_relaunch, MAXP * 4 - 1);
+        cmd[MAXP * 4 - 1] = 0;
+        STARTUPINFOW si = { sizeof si };
+        PROCESS_INFORMATION pi;
+        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, g_base, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            g_update_restarted = 1;
+            g_play = 0;
+            g_build_ok = 0;
+            DestroyWindow(hwnd);
+            return;
+        }
+        g_upd_status_style = 2;
+        swprintf(g_upd_status, 512, ui_str(S_UPD_START_NEW_FAIL));
+        update_refresh_ui(hwnd);
+        wchar_t text[3 * MAXP];
+        swprintf(text, 3 * MAXP, L"%ls\n\n%ls", ui_str(S_UPD_START_NEW_FAIL), g_base);
+        MessageBoxW(hwnd, text, ui_str(S_UPD_TITLE), MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    int cancelled = r->status == -1;
+    g_upd_status_style = cancelled ? 0 : 2;
+    if (cancelled) {
+        wcsncpy(g_upd_status, ui_str(S_UPD_CANCELLED), 511);
+        g_upd_status[511] = 0;
+    } else {
+        status_line_from_error(r->err);
+        update_log_line(L"Self-update failed: %ls", r->err);
+    }
+    update_refresh_ui(hwnd);
+    if (!cancelled) {
+        wchar_t msg[1600];
+        swprintf(msg, 1600, ui_str(S_UPD_FAIL_OPEN_LOG), r->err);
+        if (MessageBoxW(hwnd, msg, ui_str(S_UPD_TITLE), MB_YESNO | MB_ICONERROR) == IDYES) {
+            wchar_t ldir[MAXP];
+            if (path_join_cap(ldir, MAXP, g_base, L"logs")) open_folder(ldir);
+        }
+    }
+    free(r);
+}
+
 static int layout_setup(HWND hwnd) {
     const int full = WIN_W - 2 * MARGIN;
     int y = BANNER_H + 22;
@@ -1738,8 +3517,11 @@ static int layout_setup(HWND hwnd) {
     add(hwnd, ID_RAP, MARGIN, y, full, TOGGLE_H);
     y += TOGGLE_H + 8 + SETUP_HINT_H + 14;
     g_y_build = S(y);
-    y += LABEL_H + PROGRESS_H + 8 + BUILD_HINT_H + 18;
+    y += LABEL_H + PROGRESS_H + 8 + BUILD_HINT_H + 8;
+    g_y_update_info = S(y);
+    y += 22 + 10;
     add(hwnd, ID_BUILDLOG, MARGIN, y, 120, BUTTON_H);
+    add(hwnd, ID_UPDATE, 156, y, 88, BUTTON_H);
     add(hwnd, ID_QUIT, WIN_W - MARGIN - 180 - GAP - 92, y, 92, BUTTON_H);
     add(hwnd, ID_BUILD, WIN_W - MARGIN - 180, y, 180, BUTTON_H);
     return y + BUTTON_H + MARGIN;
@@ -1778,10 +3560,13 @@ static int layout(HWND hwnd) {
     add(hwnd, ID_INTRO, MARGIN + half + GAP, y, half, SKIP_H);
     y += SKIP_H + 6;
     add(hwnd, ID_SKIP, MARGIN, y, WIN_W - 2 * MARGIN, SKIP_H);
-    y += SKIP_H + 22;
-    add(hwnd, ID_SAVES, MARGIN, y, 92, BUTTON_H);
-    add(hwnd, ID_LOGS, MARGIN + 92 + GAP, y, 92, BUTTON_H);
-    add(hwnd, ID_QUIT, WIN_W - MARGIN - 140 - GAP - 92, y, 92, BUTTON_H);
+    y += SKIP_H + 12;
+    g_y_update_info = S(y);
+    y += 22 + 12;
+    add(hwnd, ID_SAVES, MARGIN, y, 64, BUTTON_H);
+    add(hwnd, ID_LOGS, MARGIN + 64 + 8, y, 64, BUTTON_H);
+    add(hwnd, ID_UPDATE, MARGIN + 64 + 8 + 64 + 8, y, 120, BUTTON_H);
+    add(hwnd, ID_QUIT, WIN_W - MARGIN - 140 - GAP - 80, y, 80, BUTTON_H);
     add(hwnd, ID_PLAY, WIN_W - MARGIN - 140, y, 140, BUTTON_H);
     return y + BUTTON_H + MARGIN;
 }
@@ -1789,6 +3574,8 @@ static int layout(HWND hwnd) {
 static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
+        g_main_hwnd = hwnd;
+        if (!g_upd_status[0]) update_idle_status();
         /* Size the window to the layout, centred on the screen. */
         const int client_h = layout(hwnd);
         create_log_controls(hwnd);
@@ -1804,8 +3591,26 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             refresh_choices(hwnd);
             SetFocus(GetDlgItem(hwnd, ID_PLAY));
         }
+        update_refresh_ui(hwnd);
+        if (g_force_update_check) {
+            g_force_update_check = 0;
+            start_update_check(hwnd, 1);
+        } else if (!g_auto_update_started && g_update_supported && g_version[0] &&
+                   GetPrivateProfileIntW(L"launcher", L"check_updates", 1, g_ini)) {
+            g_auto_update_started = 1;
+            start_update_check(hwnd, 0);
+        }
         return 0;
     }
+    case WM_UPDATE_CHECKED:
+        if (lp) handle_update_check_result(hwnd, (UpdateCheckResult*)lp);
+        return 0;
+    case WM_UPDATE_PROGRESS:
+        handle_update_progress(hwnd, wp, lp);
+        return 0;
+    case WM_UPDATE_DONE:
+        if (lp) handle_update_done(hwnd, (UpdateDoneResult*)lp);
+        return 0;
     case WM_BUILD_PROGRESS: {
         wchar_t* text = (wchar_t*)lp;
         if (wp <= 1000) g_build_frac = wp / 1000.0;
@@ -1866,6 +3671,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         draw_button((const DRAWITEMSTRUCT*)lp);
         return TRUE;
     case WM_COMMAND: {
+        if (g_upd_wnd) return 0;   /* modal update progress window owns input */
         const int id = LOWORD(wp);
         if (g_log_view) {
             switch (id) {
@@ -1976,6 +3782,11 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             setup_refresh(hwnd);
             return 0;
         case ID_BUILDLOG:   log_view_enter(hwnd, 0); return 0;
+        case ID_UPDATE:
+            if (g_building || g_upd_checking) return 0;
+            if (g_upd_available) prompt_and_start_update(hwnd);
+            else start_update_check(hwnd, 1);
+            return 0;
         case IDOK:                 /* Enter: Build on the setup screen, else Play */
             if (g_setup) {
                 SendMessageW(hwnd, WM_COMMAND, ID_BUILD, 0);
@@ -1997,10 +3808,12 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_CLOSE:
+        if (g_upd_wnd) return 0;
         if (stop_build_ok(hwnd)) DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd, ID_TIMER_LOG);
+        if (g_main_hwnd == hwnd) g_main_hwnd = NULL;
         PostQuitMessage(0);
         return 0;
     }
@@ -2056,7 +3869,8 @@ static int show_settings(HINSTANCE inst) {
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
-        if (!IsDialogMessageW(hwnd, &msg)) {  /* Tab, Space, Enter = Play, Esc = Quit */
+        /* Tab, Space, Enter = Play, Esc = Quit (leave modal update dialog's keys alone). */
+        if (g_upd_wnd || !IsDialogMessageW(hwnd, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -2195,6 +4009,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     const wchar_t* selfname = slash ? slash + 1 : self;
     join(g_ini, g_base, L"launcher.ini");
     init_ui_language();
+    init_version_info();
+    update_idle_status();
     load_settings();
     g_4k_ok = monitor_fits_4k();
     if (g_settings.scale == 3 && !g_4k_ok) g_settings.scale = 2;  /* moved to a smaller monitor */
@@ -2208,14 +4024,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         else if (!_wcsnicmp(a, L"--game=", 7)) arg_game = a + 7;
         else if (!_wcsnicmp(a, L"--rap=", 6)) g_arg_rap = a + 6;
         else if (!_wcsicmp(a, L"--prepare")) arg_prepare = 1;
+        else if (!_wcsicmp(a, L"--check-update")) g_force_update_check = 1;
         else if (!_wcsicmp(a, L"--rebuild")) g_rebuild = 1;
         else if (wcsstr(a, L"-play")) arg_play = 1;
         else if (wcsstr(a, L"-2k") || wcsstr(a, L"-2K")) arg_2k = 1;
         else if (wcsstr(a, L"-4k") || wcsstr(a, L"-4K")) arg_4k = g_4k_ok;
         else if (wcsstr(a, L"-fullscreen")) arg_full = 1;
     }
+    g_arg_game_opt = arg_game;
     if (wcsstr(selfname, L"2K") || wcsstr(selfname, L"2k")) arg_2k = 1;
     if (arg_prepare) return prepare(arg_game);
+
+    /* Remove staging/backup folders left behind by an earlier self-update (background). */
+    {
+        HANDLE ct = CreateThread(NULL, 0, cleanup_stale_updates, NULL, 0, NULL);
+        if (ct) CloseHandle(ct);
+    }
     /* RecompLauncher's big-picture (TV, controller) mode: no window to click through, full screen. */
     wchar_t rl_mode[32];
     if (GetEnvironmentVariableW(L"RECOMPLAUNCHER_MODE", rl_mode, 32) && !_wcsicmp(rl_mode, L"bigpicture"))
@@ -2292,8 +4116,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     join(g_art, game, L"PIC1.PNG");
     find_languages(game);
 
-    if (!arg_play && !arg_2k && !arg_4k && !arg_full && (!g_settings.skip || shift)) {
-        if (!show_settings(inst)) return 0;
+    if (g_force_update_check ||
+        (!arg_play && !arg_2k && !arg_4k && !arg_full && (!g_settings.skip || shift))) {
+        if (!show_settings(inst)) return 0;   /* includes exit after self-update restart */
         save_settings();
     }
     if (arg_2k) g_settings.scale = 2;

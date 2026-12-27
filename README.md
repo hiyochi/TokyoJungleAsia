@@ -130,9 +130,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "E:\game\Tokyo Jungle\app\so
 To build straight from a source checkout with an `.iso` instead,
 see [Building directly from an ISO](#building-directly-from-an-iso-or-powershell-this-fork) below.
 
-**Updates:** unzip a new release over the old one. Its `TokyoJungle.exe` sees that the game was
-built from an older version and shows the setup screen again: press **Build the game**. Your saves
-and settings stay.
+**Updates (built-in check and one-click self-upgrade for standalone release bundles):** when the
+launcher window is shown, `TokyoJungle.exe` checks `hiyochi/TokyoJungleAsia` GitHub Releases in the
+background (never blocks launch on network; set `[launcher] check_updates=0` in `launcher.ini` to turn
+this off). If a newer official release tag is found, the **Updates** button turns into a green
+**Update now** button and a status line shows the new version. Click it (or click **Updates** to check
+on demand) to download the release zip, verify it against the release's `SHA256SUMS.txt` with SHA-256,
+unpack it into `.build\` staging, replace only release-managed entries (`source`, `tools`,
+`TokyoJungle.exe`, `recomplauncher.json`, `LICENSE`, `THIRD-PARTY.txt`, `version.txt` — with rollback if
+any step fails) and restart the launcher. A progress window shows download/verify/extract progress and
+can cancel before installation starts. Saves (`engine\savedata`), `launcher.ini`, `controls.ini`, shader
+cache, `gamedata\` (extracted ISOs), `.iso`/`.rap` files and `.build` caches are left untouched; after the
+restart the launcher notices `engine` was built from an older commit and shows **Build the game**
+(rebuild game code; saves and settings stay). Run `TokyoJungle.exe --check-update` to force the window
+open and check even when "start directly" is enabled. Upgrade logs go to `logs\launcher-update.log`.
+Self-update never overwrites Git source checkouts (`.git` present) or RecompLauncher-managed installs
+(RecompLauncher updates those itself), and `--prepare` never performs network update checks. Unzipping a
+new release over an old one manually still works; launchers from older releases need one manual upgrade
+first to get the self-update button.
 
 **With [RecompLauncher](https://recomplauncher.com):** `recomplauncher.json` points to
 `hiyochi/TokyoJungleAsia` and accepts either a disc **`.iso`** or an extracted game folder (or `PS3_GAME`)
@@ -208,6 +223,7 @@ opens a window before the game, with your copy's own `PIC1.PNG` art on top:
 | **Skip the intro** | Goes straight to the title screen, without the logos and the title animation. Also in the game's Options (**F1**). |
 | **Start the game directly next time** | Skips the window. Hold **Shift** while opening it to see the window again. |
 | **Saves** · **Logs** | **Saves** opens the saves folder (`engine\savedata`); **Logs** opens the launcher's built-in live log viewer on `logs\stdout.log` (switch tabs for `build.log` / `stderr.log`, or **Open folder** to open `logs\` in Explorer). |
+| **Updates** | Checks GitHub Releases for a newer official version; when one is available it becomes **Update now** and self-upgrades the standalone release bundle after verification (see [Updates](#play-it)). |
 
 Enter plays, Esc quits, Tab moves between the buttons.
 
@@ -218,7 +234,8 @@ Override with `[launcher] ui_lang=zh` / `en` / `auto` in `launcher.ini`, or temp
 for the change to apply. RecompLauncher's own setup UI still uses `recomplauncher.json` strings (English).
 
 Command line (handy for Steam shortcuts): `-play` uses the saved choice, `-2k` forces 2560×1440,
-`-4k` forces 3840×2160 full screen (on a 4K monitor), `-fullscreen` forces full screen.
+`-4k` forces 3840×2160 full screen (on a 4K monitor), `-fullscreen` forces full screen, and
+`--check-update` opens the launcher window and checks for release updates immediately.
 
 ### Resolution and smoothing
 

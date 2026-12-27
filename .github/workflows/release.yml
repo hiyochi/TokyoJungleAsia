@@ -151,15 +151,17 @@ jobs:
           if ((git -C $rc rev-parse HEAD).Trim() -ne $pinned) { throw "ps3recomp checkout is not $pinned" }
           "PS3RECOMP_SRC=$rc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Test launcher (.iso support, manifest and compiled C harness)
+      - name: Test launcher (.iso support, self-update, manifest and compiled C harness)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env:ZIG = Join-Path $env:ZIG_SRC 'zig.exe'
-          # Run once with zig available: covers pure-Python + manifest tests plus the C harness
+          # Run once with zig available: covers pure-Python + manifest tests plus the C harnesses
           # (also warms ZIG_GLOBAL_CACHE_DIR with console mingw CRT before the verify build).
           python -m unittest discover -s tests -p test_launcher_iso.py -v
           if ($LASTEXITCODE -ne 0) { throw "launcher ISO tests failed" }
+          python -m unittest discover -s tests -p test_launcher_update.py -v
+          if ($LASTEXITCODE -ne 0) { throw "launcher update tests failed" }
 
       - name: Make release zip (scripts/make_release.ps1)
         shell: pwsh
@@ -222,13 +224,15 @@ jobs:
           }
 
           # 2. Layout and patch stamp checks.
-          foreach ($need in @('TokyoJungle.exe', 'recomplauncher.json', 'LICENSE', 'THIRD-PARTY.txt',
+          foreach ($need in @('TokyoJungle.exe', 'version.txt', 'recomplauncher.json', 'LICENSE', 'THIRD-PARTY.txt',
                               'source\tokyojungle\COMMIT', 'source\tokyojungle\scripts\tj_build_all.ps1',
                               'source\ps3recomp\.tj-patched',
                               'tools\zig\zig.exe', 'tools\python\python.exe',
                               'tools\cmake\bin\cmake.exe', 'tools\ninja.exe', 'tools\ffmpeg.exe')) {
               if (-not (Test-Path (Join-Path $verify $need))) { throw "missing expected entry in zip: $need" }
           }
+          $rootVer = (Get-Content -Raw (Join-Path $verify 'version.txt')).Trim()
+          if ($rootVer -ne $env:RELEASE_VERSION) { throw "version.txt ($rootVer) != RELEASE_VERSION ($env:RELEASE_VERSION)" }
           $head = (git rev-parse HEAD).Trim()
           $commitFile = (Get-Content -Raw (Join-Path $verify 'source\tokyojungle\COMMIT')).Trim()
           if ($commitFile -ne $head) { throw "COMMIT file ($commitFile) != HEAD ($head)" }

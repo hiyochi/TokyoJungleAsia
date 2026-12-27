@@ -605,14 +605,21 @@ if (-not $keepLauncher) {
 Say 'Compiling the launcher' 0.96
 $launcherSrc = Join-Path $Repo 'tools\launcher\launcher.c'
 $launcherExe = Join-Path $Work 'TokyoJungle.exe'
+# Release bundles carry version.txt with the tag: keep it embedded across game rebuilds.
+$verArgs = @()
+$verFile = Join-Path $Root 'version.txt'
+if (Test-Path -LiteralPath $verFile) {
+    $rv = (Get-Content -Raw -LiteralPath $verFile).Trim()
+    if ($rv -match '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') { $verArgs = @("-DTJ_VERSION=$rv") }
+}
 if ($Bundled) {
     # zig compiles the .rc (the icon) itself; -municode for wWinMain, no console window.
     Run 'launcher' { & $zig cc -target x86_64-windows-gnu -O2 -municode '-Wl,--subsystem,windows' `
-        "-DTJ_COMMIT=$($Head.Trim())" $launcherSrc (Join-Path $Repo 'tools\launcher\launcher.rc') `
-        -luser32 -lgdi32 -lcomctl32 -ldwmapi -lshell32 -lole32 -lwindowscodecs -luuid -o $launcherExe }
+        "-DTJ_COMMIT=$($Head.Trim())" @verArgs $launcherSrc (Join-Path $Repo 'tools\launcher\launcher.rc') `
+        -luser32 -lgdi32 -lcomctl32 -ldwmapi -lshell32 -lole32 -lwindowscodecs -luuid -lwinhttp -lbcrypt -o $launcherExe }
 } else {
     Run 'launcher icon' { llvm-rc /no-preprocess "/FO$Work\launcher.res" (Join-Path $Repo 'tools\launcher\launcher.rc') }
-    Run 'launcher' { clang-cl /O2 /nologo /MT /utf-8 -D_CRT_SECURE_NO_WARNINGS "-DTJ_COMMIT=$($Head.Trim())" $launcherSrc "/Fe:$launcherExe" "/Fo:$Work\launcher.obj" /link "$Work\launcher.res" /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib dwmapi.lib shell32.lib ole32.lib windowscodecs.lib uuid.lib }
+    Run 'launcher' { clang-cl /O2 /nologo /MT /utf-8 -D_CRT_SECURE_NO_WARNINGS "-DTJ_COMMIT=$($Head.Trim())" @verArgs $launcherSrc "/Fe:$launcherExe" "/Fo:$Work\launcher.obj" /link "$Work\launcher.res" /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib dwmapi.lib shell32.lib ole32.lib windowscodecs.lib uuid.lib winhttp.lib bcrypt.lib }
 }
 }
 Pop-Location
