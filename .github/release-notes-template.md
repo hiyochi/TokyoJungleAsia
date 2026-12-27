@@ -22,7 +22,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "E:\game\Tokyo Jungle\app\so
 
 **默认特点（亚版）**：繁体中文（`lang/CH`，可在设置里切换韩文 `lang/KO`）、微软正黑 + 韩文 Malgun 伴侣字体回退（无缺字方块）、原生 `○` 确认（键盘 `F`）、免 HDD 安装直接读取、`BCAS20233-AUTO-` 存档前缀。启动器窗口在简体中文版 Windows 上默认显示简体中文界面（可在 `launcher.ini` 的 `[launcher]` 段用 `ui_lang=en` 切回英文，与游戏内语言互不影响）。
 
-**内置检查更新与一键自升级（独立解压包）：** 包含此功能的启动器会在窗口显示时后台检查本仓库正式版 Release，发现新版本后点击绿色 **立即升级 / Update now** 即可按 `SHA256SUMS.txt` 校验并自升级（保留存档、设置、已解包游戏数据与玩家 ISO/.rap；升级后按提示重新构建游戏）。也可运行 `TokyoJungle.exe --check-update` 手动触发。`--prepare` 与 Git 源码目录不会自升级；通过 RecompLauncher 下载（或收录进其游戏库）的安装始终交给 RecompLauncher 的“更新”页/自动更新管理——即使绕过 RecompLauncher 直接双击 `TokyoJungle.exe`，也会通过其 `library.json` 等记录识别并完全跳过自升级与联网检查。更早版本的启动器需先手动解压本包覆盖一次以获得自升级能力。
+**内置检查更新与一键自升级（独立解压包）：** 包含此功能的启动器会在窗口显示时后台检查本仓库正式版 Release，发现新版本后点击绿色 **立即升级 / Update now** 即可按 `SHA256SUMS.txt` 校验并自升级（保留存档、设置、已解包游戏数据与玩家 ISO/.rap；升级后按提示重新构建游戏）。也可运行 `TokyoJungle.exe --check-update` 手动触发。`--prepare` 与 Git 源码目录不会自升级；通过 RecompLauncher 下载（或收录进其游戏库）的安装始终交给 RecompLauncher 的“更新”页/自动更新管理——即使绕过 RecompLauncher 直接双击 `TokyoJungle.exe`，也会通过其 `library.json` 等记录识别并完全跳过自升级与联网检查（不显示升级按钮，仅留一行只读提示）。更早版本的启动器需先手动解压本包覆盖一次以获得自升级能力。
 
 > 关于 RPCS3 解密：不传 `-Rpcs3` 时脚本只自动查找 `C:\Emulator\PS3\rpcs3.exe`、`%ProgramFiles%\RPCS3\rpcs3.exe` 和 `.build\rpcs3\rpcs3.exe`，找不到会自动从 GitHub 官方仓库下载便携 RPCS3 到解压目录的 `.build\rpcs3`（完全隔离，不碰你装在别处的模拟器）。命令行也可加 `-Rpcs3 <rpcs3.exe路径>` 指定现有的 RPCS3。详情见压缩包内 `source\tokyojungle\README.zh-CN.md`。
 

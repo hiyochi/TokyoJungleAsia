@@ -73,6 +73,8 @@ class LauncherUpdateWiringTest(unittest.TestCase):
         self.assertIn('L".recomplauncher-game-update"', c)
         self.assertIn("S_UPD_MANAGED_BY_RL", c)
         self.assertIn("update_owner_kind(", c)
+        self.assertIn("if (g_update_owner_kind != 1) add(hwnd, ID_UPDATE", c)
+        self.assertIn("if (!g_update_supported || !g_upd_available || g_building || g_upd_wnd) return;", c)
         wmain = c[c.index("int WINAPI wWinMain"):]
         self.assertLess(wmain.index("if (arg_prepare) return prepare(arg_game);"),
                         wmain.index("init_version_info();"))

@@ -1929,7 +1929,7 @@ static const wchar_t* const g_str_en[S_COUNT] = {
     L"Could not check for updates:\n\n%ls", L"Update failed:\n\n%ls",
     L"Update failed:\n\n%ls\n\nOpen the folder with launcher-update.log?",
     L"Update installed, but TokyoJungle.exe could not be restarted automatically. Start it manually from:",
-    L"Installed and managed by RecompLauncher: please update this game in RecompLauncher (Updates tab or the game's page)."
+    L"Updates are managed by RecompLauncher (Updates tab / game page)."
 };
 
 static const wchar_t* const g_str_zh[S_COUNT] = {
@@ -1993,7 +1993,7 @@ static const wchar_t* const g_str_zh[S_COUNT] = {
     L"无法检查更新：\n\n%ls", L"更新失败：\n\n%ls",
     L"更新失败：\n\n%ls\n\n是否打开 launcher-update.log 所在的日志文件夹？",
     L"更新已安装，但未能自动重启 TokyoJungle.exe，请手动双击启动它：",
-    L"本游戏由 RecompLauncher 下载和管理：请在 RecompLauncher 的“更新”页或游戏页面中升级。"
+    L"由 RecompLauncher 管理更新，请在 RecompLauncher 中升级。"
 };
 _Static_assert(sizeof(g_str_en) / sizeof(g_str_en[0]) == S_COUNT, "en string table size");
 _Static_assert(sizeof(g_str_zh) / sizeof(g_str_zh[0]) == S_COUNT, "zh string table size");
@@ -3361,7 +3361,7 @@ static void start_update_check(HWND hwnd, int manual) {
 }
 
 static void prompt_and_start_update(HWND hwnd) {
-    if (!g_upd_available || g_building) return;
+    if (!g_update_supported || !g_upd_available || g_building) return;
     wchar_t cur[80], msg[1024];
     current_version_display_w(cur, 80);
     swprintf(msg, 1024, ui_str(S_FMT_UPD_CONFIRM), g_upd_tag_w, cur);
@@ -3522,7 +3522,7 @@ static LRESULT CALLBACK upd_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 }
 
 static void start_update_apply(HWND owner) {
-    if (!g_upd_available || g_building || g_upd_wnd) return;
+    if (!g_update_supported || !g_upd_available || g_building || g_upd_wnd) return;
     save_settings();
     wchar_t bdir[MAXP], relname[128];
     if (!path_join_cap(bdir, MAXP, g_base, L".build") || !make_dirs_w(bdir)) {
@@ -3743,7 +3743,7 @@ static int layout_setup(HWND hwnd) {
     g_y_update_info = S(y);
     y += 22 + 10;
     add(hwnd, ID_BUILDLOG, MARGIN, y, 120, BUTTON_H);
-    add(hwnd, ID_UPDATE, 156, y, 88, BUTTON_H);
+    if (g_update_owner_kind != 1) add(hwnd, ID_UPDATE, 156, y, 88, BUTTON_H);
     add(hwnd, ID_QUIT, WIN_W - MARGIN - 180 - GAP - 92, y, 92, BUTTON_H);
     add(hwnd, ID_BUILD, WIN_W - MARGIN - 180, y, 180, BUTTON_H);
     return y + BUTTON_H + MARGIN;
@@ -3785,10 +3785,17 @@ static int layout(HWND hwnd) {
     y += SKIP_H + 12;
     g_y_update_info = S(y);
     y += 22 + 12;
-    add(hwnd, ID_SAVES, MARGIN, y, 64, BUTTON_H);
-    add(hwnd, ID_LOGS, MARGIN + 64 + 8, y, 64, BUTTON_H);
-    add(hwnd, ID_UPDATE, MARGIN + 64 + 8 + 64 + 8, y, 120, BUTTON_H);
-    add(hwnd, ID_QUIT, WIN_W - MARGIN - 140 - GAP - 80, y, 80, BUTTON_H);
+    if (g_update_owner_kind == 1) {
+        /* RecompLauncher owns updates: original four-button row, no Updates button. */
+        add(hwnd, ID_SAVES, MARGIN, y, 92, BUTTON_H);
+        add(hwnd, ID_LOGS, MARGIN + 92 + GAP, y, 92, BUTTON_H);
+        add(hwnd, ID_QUIT, WIN_W - MARGIN - 140 - GAP - 92, y, 92, BUTTON_H);
+    } else {
+        add(hwnd, ID_SAVES, MARGIN, y, 64, BUTTON_H);
+        add(hwnd, ID_LOGS, MARGIN + 64 + 8, y, 64, BUTTON_H);
+        add(hwnd, ID_UPDATE, MARGIN + 64 + 8 + 64 + 8, y, 120, BUTTON_H);
+        add(hwnd, ID_QUIT, WIN_W - MARGIN - 140 - GAP - 80, y, 80, BUTTON_H);
+    }
     add(hwnd, ID_PLAY, WIN_W - MARGIN - 140, y, 140, BUTTON_H);
     return y + BUTTON_H + MARGIN;
 }

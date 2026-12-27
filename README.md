@@ -150,7 +150,8 @@ it and persistently from RecompLauncher's `library.json` (`%APPDATA%\com.recompl
 portable `<exe dir>\data\library.json` including running portable copies, or default `<SystemDrive>:\Recomp Library`
 fallback) and its `.recomplauncher-game-update` swap folder. So even if a RecompLauncher download is started
 by double-clicking `TokyoJungle.exe` directly (no RecompLauncher environment), it makes **zero** update network
-requests and only points you to RecompLauncher's **Updates** tab / game page (and update settings there), whose
+requests, hides the **Updates** button and shows only a small read-only status line pointing to
+RecompLauncher's **Updates** tab / game page (and update settings there), whose
 atomic swap updater records the new release tag and file hashes, keeps saves and settings, and re-runs `prepare`
 for the new tag (our `--prepare` also rebuilds when `engine\version.txt` differs from the launcher's commit).
 `--prepare` exits straight to the build before any update initialisation. Unzipping a new release over an old

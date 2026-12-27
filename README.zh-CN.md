@@ -166,7 +166,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 **通过 RecompLauncher 下载（或被收录进其游戏库）的安装，升级始终交给 RecompLauncher 管理**：既能从 `RECOMPLAUNCHER` 等环境变量识别，也会持久读取 RecompLauncher 的
 `library.json`（普通安装 `%APPDATA%\com.recomplauncher.app\library.json`；便携版 `<目录>\data\library.json`，含正在运行的便携版进程；并辅以默认 `<盘符>:\Recomp Library` 目录与
 `.recomplauncher-game-update` 交换目录兜底）。因此即使用户绕过 RecompLauncher 直接在资源管理器里双击 `TokyoJungle.exe`，也不会发出任何检查更新网络请求、不会覆盖它的受管文件，
-界面只提示去 RecompLauncher 的“更新”页或游戏页面升级（RecompLauncher 自带自动更新开关、原子替换、保留存档与设置，并在 tag 更新后自动重跑 `prepare` 重建；本启动器的 `already_built`
+界面不显示升级按钮，只保留一行只读小字提示去 RecompLauncher 升级（RecompLauncher 自带自动更新开关、原子替换、保留存档与设置，并在 tag 更新后自动重跑 `prepare` 重建；本启动器的 `already_built`
 也额外核对 `engine\version.txt` 提交号）。老版本启动器（尚不包含此功能）需要先手动解压新版覆盖一次；之后的新版本即可在界面内一键自升级。Git 源码目录仍用 `git pull` 更新。
 纯命令行玩家也可运行 `.\TokyoJungle.exe -play` 按上次设置直接启动游戏。
 

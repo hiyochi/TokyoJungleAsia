@@ -409,13 +409,65 @@ static int test_recomp_launcher_ownership(const wchar_t* work) {
     CHECK(update_owner_kind(port_root) == 1 && !update_can_self_update(port_root));
     CHECK(update_owner_kind(port_other) == 0 && update_can_self_update(port_other));
 
-    /* 5) UI text path: idle status names RecompLauncher. */
+    /* 5) UI: no Updates button, reflowed bottom row, read-only hint, hard apply guard. */
     CHECK(write_library_fixture(libfile, rl_root, NULL, 0));
     wcsncpy(g_base, rl_root, MAXP - 1); g_base[MAXP - 1] = 0;
     init_version_info();
+    g_ui_zh = 0;
     update_idle_status();
     CHECK(!g_update_supported && g_update_owner_kind == 1);
-    CHECK(wcsstr(g_upd_status, L"RecompLauncher") != NULL);
+    CHECK(wcscmp(g_upd_status, ui_str_lang(S_UPD_MANAGED_BY_RL, 0)) == 0);
+    g_ui_zh = 1;
+    update_idle_status();
+    CHECK(wcscmp(g_upd_status, ui_str_lang(S_UPD_MANAGED_BY_RL, 1)) == 0);
+
+    g_dpi = 96;
+    int old_setup = g_setup, old_langs = g_lang_count, old_4k = g_4k_ok;
+    g_lang_count = 0; g_4k_ok = 1;
+
+    g_setup = 0; g_update_owner_kind = 1;
+    HWND p1 = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED, 0, 0, S(WIN_W), S(700), NULL, NULL, GetModuleHandleW(NULL), NULL);
+    CHECK(p1 != NULL);
+    layout(p1);
+    CHECK(GetDlgItem(p1, ID_UPDATE) == NULL);
+    CHECK(GetDlgItem(p1, ID_SAVES) && GetDlgItem(p1, ID_QUIT) && GetDlgItem(p1, ID_PLAY));
+    RECT cr;
+    GetWindowRect(GetDlgItem(p1, ID_SAVES), &cr); CHECK(cr.right - cr.left == 92);
+    GetWindowRect(GetDlgItem(p1, ID_LOGS), &cr); CHECK(cr.right - cr.left == 92);
+    GetWindowRect(GetDlgItem(p1, ID_QUIT), &cr); CHECK(cr.right - cr.left == 92);
+    GetWindowRect(GetDlgItem(p1, ID_PLAY), &cr); CHECK(cr.right - cr.left == 140);
+    update_refresh_ui(p1);   /* safe with missing ID_UPDATE */
+    /* Hard guard: even with g_upd_available forced on, start_update_apply must not act. */
+    g_upd_available = 1; g_upd_wnd = NULL; g_building = 0;
+    HANDLE prev_ev = g_upd_cancel_event;
+    start_update_apply(p1);
+    CHECK(g_upd_wnd == NULL && g_upd_cancel_event == prev_ev);
+    g_upd_available = 0;
+    DestroyWindow(p1);
+
+    g_update_owner_kind = 0;
+    HWND p2 = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED, 0, 0, S(WIN_W), S(700), NULL, NULL, GetModuleHandleW(NULL), NULL);
+    CHECK(p2 != NULL);
+    layout(p2);
+    CHECK(GetDlgItem(p2, ID_UPDATE) != NULL);
+    GetWindowRect(GetDlgItem(p2, ID_SAVES), &cr); CHECK(cr.right - cr.left == 64);
+    DestroyWindow(p2);
+
+    g_setup = 1; g_update_owner_kind = 1;
+    HWND p3 = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED, 0, 0, S(WIN_W), S(700), NULL, NULL, GetModuleHandleW(NULL), NULL);
+    CHECK(p3 != NULL);
+    layout(p3);
+    CHECK(GetDlgItem(p3, ID_UPDATE) == NULL && GetDlgItem(p3, ID_BUILD) && GetDlgItem(p3, ID_BUILDLOG));
+    DestroyWindow(p3);
+
+    g_update_owner_kind = 0;
+    HWND p4 = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED, 0, 0, S(WIN_W), S(700), NULL, NULL, GetModuleHandleW(NULL), NULL);
+    CHECK(p4 != NULL);
+    layout(p4);
+    CHECK(GetDlgItem(p4, ID_UPDATE) != NULL);
+    DestroyWindow(p4);
+
+    g_setup = old_setup; g_lang_count = old_langs; g_4k_ok = old_4k;
     wcsncpy(g_base, work, MAXP - 1); g_base[MAXP - 1] = 0;
     return 1;
 }
