@@ -537,7 +537,7 @@ if ($Rebuild -or $stale -or -not (Test-Path $Exe)) {
     Say 'Converting the 18 SPU programs' 0.35
     Run 'tj_extract_spu_images.py' { & $py scripts\tj_extract_spu_images.py }
     Run 'tj_lift_spu.py' { & $py scripts\tj_lift_spu.py }
-    Run 'fuse_spu_loops.py' { & $py -I scripts\fuse_spu_loops.py --apply }
+    Run 'fuse_spu_loops.py' { & $py -I scripts\fuse_spu_loops.py --apply --runtime (Join-Path $Recomp 'runtime\spu') }
     Say 'Compiling the game -- 5 to 30 minutes' 0.4
     $jobs = @()
     if ($Bundled) {

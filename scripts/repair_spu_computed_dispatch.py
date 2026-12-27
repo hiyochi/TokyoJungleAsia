@@ -11,7 +11,10 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = Path(__file__).resolve().parents[2] / "ps3recomp" / "tools"
+import os
+TOOLS = (Path(os.environ["PS3RECOMP_TOOLS"]) if os.environ.get("PS3RECOMP_TOOLS")
+         else Path(os.environ["PS3RECOMP_DIR"]) / "tools" if os.environ.get("PS3RECOMP_DIR")
+         else Path(__file__).resolve().parents[2] / "ps3recomp" / "tools")
 sys.path.insert(0, str(TOOLS))
 from spu_disasm import disassemble_spu
 from build_spu_workloads import fnv1a64

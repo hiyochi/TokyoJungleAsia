@@ -118,7 +118,8 @@ LOOP = {
 # guest register but r0.  Each item is pinned (LF-normalized text, SHA-256);
 # --apply refuses and status/--check report drift when any of them changes, so
 # a new per-transfer hook or LS diagnostic forces a fresh review of the fusion.
-RUNTIME_DIR = ROOT.parent / "ps3recomp" / "runtime" / "spu"
+RUNTIME_DIR = (Path(os.environ["PS3RECOMP_DIR"]) / "runtime" / "spu"
+              if os.environ.get("PS3RECOMP_DIR") else ROOT.parent / "ps3recomp" / "runtime" / "spu")
 RUNTIME_CONTRACT = [
     # (file, kind, anchor line, sha256 of the extracted text)
     ("spu_context.h", "func", "static inline u128 spu_ls_read128(const spu_context* ctx, uint32_t lsa)",
