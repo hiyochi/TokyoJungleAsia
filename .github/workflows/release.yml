@@ -272,8 +272,10 @@ jobs:
       - name: Publish GitHub Release
         if: ${{ github.event_name == 'push' || inputs.publish }}
         shell: pwsh
+        timeout-minutes: 25
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -281,21 +283,133 @@ jobs:
           $title = "Tokyo Jungle Recomp $tag (Asian release support)"
           $head = (git rev-parse HEAD).Trim()
           $shaFile = Join-Path $PWD 'dist\SHA256SUMS.txt'
+          $zipName = $env:ZIP_NAME
           $isPrerelease = ($env:IS_PRERELEASE -eq 'true' -or $env:IS_PRERELEASE -eq 'True')
 
-          gh release view $tag --json tagName 2>&1 | Out-Null
-          if ($LASTEXITCODE -eq 0) {
-              Write-Host "Release $tag already exists: updating assets and notes (keeping existing tag)."
-              gh release upload $tag $env:ZIP_PATH $shaFile --clobber
-              if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
-              gh release edit $tag --title $title --notes-file $env:NOTES_FILE
-              if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }
-          } else {
-              if ($isPrerelease) {
-                  gh release create $tag $env:ZIP_PATH $shaFile --title $title --notes-file $env:NOTES_FILE --target $head --prerelease
-              } else {
-                  gh release create $tag $env:ZIP_PATH $shaFile --title $title --notes-file $env:NOTES_FILE --target $head --latest
+          function Invoke-GhWithTimeout {
+              param([string[]]$GhArgs, [int]$TimeoutSec = 240)
+              $ErrorActionPreference = 'Stop'
+              $quoted = foreach ($a in $GhArgs) {
+                  $s = if ($null -eq $a) { '' } else { [string]$a }
+                  if ($s -ne '' -and $s -notmatch '[\s"]') { $s }
+                  else {
+                      $esc = ($s -replace '(\\*)"', '$1$1\"' -replace '(\\*)$', '$1$1')
+                      '"' + $esc + '"'
+                  }
               }
-              if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+              $psi = New-Object System.Diagnostics.ProcessStartInfo
+              $psi.FileName = 'gh'
+              $psi.Arguments = ($quoted -join ' ')
+              $psi.UseShellExecute = $false
+              $psi.RedirectStandardOutput = $true
+              $psi.RedirectStandardError = $true
+              $psi.CreateNoWindow = $true
+              $p = New-Object System.Diagnostics.Process
+              $p.StartInfo = $psi
+              [void]$p.Start()
+              try {
+                  $outTask = $p.StandardOutput.ReadToEndAsync()
+                  $errTask = $p.StandardError.ReadToEndAsync()
+                  if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+                      try { $p.Kill() } catch {}
+                      throw "gh command timed out after $TimeoutSec seconds"
+                  }
+                  $p.WaitForExit()
+                  $code = $p.ExitCode
+                  $outTxt = $outTask.Result
+                  $errTxt = $errTask.Result
+                  return [pscustomobject]@{ Code = $code; Out = $outTxt; Err = $errTxt }
+              } finally {
+                  if (-not $p.HasExited) { try { $p.Kill() } catch {} }
+                  $p.Dispose()
+              }
           }
-          gh release view $tag --json url,tagName,assets --jq '{url, tagName, assets: [.assets[].name]}'
+
+          function Get-AssetObj {
+              param([string]$AssetName)
+              $res = Invoke-GhWithTimeout -TimeoutSec 60 -GhArgs @('api', "repos/$env:GH_REPO/releases/tags/$tag")
+              if ($res.Code -ne 0) { throw "failed to query release $tag : $($res.Err)" }
+              $rel = $res.Out | ConvertFrom-Json
+              return @($rel.assets | Where-Object { $_.name -eq $AssetName }) | Select-Object -First 1
+          }
+
+          function Remove-AssetByName {
+              param([string]$AssetName)
+              $a = Get-AssetObj -AssetName $AssetName
+              if ($a) {
+                  $del = Invoke-GhWithTimeout -TimeoutSec 60 -GhArgs @('api', '-X', 'DELETE', "repos/$env:GH_REPO/releases/assets/$($a.id)")
+                  if ($del.Code -ne 0) { throw "failed to delete old asset $AssetName : $($del.Err)" }
+              }
+          }
+
+          function Publish-AssetSafely {
+              param([string]$SourcePath, [string]$DestName)
+              $expectedSize = (Get-Item -LiteralPath $SourcePath).Length
+              $uploaded = $false
+              for ($attempt = 1; $attempt -le 3 -and -not $uploaded; $attempt++) {
+                  $tmpLocal = Join-Path $env:RUNNER_TEMP ("tj-up-{0}.zip" -f [guid]::NewGuid().ToString('N'))
+                  $tmpAssetName = [IO.Path]::GetFileName($tmpLocal)
+                  Copy-Item -LiteralPath $SourcePath -Destination $tmpLocal -Force
+                  try {
+                      Write-Host "Uploading $DestName to temporary asset $tmpAssetName (attempt $attempt/3)..."
+                      $r = $null
+                      try {
+                          $r = Invoke-GhWithTimeout -TimeoutSec 300 -GhArgs @('release', 'upload', $tag, $tmpLocal)
+                      } catch {
+                          Write-Warning $_.Exception.Message
+                          $r = [pscustomobject]@{ Code = -1; Err = $_.Exception.Message }
+                      }
+                      if ($r.Code -ne 0) {
+                          Write-Warning "gh release upload failed (rc=$($r.Code)): $($r.Err)"
+                          try { Remove-AssetByName -AssetName $tmpAssetName } catch {}
+                          Start-Sleep -Seconds 5
+                          continue
+                      }
+                      $tmpAsset = Get-AssetObj -AssetName $tmpAssetName
+                      if (-not $tmpAsset -or [int64]$tmpAsset.size -ne $expectedSize) {
+                          throw "uploaded temporary asset size mismatch or missing (expected $expectedSize, got $($tmpAsset.size))"
+                      }
+                      # Swap in the new asset only after the full upload has succeeded and size matches.
+                      Remove-AssetByName -AssetName $DestName
+                      $ren = Invoke-GhWithTimeout -TimeoutSec 60 -GhArgs @('api', '-X', 'PATCH',
+                          "repos/$env:GH_REPO/releases/assets/$($tmpAsset.id)", '-f', "name=$DestName", '-f', "label=$DestName")
+                      if ($ren.Code -ne 0) { throw "failed to rename temporary asset to $DestName : $($ren.Err)" }
+                      $finalAsset = Get-AssetObj -AssetName $DestName
+                      if (-not $finalAsset -or [int64]$finalAsset.size -ne $expectedSize) {
+                          throw "final asset verification failed for $DestName"
+                      }
+                      $uploaded = $true
+                      Write-Host "Asset $DestName uploaded and verified ($expectedSize bytes)."
+                  } finally {
+                      Remove-Item -LiteralPath $tmpLocal -Force -ErrorAction SilentlyContinue
+                  }
+              }
+              if (-not $uploaded) { throw "failed to publish asset $DestName after 3 attempts" }
+          }
+
+          # 1. Ensure a GitHub Release exists for the tag (create empty first if needed).
+          $check = Invoke-GhWithTimeout -TimeoutSec 60 -GhArgs @('release', 'view', $tag, '--json', 'tagName')
+          if ($check.Code -ne 0) {
+              $createArgs = @('release', 'create', $tag, '--title', $title, '--notes-file', $env:NOTES_FILE, '--target', $head)
+              if ($isPrerelease) { $createArgs += '--prerelease' } else { $createArgs += '--latest' }
+              $cr = Invoke-GhWithTimeout -TimeoutSec 120 -GhArgs $createArgs
+              if ($cr.Code -ne 0) {
+                  # Race fallback: another concurrent run may have created it; try editing once.
+                  $ed = Invoke-GhWithTimeout -TimeoutSec 60 -GhArgs @('release', 'edit', $tag, '--title', $title, '--notes-file', $env:NOTES_FILE)
+                  if ($ed.Code -ne 0) { throw "failed to create or edit release $tag : $($cr.Err) $($ed.Err)" }
+              }
+          } else {
+              $ed = Invoke-GhWithTimeout -TimeoutSec 60 -GhArgs @('release', 'edit', $tag, '--title', $title, '--notes-file', $env:NOTES_FILE)
+              if ($ed.Code -ne 0) { throw "failed to update release notes: $($ed.Err)" }
+          }
+
+          # 2. Upload zip safely (old zip is only replaced once the new one is complete).
+          Publish-AssetSafely -SourcePath $env:ZIP_PATH -DestName $zipName
+          # 3. SHA256SUMS.txt via the same verified path (written last to match final assets).
+          Publish-AssetSafely -SourcePath $shaFile -DestName 'SHA256SUMS.txt'
+
+          $view = Invoke-GhWithTimeout -TimeoutSec 60 -GhArgs @('release', 'view', $tag, '--json', 'url,tagName,assets')
+          Write-Host $view.Out
+          $final = $view.Out | ConvertFrom-Json
+          $names = @($final.assets | ForEach-Object { $_.name })
+          if ($zipName -notin $names -or 'SHA256SUMS.txt' -notin $names) { throw "final release is missing required assets: $($names -join ', ')" }
