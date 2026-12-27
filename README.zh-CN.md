@@ -154,10 +154,7 @@ powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
 **更新版本：** 解压新版覆盖旧目录，或拉取新代码。`TokyoJungle.exe` 检测到代码提交号变化时会显示构建界面，点击
 **Build the game** 即可；存档和设置会保留。纯命令行玩家也可在 PowerShell 中直接运行 `.\TokyoJungle.exe -play` 按上次设置启动游戏。
 
-**通过 [RecompLauncher](https://recomplauncher.com)：** 在其设置页选择游戏目录（亚版同样无需 `.rap`），它会运行同一套构建流程。
-本 Fork 的默认在线拉取仓库地址已指向 `hiyochi/TokyoJungleAsia` 且代码已推送到 GitHub，在线引导构建会直接获取本 Fork 源码；
-本地源码构建不受影响。需要注意：RecompLauncher 官方商店页面里列出的“Tokyo Jungle Recomp”条目若默认指向上游仓库，请选择指向本 Fork
-（或本地已解压的本 Fork 一键构建包）以免拉到仅支持美/欧版的上游代码。
+**通过 [RecompLauncher](https://recomplauncher.com)：** 本 Fork 的 `recomplauncher.json` 声明仓库为 `hiyochi/TokyoJungleAsia`，`game` 输入支持直接选 **`.iso` 光盘镜像**或已解包的游戏目录 / `PS3_GAME`（RecompLauncher 侧检查 ISO 根目录的 `PS3_DISC.SFB`、文件夹的 `USRDIR/EBOOT.BIN` 与 Title ID），`.rap` 为可选项且亚版完全不需要。它会调用同一套构建流程（`TokyoJungle.exe --prepare --game=…`；ISO 自动解到安装目录的 `gamedata\` 并写入 `launcher.ini`，之后 RecompLauncher 点 Play 传 `--game=<iso>` 也会自动定位到已解包目录直接启动，默认跳过启动器设置窗口——想要窗口改分辨率/语言可在 RecompLauncher 设置里把 *Settings Window* 设为 *Show*）。需要注意：RecompLauncher 官方商店里列出的“Tokyo Jungle Recomp”条目若默认指向上游 `sumeriangod` 仓库，在线拉取的仍是仅支持美/欧版的上游代码——请选用指向本 Fork 的条目，或直接使用本 Fork 的一键 Release 包。
 
 **如果出错：** 点击 **Build log**（构建问题）或 **Logs**（运行问题）查看日志，参考[故障排查](#故障排查)。
 仍未解决可到[本 Fork 的 Issues](https://github.com/hiyochi/TokyoJungleAsia/issues) 反馈并附上日志：构建问题附 `build.log`，

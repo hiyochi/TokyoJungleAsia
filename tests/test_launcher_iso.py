@@ -142,6 +142,53 @@ def find_zig() -> str | None:
     return None
 
 
+class RecompLauncherManifestTest(unittest.TestCase):
+    """recomplauncher.json rules matching RecompLauncher's check_copy (profile.rs).
+
+    In RecompLauncher, an input with both file and folder formats gets kind
+    "iso_or_folder": folders are checked with check.file / check.ids, while files are
+    checked with check.iso9660 in the ISO's ROOT directory only (never check.file).
+    """
+
+    def test_manifest_accepts_iso_and_folder_without_forcing_rap(self):
+        import json
+        m = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        self.assertEqual(m.get("repo"), "hiyochi/TokyoJungleAsia")
+        inputs = {i["id"]: i for i in m["inputs"]}
+        game = inputs["game"]
+
+        formats = game["formats"]
+        self.assertTrue(any(f["type"] == "folder" for f in formats))
+        file_fmts = [f for f in formats if f["type"] == "file"]
+        self.assertEqual(len(file_fmts), 1)
+        self.assertIn("iso", [e.lower() for e in file_fmts[0].get("extensions", [])])
+
+        # Asian folders never need .rap: no format-level requires on game.
+        for f in formats:
+            self.assertNotIn("requires", f)
+
+        chk = game["check"]
+        self.assertEqual(chk["file"], "USRDIR/EBOOT.BIN")
+        # RecompLauncher's iso9660_root_has only scans root entries, no paths with '/'.
+        self.assertEqual(chk["iso9660"], "PS3_DISC.SFB")
+        self.assertNotIn("/", chk["iso9660"])
+        self.assertNotIn("\\", chk["iso9660"])
+        self.assertEqual(set(chk["ids"]), {"NPUA80523", "NPEA00275", "NPHA80203", "BCAS20233"})
+
+        self.assertIn("iso", game["label"].lower())
+        self.assertIn(".rap", game.get("help", ""))
+
+        rap = inputs["rap"]
+        self.assertTrue(rap.get("optional"))
+        self.assertEqual(rap["role"], "key")
+
+        # Optional {input:rap} must stay in one argument so it is omitted cleanly when unset.
+        pargs = m["prepare"]["args"]
+        self.assertIn("--game={input:game}", pargs)
+        self.assertIn("--rap={input:rap}", pargs)
+        self.assertIn("--game={input:game}", m["start"]["args"])
+
+
 class LauncherIsoCTest(unittest.TestCase):
     def test_iso_reader_and_auto_discovery(self):
         zig = find_zig()

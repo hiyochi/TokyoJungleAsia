@@ -6,14 +6,22 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your extracted Tokyo Jungle folder, North American (NPUA80523) or European (NPEA00275) PSN release, or Asian NPHA80203 / BCAS20233 release (PSN or disc, v1.00 without the update), with PARAM.SFO and USRDIR inside. North American and European copies need their license (.rap), which can sit in that folder or be picked in the license row; the Asian release needs no license.",
+      "label": "Your Tokyo Jungle copy (v1.00, no 1.01 update): disc .iso image or extracted game folder",
+      "help": "Asian release (BCAS20233 disc / NPHA80203, v1.00): a disc .iso or the extracted folder — no .rap needed. North American (NPUA80523) / European (NPEA00275) PSN: the extracted folder holding PARAM.SFO and USRDIR (or PS3_GAME); these need their .rap in the license row below (or next to the folder).",
       "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        },
         {
           "type": "folder"
         }
       ],
       "check": {
         "file": "USRDIR/EBOOT.BIN",
+        "iso9660": "PS3_DISC.SFB",
         "ids": [
           "NPUA80523",
           "NPEA00275",
@@ -24,8 +32,8 @@
     },
     {
       "id": "rap",
-      "label": "Your game's license (.rap), if it isn't in that folder",
-      "help": "UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap or EP9000-NPEA00275_00-00000020120613AR.rap. Leave it out when it is in your game folder or in RPCS3's dev_hdd0\\home\\00000001\\exdata folder: the build finds it there.",
+      "label": "Your license (.rap) for US/EU copies only — Asian copies do not need it",
+      "help": "UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap or EP9000-NPEA00275_00-00000020120613AR.rap. Leave it empty for the Asian release. For US/EU you can leave it out if the .rap is next to your game folder or ISO, or in RPCS3's dev_hdd0\\home\\00000001\\exdata folder: the build finds it there.",
       "role": "key",
       "optional": true,
       "formats": [
@@ -47,7 +55,7 @@
       "--game={input:game}",
       "--rap={input:rap}"
     ],
-    "label": "Building the game from your copy (5 to 30 minutes the first time). It downloads RPCS3 (github.com/RPCS3) into the game's own folder to decrypt your copy; your own RPCS3 isn't used.",
+    "label": "Building the game from your copy (disc .iso images are unpacked automatically; 5 to 30 minutes the first time). It downloads RPCS3 (github.com/RPCS3) into .build\\rpcs3 inside the installation folder to decrypt your copy; your own RPCS3 isn't used.",
     "done": [
       "{install}/engine/tokyojungle.exe",
       "{install}/engine/input/EBOOT.ELF",

@@ -134,10 +134,16 @@ see [Building directly from an ISO](#building-directly-from-an-iso-or-powershell
 built from an older version and shows the setup screen again: press **Build the game**. Your saves
 and settings stay.
 
-**With [RecompLauncher](https://recomplauncher.com):** install Tokyo Jungle Recomp there and pick your
-game folder (put the `.rap` inside it). The launcher runs the same build on its setup screen, and Play
-opens the game's own launcher window. In RecompLauncher's big-picture mode the game starts straight
-away in full screen, with the choices last saved in that window.
+**With [RecompLauncher](https://recomplauncher.com):** `recomplauncher.json` points to
+`hiyochi/TokyoJungleAsia` and accepts either a disc **`.iso`** or an extracted game folder (or `PS3_GAME`)
+for `game` (validated as `PS3_DISC.SFB` on ISOs, `USRDIR/EBOOT.BIN` + Title ID on folders), plus an optional
+`.rap` row for US/EU copies (Asian copies never need it). It runs `TokyoJungle.exe --prepare --game=…`
+(the same build; `.iso` is unpacked into `gamedata\` and recorded in `launcher.ini` so subsequent
+`--game=<iso>` starts resolve straight to the built game) and starts the game directly by default
+(set RecompLauncher's **Settings Window** option to *Show* if you want the launcher's own window first,
+which then offers full screen / resolution and language choices). If RecompLauncher's store listing for
+"Tokyo Jungle Recomp" points to upstream `sumeriangod`, its catalog entry pulls US/EU-only code — use an
+entry pointing at this fork, or a local copy of this fork's release bundle.
 
 ### Building directly from an ISO or PowerShell (this fork)
 
