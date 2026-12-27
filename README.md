@@ -40,9 +40,15 @@ You need Windows 10/11 (64-bit), about 10 GB free, and **your own copy** of Toky
 with its license file (`.rap`), or the Asian release (`NPHA80203` PSN / `BCAS20233` disc), whose
 disc `EBOOT.BIN` decrypts through RPCS3 **without a `.rap`** and has no `tj.edat`.
 
-Download `TokyoJungle-Recomp-<version>-Windows-x64.zip` from the
-[latest release](https://github.com/sumeriangod/TokyoJungleRecomp/releases/latest) and unzip it in a
-new folder. Then:
+**For Asian support, build from this fork** rather than downloading upstream's prebuilt zip: run
+`powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 -Iso "<path-to-asia.iso>"` (or
+`scripts\launch_tokyojungle.ps1`), which builds and assembles `TokyoJungle.exe` and `engine\` in place.
+The prebuilt `TokyoJungle-Recomp-<version>-Windows-x64.zip` packages on upstream's
+[releases page](https://github.com/sumeriangod/TokyoJungleRecomp/releases) only contain the upstream US/EU
+builds. (Releases published on this fork's
+[Releases page](https://github.com/hiyochi/TokyoJungleAsia/releases) include Asian support.)
+
+With a built folder (or an upstream prebuilt zip for US/EU), then:
 
 1. **Start `TokyoJungle.exe`.**
 2. **Game folder:** choose your extracted game, the folder with `PARAM.SFO` and `USRDIR` inside.
@@ -177,6 +183,10 @@ vibration, volume, skip intro and Quit to desktop. Changes apply at once and are
 | Pause, map / Info | Enter / Backspace | Start / Back |
 | Items, menus | Numpad 8 / 2 / 4 / 6 | D-pad |
 
+On the Asian release, **menus confirm with ○** (`F` on the keyboard, or Circle on a PlayStation
+pad; `Space` / Cross does not confirm there). Set `[game] enter_button=1` in `launcher.ini` (or
+`TJ_ENTER_BUTTON_ASSIGN=1`) to switch menu confirmation to `×` instead.
+
 The first connected controller is player 1, whatever slot Windows gives it (with Steam open,
 the real pad often isn't in the first slot). To quit, close the window, press Alt+F4 or pick
 Quit to desktop in the Options (F1, press it twice); a save in progress finishes first.
@@ -206,7 +216,8 @@ set to PS3 always keeps the original ones. The pause menu's own Controls page st
 | Confirm button (`○` vs `×`) wrong in a prompt | Asia defaults to `○` confirm (`TJ_ENTER_BUTTON_ASSIGN=0`). Set `[game] enter_button=1` in `launcher.ini` or `TJ_ENTER_BUTTON_ASSIGN=1` for `×` confirm. |
 | Movies are skipped | `engine\ffmpeg.exe` is missing; build again with `TokyoJungle.exe --rebuild`. |
 | The controller does nothing | Click the game window once (input only goes to the focused window). |
-| Anything else | Logs of the last session are in `logs\stdout.log` and `logs\stderr.log`; [open an issue](https://github.com/sumeriangod/TokyoJungleRecomp/issues/new/choose) with them. |
+| Loud 5.1/7.1 audio crackles on big sounds | The default 7.1 downmix + peak limiter prevents hard clipping. To compare against the old path, set `AUDIO_DOWNMIX=0` and/or `AUDIO_LIMITER=0` in the environment. |
+| Anything else | Logs of the last session are in `logs\stdout.log` and `logs\stderr.log`; [open an issue on this fork](https://github.com/hiyochi/TokyoJungleAsia/issues) with them. For comparing firmware calls against RPCS3, the opt-in HLE/syscall trace and diff tools are documented in [docs/HLE_TRACE_DIFF.md](docs/HLE_TRACE_DIFF.md) (`PS3_HLE_CALLTRACE`). |
 
 To rebuild from scratch, start `TokyoJungle.exe --rebuild` (from a command line or a shortcut).
 
@@ -335,7 +346,7 @@ decrypted `EBOOT.ELF` and `PARAM.SFO` of your copy.
 
 ```bash
 git clone https://github.com/sp00nznet/ps3recomp.git
-git clone https://github.com/sumeriangod/TokyoJungleRecomp.git tokyojungle
+git clone https://github.com/hiyochi/TokyoJungleAsia.git tokyojungle   # this fork (upstream sumeriangod lacks the AS and CE-import patches)
 cd ps3recomp && git checkout d7fff845aca42b5083791801a01d150f5f0ec18c
 git apply ../tokyojungle/patches/ps3recomp/ps3recomp-tokyojungle-2026-10-17.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-build-fixes.patch
