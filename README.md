@@ -21,8 +21,8 @@ supported for the US (`NPUA80523`) and European (`NPEA00275`) PSN releases. **Wh
 (简体中文说明请直接看 [README.zh-CN.md](README.zh-CN.md).)
 
 **Quick links:**
-[Download latest Release](https://github.com/hiyochi/TokyoJungleAsia/releases/latest)
-(`v0.1.0` is published) · [简体中文 README](README.zh-CN.md) ·
+[Download latest Release](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) ·
+[简体中文 README](README.zh-CN.md) ·
 [Asia input hashes](docs/GAME_INPUT_HASHES.md) · [HLE trace / RPCS3 diff guide](docs/HLE_TRACE_DIFF.md)
 
 | Fork addition | What you get |
@@ -32,7 +32,7 @@ supported for the US (`NPUA80523`) and European (`NPEA00275`) PSN releases. **Wh
 | **Traditional Chinese & Korean text, no missing glyphs** | Asian data ships `lang/CH` (Traditional Chinese) and `lang/KO` (Korean) only. The launcher's **Language** selector adds `繁體中文` (`CELL_SYSUTIL_LANG_CHINESE_T` = 10, default on Chinese Windows) and `한국어` (9). `cellFont` system fallback under `TJ_REGION_AS` tries Microsoft JhengHei (`msjh.ttc`) first, then `msyh.ttc`, `simsun.ttc`, and borrows missing **Hangul** syllables from a Korean companion face (`malgun.ttf` / `gulim.ttc`). Override with `TJ_FONT_FILE` / `TJ_FONT_HANGUL_FILE`. |
 | **Native Asian console behaviour** | `○` (Circle) confirms in menus by default (keyboard `F`; `Space` / Cross does not confirm). Switch to `×` with `[game] enter_button=1` in `launcher.ini` or `TJ_ENTER_BUTTON_ASSIGN=1` (read in `cellSysutilGetSystemParamInt` for `ENTER_BUTTON_ASSIGN`; language is likewise read there for `CELL_SYSUTIL_SYSTEMPARAM_ID_LANG` via `tj_system_language()`). |
 | **Disc reads straight from extracted folder** | `PS3_HDD_GAME_ALIASES` (set to `NPHA80203,BCAS20233`) plus VFS path mappings resolve `/dev_hdd0/game/NPHA80203` and `/dev_hdd0/game/BCAS20233` onto the extracted game root, so the disc's HDD-install check passes without installing ~2 GB. Save directory prefix is `BCAS20233-AUTO-` (matching the game's embedded prefix) with atomic save transactions. Also fixes read-only `fsync` returning `EBADF` (`failed to sync file`), reports 64 GB free HDD space in `cellGame` checks, and applies SDK-correct `cellMsgDialog` type/close semantics (`TJ_REGION_AS`) that eliminate `DIALOG_NOT_OPENED` close loops. |
-| **ISO & folder-friendly build and setup UI** | New `scripts/extract_iso.py` (standard-library Python only) pulls `PS3_GAME` from a disc `.iso` into `gamedata\<iso name>` (skips `PS3_UPDATE` firmware and stray root PKGs). `scripts/tj_build_all.ps1` accepts `-Iso <file>` (or auto-finds an `.iso` in the repo root), `-Game <dir>` (game folder, `PS3_GAME`, or parent folder containing `PS3_GAME`), `-Ps3Recomp <dir>` and `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` env overrides. It always updates `launcher.ini` `game=` to the resolved folder, caps parallel compile jobs by RAM, and adds a Windows SDK lib fallback for sandboxed shells. The launcher setup screen labels `NPHA80203` / `BCAS20233`, shows `License not required` and enables **Build the game** without a `.rap`. |
+| **ISO & folder-friendly build and setup UI** | The launcher itself works straight from a disc **`.iso` or an extracted folder** (`v0.1.1+`): clicking **Game ISO or folder** lets you pick either one, and on startup it auto-fills an extracted folder next to the launcher (including `gamedata\<name>`) or an `.iso` next to the launcher or one folder above it. It reads `PARAM.SFO` directly out of the ISO9660 image in C to label `NPHA80203` / `BCAS20233`, shows `License not required` and enables **Build the game** without unpacking anything by hand (and remembers the extracted folder via `launcher.ini` for future launches). Underneath, `scripts/extract_iso.py` (stdlib Python) pulls `PS3_GAME` into `gamedata\<iso name>` (skipping `PS3_UPDATE` and stray root PKGs), and `scripts/tj_build_all.ps1` accepts `-Iso <file>`, `-Game <dir-or-.iso>` (game folder, `PS3_GAME`, outer `PS3_GAME` parent or `.iso` file), `-Ps3Recomp <dir>` and `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` env overrides. It always updates `launcher.ini` `game=` to the resolved folder, caps parallel compile jobs by RAM, and adds a Windows SDK lib fallback for sandboxed shells. |
 | **GitHub Actions prebuilt release bundle** | `.github/workflows/release.yml` builds the self-contained one-click build bundle (`TokyoJungle-Recomp-<version>-Windows-x64.zip` + `SHA256SUMS.txt`) via `scripts/make_release.ps1`. Zip brings the launcher, this source tree, pinned `ps3recomp` with all **16 patches** applied, and portable zig 0.14.1, CPython 3.12 (with `requirements.txt`), CMake, Ninja and FFmpeg 9.1 — **no Visual Studio, Git or winget needed** on the player's PC, and **no game data inside**. Release gates before publishing: pure-Python tests, copyrighted-filename blacklist scan, `COMMIT` / 16-patch stamp checks, bundled Python `-I` import test, and a real CMake + bundled-zig compilation of `ps3recomp_runtime` (`TJ_REGION=AS`). |
 | **Fixes & tools from `dysasm/ps3recomp-ce`** | Patch #16 `tj-ce-imports.patch` ports standalone CE fixes without replacing SPURS / draw engine / pacing: proper ITU-R 7.1 downmix + 1 ms lookahead peak limiter (the game opens an 8-channel port; `AUDIO_DOWNMIX=0` / `AUDIO_LIMITER=0` opt out), WASAPI `GetService`/`Start` failure cleanup so streams reopen cleanly, `cellGcmGetLastFlipTime` in **microseconds** from the same clock as `sys_time_get_system_time` (verified live within ~53 µs over 2.6 s), and Sony's default GCM FIFO word sizes (`cmdSize/4`, `0x2000`). Also adds opt-in HLE / syscall JSONL tracing (`PS3_HLE_CALLTRACE`, renamed from CE's `PS3_CALLTRACE` to avoid colliding with the loader's legacy indirect-call counter) and the full RPCS3 differential toolkit under `tools/hle_trace/` (including `make_imports_json.py` for retail EBOOTs). |
 | **SAIL `userParam` callback fix** | Found by running the new live HLE tracer on the title: `cellSailPlayerBoot` receives a non-zero `userParam` (the player's wrapper object), which `PLAYER_CALL_COMPLETED` was dropping. `src/main.cpp` now echoes `userParam` back in callback `param1` for `Boot` / `OpenStream` / `CloseStream` / `Start` / `Stop`, as Sony's `libSail` does. |
@@ -79,24 +79,56 @@ disc `EBOOT.BIN` decrypts through RPCS3 **without a `.rap`** and has no `tj.edat
 [upstream's releases page](https://github.com/sumeriangod/TokyoJungleRecomp/releases) only support US/EU.
 
 This fork's zip is the self-contained one-click build bundle described in
-[About this fork](#about-this-fork-tokyojungleasia) (latest published: `v0.1.0`). Unzip it fully into a
-new folder and follow steps 1–4 below (in step 2 you can also pick a `PS3_GAME` folder or its parent
-folder; step 3 is skipped for Asia). To build straight from a source checkout with an `.iso` instead,
-see [Building directly from an ISO](#building-directly-from-an-iso-or-powershell-this-fork) below.
+[About this fork](#about-this-fork-tokyojungleasia). Its entries (`TokyoJungle.exe`, `source\`, `tools\`,
+…) sit at the root of the zip, so Windows' **Extract All…** unpacks them into a new subfolder named after
+the zip — that's fine (see step 2 below). For example, if you put the zip and your ISO in
+`E:\game\Tokyo Jungle`:
 
-With an unzipped bundle or a built folder, then:
+```powershell
+Expand-Archive -LiteralPath "E:\game\Tokyo Jungle\TokyoJungle-Recomp-*.zip" -DestinationPath "E:\game\Tokyo Jungle\app"
+```
 
-1. **Start `TokyoJungle.exe`.**
-2. **Game folder:** choose your extracted game, the folder with `PARAM.SFO` and `USRDIR` inside.
-   The launcher tells you which release it is.
-3. **License:** the launcher finds your `.rap` in the game folder, the folder above it, next to
-   `TokyoJungle.exe`, or in RPCS3 if you play the game there (see
-   [Troubleshooting](#troubleshooting)); otherwise add it with the button:
+Then either use the GUI (steps 1–4) or run one PowerShell command with `-Bundled` (below):
+
+1. **Start `app\TokyoJungle.exe`** (double-click it, or run `.\TokyoJungle.exe` inside `app`).
+2. **Game ISO or folder:** you can pick a disc **`.iso`** directly — no manual extraction needed — or an
+   extracted folder (`PARAM.SFO` and `USRDIR` inside, a `PS3_GAME` folder, or its parent). Click the button
+   to choose **Choose a game ISO (.iso)…** or **Choose an extracted game folder…**.
+   In `v0.1.1+` the launcher also **fills this in automatically** when an extracted folder sits next to it
+   (including `gamedata\<name>`), or an `.iso` sits next to it or one folder above it — so the layout above
+   (zip unpacked into `app\`, ISO in `E:\game\Tokyo Jungle`) is pre-selected for you.
+3. **License:** for the Asian release the launcher shows `License: not required for this release` and
+   skips `.rap` completely. For US/EU `.iso` or folders it finds your `.rap` next to the image/folder, one
+   folder above, next to `TokyoJungle.exe`, or in RPCS3 (see
+   [Troubleshooting](#troubleshooting)); otherwise add it with the License button:
    `UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap` (North America) or
-   `EP9000-NPEA00275_00-00000020120613AR.rap` (Europe). The Asian release skips this step.
-4. **Build the game** and wait. The first build takes **5–30 minutes**; the window shows the step
-   it is on. When it's done, the normal [launcher window](#the-launcher) appears: pick the
-   resolution and press **Play**.
+   `EP9000-NPEA00275_00-00000020120613AR.rap` (Europe).
+4. **Build the game** and wait. The build unpacks an `.iso` (to `gamedata\<iso name>` inside the launcher's
+   folder), decrypts and compiles it. The first build takes **5–30 minutes**; the window shows the step it
+   is on. When it's done, the normal [launcher window](#the-launcher) appears: pick the resolution and
+   press **Play**.
+
+**Straight from PowerShell on the release zip (skip the GUI and manual ISO extraction):**
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "E:\game\Tokyo Jungle\app\source\tokyojungle\scripts\tj_build_all.ps1" `
+  -Root "E:\game\Tokyo Jungle\app" -Bundled -Iso "E:\game\Tokyo Jungle\Tokyo Jungle (Asia) (Zh,Ko).iso"
+```
+
+- **Always pass `-Bundled`** when running `source\tokyojungle\scripts\tj_build_all.ps1` from a release zip:
+  it tells the script to use the zip's `tools\` and pre-patched `source\ps3recomp` and not to install
+  anything with winget/Git. Omitting it runs the source-checkout path (which wants Git, LLVM and Visual
+  Studio Build Tools via winget). Also pass `-Root` = the extracted zip root (the folder containing
+  `tools\` and `source\`) — `engine\`, `TokyoJungle.exe` and `launcher.ini` end up there.
+- `-Iso` points to your `.iso`; `-Game` also accepts an `.iso` file, an extracted game folder or `PS3_GAME`.
+- RPCS3: without `-Rpcs3`, the script checks `C:\Emulator\PS3\rpcs3.exe`, `%ProgramFiles%\RPCS3\rpcs3.exe`
+  and `.build\rpcs3\rpcs3.exe`, and otherwise downloads an isolated portable RPCS3 into `.build\rpcs3`
+  (it does not touch an RPCS3 installed elsewhere such as `D:\shiro\rpcs3`). If you pass
+  `-Rpcs3 <path-to-rpcs3.exe>`, that RPCS3 runs in its own folder and writes its `log\` / `dev_hdd0\`
+  there; copy RPCS3 into `.build\rpcs3` first if you want your main emulator directory left untouched.
+
+To build straight from a source checkout with an `.iso` instead,
+see [Building directly from an ISO](#building-directly-from-an-iso-or-powershell-this-fork) below.
 
 **Updates:** unzip a new release over the old one. Its `TokyoJungle.exe` sees that the game was
 built from an older version and shows the setup screen again: press **Build the game**. Your saves
@@ -118,9 +150,10 @@ powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
     -Root (Get-Location) -Iso "Tokyo Jungle (Asia) (Zh,Ko).iso" -Rpcs3 <path-to-rpcs3.exe-or-folder>
 ```
 
-`-Game <folder>` also accepts an extracted game folder (any name), a `PS3_GAME` folder, or a parent
-folder containing `PS3_GAME`. For this Fork's repository URL the setup script clones
-`hiyochi/TokyoJungleAsia` (override with `TJ_REPO`).
+`-Game <path>` also accepts a disc `.iso` file, an extracted game folder (any name), a `PS3_GAME`
+folder, or a parent folder containing `PS3_GAME`. (Inside a release zip, run the same script with
+`-Root <extracted zip root> -Bundled` as shown in [Play it](#play-it) instead.) For this Fork's
+repository URL the setup script clones `hiyochi/TokyoJungleAsia` (override with `TJ_REPO`).
 
 **If something goes wrong,** press **Build log** (a build problem) or **Logs** (a game problem), and
 see [Troubleshooting](#troubleshooting). Still stuck?
@@ -134,11 +167,13 @@ log: `build.log` for the build, the files that **Logs** opens for the game.
    Python, CMake, Ninja and FFmpeg (for the movies). Nothing is installed and no administrator
    permission is needed.
 2. Takes this project and ps3recomp (at the commit this port was made for, with the port's
-   patches) from the zip's `source\`.
+   patches) from the zip's `source\`. When building from a `.iso`, extracts `PS3_GAME` with
+   `scripts\extract_iso.py` into `gamedata\<iso name>` first (skipped if already extracted).
 3. Decrypts `EBOOT.BIN` (and `tj.edat` for US/EU; Asia has no `tj.edat` and its disc SELF needs no `.rap`)
-   with **your** `.rap` through RPCS3. An existing RPCS3 install
-   is used if found; otherwise, or if it can't decrypt them, the latest portable build is downloaded
-   from the [official RPCS3 releases](https://github.com/RPCS3/rpcs3-binaries-win) and checked by SHA-256.
+   through RPCS3. Unless `-Rpcs3` is given, RPCS3 is looked for in `C:\Emulator\PS3\rpcs3.exe`,
+   `%ProgramFiles%\RPCS3\rpcs3.exe` and `.build\rpcs3\rpcs3.exe`; otherwise (or if it can't decrypt),
+   the latest portable build is downloaded into `.build\rpcs3` from the
+   [official RPCS3 releases](https://github.com/RPCS3/rpcs3-binaries-win) and checked by SHA-256.
    From RecompLauncher only that downloaded copy is used, and the decrypted `tj.edat` goes in
    `engine\`: your game folder isn't changed.
    The decrypted EBOOT must match the tested one byte for byte

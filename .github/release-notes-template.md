@@ -4,17 +4,25 @@
 
 ## 下载与使用（Windows 10/11 x64）
 
-1. 下载下方的 **`__ZIP_NAME__`** 并完整解压到一个新文件夹（不要直接在压缩软件里双击运行 exe，也不要解压到嵌套多层临时目录）。
-2. 准备好**你自己正版持有**的游戏拷贝（v1.00，不含 1.01 更新）：
-   - **亚洲版**：PSN `NPHA80203` 或光盘 `BCAS20233`（解压后的游戏文件夹，含 `PARAM.SFO` 和 `USRDIR\EBOOT.BIN`；也支持外层含 `PS3_GAME` 的目录）。
+1. 下载下方的 **`__ZIP_NAME__`** 并完整解压（不要直接在压缩软件里双击运行 exe）。
+   zip 根目录直接是 `TokyoJungle.exe`、`source\`、`tools\`；比如把 zip 和 ISO 都放在 `E:\game\Tokyo Jungle`，可以解压到子目录 `app`（即 `E:\game\Tokyo Jungle\app\TokyoJungle.exe`）。
+2. 准备好**你自己正版持有**的游戏拷贝（v1.00，不含 1.01 更新），**支持直接给 `.iso` 镜像，无需手动解包**：
+   - **亚洲版**：PSN `NPHA80203` 或光盘 `BCAS20233`（`.iso` 镜像，或含 `PARAM.SFO` 和 `USRDIR\EBOOT.BIN` 的解包文件夹 / `PS3_GAME` 目录）。
    - 亚洲版 `EBOOT.BIN` 为光盘 SELF，**不需要 `.rap` 授权文件**，也没有 `tj.edat`。
    - 美版 PSN `NPUA80523` / 欧版 PSN `NPEA00275` v1.00 同样支持（需要对应 `.rap`）。
-3. 双击解压目录里的 **`TokyoJungle.exe`**，选择游戏文件夹，点击 **Build the game** 即可在本机一键构建（压缩包已内置 zig / Python / CMake / Ninja / FFmpeg 和打完全部补丁的源码，**无需安装 Visual Studio、Git 或 winget**）。
+3. 图形界面（推荐）：双击 **`TokyoJungle.exe`**。启动器会自动发现它旁边（`gamedata\` 内也算）或**上一级目录**里的 `.iso` 和解包目录并自动填好；也可以点 **Game ISO or folder** 在菜单里选 **Choose a game ISO (.iso)…** 或 **Choose an extracted game folder…**。确认亚版显示 `License: not required` 后点击 **Build the game**（构建时自动解 ISO 到 `gamedata\`，压缩包已内置 zig / Python / CMake / Ninja / FFmpeg 和打好补丁的源码，**无需 Visual Studio、Git 或 winget**）。
 4. 构建完成后点击 **Play**（或运行 `TokyoJungle.exe -play`）开始游戏。
+
+也可以跳过界面直接用 PowerShell 一条命令从 ISO 构建（注意 **必须带 `-Bundled`、`-Root` 指向解压后的 zip 根目录**）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "E:\game\Tokyo Jungle\app\source\tokyojungle\scripts\tj_build_all.ps1" `
+  -Root "E:\game\Tokyo Jungle\app" -Bundled -Iso "E:\game\Tokyo Jungle\你的亚版镜像.iso"
+```
 
 **默认特点（亚版）**：繁体中文（`lang/CH`，可在设置里切换韩文 `lang/KO`）、微软正黑 + 韩文 Malgun 伴侣字体回退（无缺字方块）、原生 `○` 确认（键盘 `F`）、免 HDD 安装直接读取、`BCAS20233-AUTO-` 存档前缀。
 
-> 如果你手上只有 **`.iso`** 镜像文件而不是解包文件夹：用解包工具（或仓库里的 `scripts/extract_iso.py`）提取其中的 `PS3_GAME` 文件夹，然后在启动器里选择该文件夹或它的父目录即可。详情见 `README.zh-CN.md`。
+> 关于 RPCS3 解密：不传 `-Rpcs3` 时脚本只自动查找 `C:\Emulator\PS3\rpcs3.exe`、`%ProgramFiles%\RPCS3\rpcs3.exe` 和 `.build\rpcs3\rpcs3.exe`，找不到会自动从 GitHub 官方仓库下载便携 RPCS3 到解压目录的 `.build\rpcs3`（完全隔离，不碰你装在别处的模拟器）。命令行也可加 `-Rpcs3 <rpcs3.exe路径>` 指定现有的 RPCS3。详情见压缩包内 `source\tokyojungle\README.zh-CN.md`。
 
 ## SHA-256
 

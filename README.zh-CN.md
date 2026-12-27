@@ -8,7 +8,7 @@
 
 > **关于本 Fork（TokyoJungleAsia）**：本仓库是上游
 > [sumeriangod/TokyoJungleRecomp](https://github.com/sumeriangod/TokyoJungleRecomp) 的衍生版本（维护者 `hiyochi`），在完整保留美版/欧版支持的基础上新增
-> **亚洲版（`NPHA80203` PSN / `BCAS20233` 光盘）** 支持、**直接 ISO 解包与免 `.rap` 构建**、**GitHub Actions 预编译一键构建包**（[Releases 直达](https://github.com/hiyochi/TokyoJungleAsia/releases/latest)，已发布 `v0.1.0`），并移植了
+> **亚洲版（`NPHA80203` PSN / `BCAS20233` 光盘）** 支持、**直接 ISO 解包与免 `.rap` 构建**、**GitHub Actions 预编译一键构建包**（[Releases 直达](https://github.com/hiyochi/TokyoJungleAsia/releases/latest)，`v0.1.1` 起一键包和启动器均可直接吃 `.iso`），并移植了
 > [dysasm/ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce) 的独立音频/GCM 修复与 HLE 差分调试工具。下方正文保留原版说明结构并融入了本 Fork 特性；英文原版结构说明见 [README.md](README.md)（含英文版 [About this fork](README.md#about-this-fork-tokyojungleasia) 总表）。
 
 《东京丛林》（**Tokyo Jungle**，PS3，2012）的原生 Windows 移植版，通过
@@ -28,8 +28,9 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 - **免 HDD 安装直接运行与原生亚版行为**：`PS3_HDD_GAME_ALIASES` 与 VFS 映射把 `/dev_hdd0/game/NPHA80203` 和
   `/dev_hdd0/game/BCAS20233` 都映射到解包根目录，光盘跳过硬盘安装直接读取资源；原生 `○` 确认（键盘 `F`）、`BCAS20233-AUTO-`
   存档前缀（原子防坏档）、只读 `fsync` 修复与 SDK `cellMsgDialog` 语义修复（避免 `DIALOG_NOT_OPENED` 循环）。
-- **直接 ISO 解包构建与免 `.rap` 安装界面**：自带纯标准库 `scripts/extract_iso.py`，`tj_build_all.ps1` 支持 `-Iso`（或自动扫描根目录 ISO），
-  启动器安装界面自动识别亚版并显示 `License not required`，无需 `.rap` 即可点击 **Build the game**；自动识别 `PS3_GAME` 外层父目录并更新 `launcher.ini`。
+- **直接 ISO 构建与免 `.rap` 安装界面**：启动器本身（`v0.1.1+`）就能直接选 `.iso` 文件并自动发现旁边的 `.iso`（支持启动器同级、上一级目录及解包子目录），
+  直接读取 ISO 内的 `PARAM.SFO` 显示亚版标识并点亮 **Build the game**（显示 `License not required`）；构建时自动用自带纯标准库 `scripts/extract_iso.py` 把 `PS3_GAME` 解到 `gamedata\<ISO 名>`。
+  `tj_build_all.ps1` 支持 `-Iso`（或自动扫描 `-Root` 根目录 ISO）与 `-Game <目录或 .iso>`，自动识别 `PS3_GAME` 外层父目录并更新 `launcher.ini`。
 - **GitHub Actions 预编译一键构建包**：本仓库 [Releases](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 发布自带源码、16 个补丁与便携工具链的
   压缩包（不含游戏数据），发版前 CI 自动做版权黑名单扫描、Python 隔离导入与内置 zig 编译自检。
 - **独立移植的音频与 GCM 修正**：修复了 8 声道下混硬削波导致的爆音，修正了 `cellGcmGetLastFlipTime` 微秒时钟单位，回传了 SAIL 回调丢失的 `userParam`，
@@ -63,28 +64,65 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 
 ### 方式一：下载本 Fork 的 GitHub Release 一键构建包（最省事，无需装编译环境）
 
-到本仓库的 [Releases 页面](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 下载最新版（当前已发布
-[`v0.1.0`](https://github.com/hiyochi/TokyoJungleAsia/releases/tag/v0.1.0)）的 `TokyoJungle-Recomp-<version>-Windows-x64.zip`。
-下载后可在 PowerShell 用下面命令核对哈希，并与同页面下载的 `SHA256SUMS.txt` 内容比对：
+到本仓库的 [Releases 页面](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 下载最新版（`v0.1.1` 及更新版本）的
+`TokyoJungle-Recomp-<version>-Windows-x64.zip` 和 `SHA256SUMS.txt`。下载后可在 PowerShell 用下面命令核对哈希，
+并与 `SHA256SUMS.txt` 内容比对：
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 .\TokyoJungle-Recomp-v0.1.0-Windows-x64.zip).Hash.ToLowerInvariant()
+(Get-FileHash -Algorithm SHA256 .\TokyoJungle-Recomp-*.zip).Hash.ToLowerInvariant()
 ```
 
 这个 zip 由 GitHub Actions 调用仓库自带的 `scripts/make_release.ps1` 自动打包，内部包含启动器 `TokyoJungle.exe`、
 已打好全部补丁的源码（`source\`）以及便携版 zig / Python / CMake / Ninja / FFmpeg（`tools\`），**不含任何游戏数据**，
-也**不需要安装 Visual Studio、Git 或 winget**：
+也**不需要安装 Visual Studio、Git 或 winget**。
 
-1. 把 zip **完整解压**到一个新的文件夹里。
-2. 双击解压目录里的 `TokyoJungle.exe`，在 **Game folder** 里选择你的亚版解包目录（含 `PARAM.SFO` 和 `USRDIR`）或外层
-   `PS3_GAME` 父目录；亚版 **License** 会显示 `License not required`（无需 `.rap`）。
-3. 点击 **Build the game**，等待本机一键编译完成（首次约 15–30 分钟，视 CPU 而定）。
-4. 完成后点击 **Play** 开始游戏。
+**目录结构提示**：zip 根目录直接就是 `TokyoJungle.exe`、`source\`、`tools\`（没有统一的顶层外壳文件夹）。
+如果你把 zip 和 `.iso` 放在同一个目录（例如 `E:\game\Tokyo Jungle`），推荐解压到它的子文件夹 `app`（Windows 右键
+“全部解压”默认生成的同名子文件夹也可以，把下面路径里的 `app` 换成那个文件夹名即可）：
 
-如果你手上只有 `.iso` 镜像文件，可先用解包工具提取其中的 `PS3_GAME` 文件夹再按上面第 2 步选择目录，或者用下面的
-源码方式直接传 `-Iso`。
+```powershell
+Expand-Archive -LiteralPath "E:\game\Tokyo Jungle\TokyoJungle-Recomp-*.zip" -DestinationPath "E:\game\Tokyo Jungle\app"
+```
 
-### 方式二：从源码直接用 ISO 一键构建（开发者/本机已有仓库时）
+接下来**二选一**：
+
+#### 方式 1A：双击 `TokyoJungle.exe` 走图形界面（`v0.1.1+` 可直接选 `.iso`）
+
+1. 双击 `app\TokyoJungle.exe`。
+2. 在 **Game ISO or folder** 处：
+   - **已经自动填好了**：启动器会自动查找它旁边的解包游戏目录（包括 `gamedata\<子目录>`），以及**它同级或上一级目录**里的
+     `.iso` 文件——上面这种“ISO 在 `E:\game\Tokyo Jungle`、`TokyoJungle.exe` 在 `app\`”的摆法会被直接找到。
+   - 没自动填或想换文件：点该按钮，在弹出菜单里选 **Choose a game ISO (.iso)…**（直接选镜像，无需手动解包）或
+     **Choose an extracted game folder…**（选含 `PARAM.SFO` 和 `USRDIR` 的目录、`PS3_GAME` 或其父目录）。
+   - 识别后下方提示会显示 `Asian disc release (BCAS20233). ISO: extracted automatically on build.`。
+3. 亚版 **License** 显示 `License: not required for this release`（无需 `.rap`），直接点 **Build the game**。构建脚本会自动把
+   ISO 解包到 `app\gamedata\<ISO 名>` 再编译（首次约 15–30 分钟，视 CPU 而定，窗口会显示当前进度）。
+4. 完成后自动进入启动器设置页，选好分辨率和语言（繁體中文 / 한국어）点 **Play**（也可运行 `TokyoJungle.exe -play`）。
+   以后再次双击 `TokyoJungle.exe` 会直接用上次构建的目录启动，不需要重新选 ISO。
+
+#### 方式 1B：在 Release 解压包上直接用 PowerShell 一条命令构建（跳过界面与手动解 ISO）
+
+在任意 PowerShell 窗口执行（路径换成你的实际位置）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "E:\game\Tokyo Jungle\app\source\tokyojungle\scripts\tj_build_all.ps1" `
+  -Root "E:\game\Tokyo Jungle\app" -Bundled -Iso "E:\game\Tokyo Jungle\Tokyo Jungle (Asia) (Zh,Ko).iso"
+```
+
+- **在 Release 解压包里运行必须带 `-Bundled`**：它让脚本使用 zip 自带的 `tools\` 与已打好补丁的 `source\ps3recomp`，绝不调用
+  winget / Git。漏掉 `-Bundled` 会误入下面的“源码开发者模式”，试图用 winget 安装 VS Build Tools、LLVM 并用 Git 拉 `ps3recomp`。
+- **`-Root` 必须指向解压后的 zip 根目录**（即包含 `tools\` 和 `source\` 的那个文件夹，例如上面的 `app`）：构建出的 `engine\`、
+  `TokyoJungle.exe` 和 `launcher.ini` 都放在 `-Root` 里。构建完成后双击 `-Root` 下的 `TokyoJungle.exe` 即可游玩。
+- `-Iso` 传 `.iso` 路径；也可以用 `-Game` 传 `.iso`、已解包目录或 `PS3_GAME` 目录。
+- **RPCS3 说明**：不传 `-Rpcs3` 时，脚本只检查 `C:\Emulator\PS3\rpcs3.exe`、`%ProgramFiles%\RPCS3\rpcs3.exe` 和 `.build\rpcs3\rpcs3.exe`，
+  找不到就自动从 GitHub 官方仓库下载一份便携 RPCS3 到 `.build\rpcs3`（隔离运行，不会碰你装在别处的模拟器，但需能访问 GitHub）。
+  若传 `-Rpcs3 "D:\path\to\rpcs3.exe"` 复用你现有的 RPCS3，RPCS3 解密时会在它自己的目录写 `log\` 和 `dev_hdd0\` 日志目录；
+  不想动主模拟器目录的话，可先把 RPCS3 复制到 `app\.build\rpcs3` 再传 `-Rpcs3` 指过去，或者直接不传 `-Rpcs3`。
+
+### 方式二：从 Git 源码直接用 ISO 一键构建（仅限克隆仓库的开发者）
+
+> 仅适用于 `git clone` 出来的源码仓库（带 `.git`）。**不要**在 Release 解压包的 `source\tokyojungle` 里不带 `-Bundled`
+> 运行这条命令——一键包的命令行用法请看上面的方式 1B（见[立即游玩](#立即游玩)一节）。
 
 在仓库根目录直接执行（把 ISO 路径换成你的亚版镜像路径）：
 
@@ -99,13 +137,13 @@ powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
 - `-Rebuild` 强制重新执行全部提升与编译步骤。
 - 脚本使用 `scripts/extract_iso.py`（仅用 Python 标准库）把 ISO 中的 `PS3_GAME` 解包到 `gamedata\<ISO 文件名>`（自动跳过
   `PS3_UPDATE` 主机固件目录，不会碰根目录里可能夹带的第三方 PKG），识别区域并写入 `launcher.ini` 的 `game=` 路径。
-- 已解包目录也可以用 `-Game <目录>` 传入：支持任意名字的解包根目录、`PS3_GAME` 目录本身，或包含 `PS3_GAME` 的父目录。
+- 已解包目录也可以用 `-Game <路径>` 传入：支持 `.iso` 文件本身、任意名字的解包根目录、`PS3_GAME` 目录本身，或包含 `PS3_GAME` 的父目录。
 - 构建完成后，仓库根目录会生成 `TokyoJungle.exe` 和 `engine\`（游戏本体）。
 
 然后：
 
 1. **启动 `TokyoJungle.exe`**（不带参数）。
-2. 如果进入设置界面：**Game folder** 选择解包后的游戏目录（里面有 `PARAM.SFO` 和 `USRDIR`；也可以选它的外层 `PS3_GAME` 父目录）。
+2. 如果进入设置界面：**Game ISO or folder** 可直接选 `.iso` 或解包后的游戏目录（里面有 `PARAM.SFO` 和 `USRDIR`；也可以选 `PS3_GAME` 或其外层父目录），
    启动器会自动显示识别出的版本（例如 `Asian disc release (BCAS20233).`）。
 3. **License**：亚版显示 `License not required`（按钮显示 `License not required` 且不可点），直接跳到第 4 步。
    美/欧版会自动在游戏目录、上级目录、`TokyoJungle.exe` 同级目录或 RPCS3 的 `exdata` 目录中查找 `.rap`：

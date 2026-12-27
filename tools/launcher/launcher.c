@@ -20,14 +20,17 @@
  * -fullscreen forces full screen. Holding Shift while
  * starting shows the window even when "start directly" was ticked.
  *
- * Until the game is built (or after a new release), a setup screen picks the game folder
- * and its license and runs the build: Git and this launcher's version of the project in
- * .build\, then scripts\tj_build_all.ps1 (tools, decryption, recompilation, engine\).
+ * Until the game is built (or after a new release), a setup screen picks a game .iso or an
+ * extracted game folder and its license and runs the build (ISOs are unpacked by the build
+ * script into gamedata\). A .iso or extracted folder next to this launcher (or a .iso one
+ * folder above, when this launcher sits in a subfolder) is filled in automatically. From a
+ * source checkout the build clones Git into .build\; from the release zip it uses the bundled
+ * source\ and tools\.
  *   --rebuild         builds again from scratch (the setup screen, then -Rebuild)
  *
  * For RecompLauncher (recomplauncher.json), only used when passed:
- *   --game <folder>   the extracted game folder, anywhere (instead of [paths] game=);
- *                     also --game=<folder>
+ *   --game <folder>   the extracted game folder or a .iso file, anywhere (instead of
+ *                     [paths] game=); also --game=<path>
  *   --rap=<file>      the game's .rap license, anywhere (the build's first choice)
  *   --prepare         runs the build on that folder with no window and passes its
  *                     "progress 0.4 Text" lines through on stdout; when engine\ is already
@@ -47,8 +50,10 @@
 #include <wincodec.h>
 #include <shobjidl.h>
 #include <shlobj.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 #define MAXP 1024
@@ -313,7 +318,7 @@ static const wchar_t* const g_names[ID_LAST - ID_RES_720] = {
     L"Show the FPS counter", L"Skip the intro",
     L"Start the game directly next time (hold Shift to see this window)",
     L"Saves", L"Logs", L"Quit", L"Play",
-    L"Game folder", L"License", L"Build the game", L"Build log",
+    L"Game ISO or folder", L"License", L"Build the game", L"Build log",
 };
 
 static HFONT font(int px, int weight, const wchar_t* face) {
@@ -501,6 +506,8 @@ static const wchar_t* release_rap(const wchar_t* release) {
     return !wcscmp(release, L"NPEA00275") ? L"EP9000-NPEA00275_00-00000020120613AR.rap"
                                           : L"UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap";
 }
+static int is_iso_file(const wchar_t* path);
+
 static int can_build(void) {
     return g_release && (g_rap[0] || !needs_license(g_release));
 }
@@ -509,15 +516,24 @@ static int can_build(void) {
 static void paint_setup(HDC mem, int m, int w) {
     const UINT one = DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS;
     const int hint_y = S(LABEL_H + TOGGLE_H + 8);
-    text_at(mem, g_f_label, C_DIM, m, g_y_folder, w, S(18), L"GAME FOLDER", one);
+    text_at(mem, g_f_label, C_DIM, m, g_y_folder, w, S(18), L"GAME ISO OR FOLDER", one);
     const int bad_folder = g_game[0] && !g_release;
+    wchar_t folder_hint[200];
+    const wchar_t* rel_hint = !wcscmp(g_release ? g_release : L"", L"NPEA00275") ? L"European release (NPEA00275)."
+                              : !wcscmp(g_release ? g_release : L"", L"NPHA80203") ? L"Asian PSN release (NPHA80203)."
+                              : !wcscmp(g_release ? g_release : L"", L"BCAS20233") ? L"Asian disc release (BCAS20233)."
+                              : L"North American release (NPUA80523).";
+    if (g_release && is_iso_file(g_game))
+        swprintf(folder_hint, 200, L"%ls ISO: extracted automatically on build.", rel_hint);
+    else if (g_release) wcscpy(folder_hint, rel_hint);
+    else if (!g_game[0])
+        wcscpy(folder_hint, L"Pick a .iso or an extracted folder (or put a .iso next to this launcher).");
+    else if (is_iso_file(g_game))
+        wcscpy(folder_hint, L"Not a supported Tokyo Jungle v1.00 disc ISO (APP_VER 01.00 needed).");
+    else
+        wcscpy(folder_hint, L"Not Tokyo Jungle: choose the folder with PARAM.SFO and USRDIR inside.");
     text_at(mem, g_f_hint, bad_folder ? C_ERR : C_DIM, m, g_y_folder + hint_y, w, S(SETUP_HINT_H),
-            !g_game[0] ? L"The folder you extracted from your PKG, with PARAM.SFO and USRDIR inside."
-            : bad_folder ? L"Not Tokyo Jungle: choose the folder with PARAM.SFO and USRDIR inside."
-            : !wcscmp(g_release, L"NPEA00275") ? L"European release (NPEA00275)."
-            : !wcscmp(g_release, L"NPHA80203") ? L"Asian PSN release (NPHA80203)."
-            : !wcscmp(g_release, L"BCAS20233") ? L"Asian disc release (BCAS20233)."
-                                               : L"North American release (NPUA80523).", one);
+            folder_hint, one);
 
     wchar_t rap_hint[160];
     if (g_rap[0])
@@ -702,14 +718,8 @@ static void add(HWND parent, int id, int x, int y, int w, int h) {
 /* ---- setup screen: game folder, license, build ---------------------------- */
 
 /* Title ID string from a PARAM.SFO path, or NULL when it isn't a supported release. */
-static const wchar_t* sfo_release_id(const wchar_t* sfo_path) {
-    char sfo[4096];
-    DWORD n = 0;
-    HANDLE f = CreateFileW(sfo_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) return NULL;
-    ReadFile(f, sfo, sizeof sfo, &n, NULL);
-    CloseHandle(f);
-    for (DWORD i = 0; i + 9 <= n; i++) {
+static const wchar_t* release_id_in_sfo(const char* sfo, size_t n) {
+    for (size_t i = 0; i + 9 <= n; i++) {
         if (!memcmp(sfo + i, "NPUA80523", 9)) return L"NPUA80523";
         if (!memcmp(sfo + i, "NPEA00275", 9)) return L"NPEA00275";
         if (!memcmp(sfo + i, "NPHA80203", 9)) return L"NPHA80203";
@@ -718,11 +728,114 @@ static const wchar_t* sfo_release_id(const wchar_t* sfo_path) {
     return NULL;
 }
 
+static const wchar_t* sfo_release_id(const wchar_t* sfo_path) {
+    char sfo[4096];
+    DWORD n = 0;
+    HANDLE f = CreateFileW(sfo_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    ReadFile(f, sfo, sizeof sfo, &n, NULL);
+    CloseHandle(f);
+    return release_id_in_sfo(sfo, n);
+}
+
+static int is_iso_file(const wchar_t* path) {
+    wchar_t low[MAXP];
+    if (!path || !path[0]) return 0;
+    wcsncpy(low, path, MAXP - 1);
+    low[MAXP - 1] = 0;
+    _wcslwr(low);
+    const size_t n = wcslen(low);
+    if (n < 4 || wcscmp(low + n - 4, L".iso")) return 0;
+    DWORD attr = GetFileAttributesW(path);
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+/* Minimal ISO9660 reader (2048-byte sectors): enough to read PS3_GAME/PARAM.SFO straight
+ * out of a disc image so an .iso shows its release and license need like a folder. */
+#define ISO_SECTOR 2048u
+
+static int iso_read_at(HANDLE f, uint64_t offset, void* buf, uint32_t size) {
+    LARGE_INTEGER li;
+    DWORD got = 0;
+    li.QuadPart = (LONGLONG)offset;
+    if (!SetFilePointerEx(f, li, NULL, FILE_BEGIN)) return 0;
+    return ReadFile(f, buf, size, &got, NULL) && got == size;
+}
+
+static int iso_find_in_dir(HANDLE f, uint32_t dir_ext, uint32_t dir_size,
+                           const char* name, int want_dir, uint32_t* out_ext, uint32_t* out_size) {
+    if (!dir_size || dir_size > 64u * 1024u * 1024u) return 0;
+    unsigned char* data = (unsigned char*)malloc(dir_size);
+    if (!data) return 0;
+    int found = 0;
+    if (iso_read_at(f, (uint64_t)dir_ext * ISO_SECTOR, data, dir_size)) {
+        uint32_t pos = 0;
+        while (pos < dir_size) {
+            uint32_t rec = data[pos];
+            if (!rec) { pos = ((pos / ISO_SECTOR) + 1) * ISO_SECTOR; continue; }
+            if (rec < 34 || pos + rec > dir_size) break;
+            uint32_t nlen = data[pos + 32];
+            if (nlen && !(nlen == 1 && (data[pos + 33] == 0 || data[pos + 33] == 1)) &&
+                33u + nlen <= rec) {
+                char nm[128];
+                uint32_t k = 0;
+                for (uint32_t j = 0; j < nlen && k + 1 < sizeof nm; j++) {
+                    unsigned char c = data[pos + 33 + j];
+                    if (c == ';') break;          /* strip the ";1" version */
+                    if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 'a' + 'A');
+                    nm[k++] = (char)c;
+                }
+                while (k > 0 && nm[k - 1] == '.') k--;
+                nm[k] = 0;
+                int is_dir = (data[pos + 25] & 2) != 0;
+                if (is_dir == want_dir && strcmp(nm, name) == 0) {
+                    memcpy(out_ext, data + pos + 2, 4);
+                    memcpy(out_size, data + pos + 10, 4);
+                    found = 1;
+                    break;
+                }
+            }
+            pos += rec;
+        }
+    }
+    free(data);
+    return found;
+}
+
+static const wchar_t* iso_release_id(const wchar_t* iso_path) {
+    HANDLE f = CreateFileW(iso_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    unsigned char pvd[ISO_SECTOR];
+    uint32_t root_ext = 0, root_size = 0, ext = 0, size = 0;
+    const wchar_t* id = NULL;
+    if (iso_read_at(f, 16u * ISO_SECTOR, pvd, sizeof pvd) &&
+        pvd[0] == 1 && !memcmp(pvd + 1, "CD001", 5) && pvd[156] >= 34) {
+        memcpy(&root_ext, pvd + 158, 4);
+        memcpy(&root_size, pvd + 166, 4);
+        uint32_t game_ext = 0, game_size = 0;
+        if ((iso_find_in_dir(f, root_ext, root_size, "PS3_GAME", 1, &game_ext, &game_size) &&
+             iso_find_in_dir(f, game_ext, game_size, "PARAM.SFO", 0, &ext, &size)) ||
+            iso_find_in_dir(f, root_ext, root_size, "PARAM.SFO", 0, &ext, &size)) {
+            if (size > 0 && size <= 65536) {
+                char* sfo = (char*)malloc(size);
+                if (sfo) {
+                    if (iso_read_at(f, (uint64_t)ext * ISO_SECTOR, sfo, size))
+                        id = release_id_in_sfo(sfo, size);
+                    free(sfo);
+                }
+            }
+        }
+    }
+    CloseHandle(f);
+    return id;
+}
+
 /* Accept an ISO extraction's outer folder (holding PS3_GAME) in place too:
  * rewrites dir in place to dir\PS3_GAME when the inner folder holds the game. */
 static void normalize_game_dir(wchar_t* dir) {
     wchar_t p[MAXP], inner[MAXP];
-    if (!dir[0]) return;
+    if (!dir[0] || is_iso_file(dir)) return;
     join(p, dir, L"USRDIR");
     if (exists(p)) return;
     join(inner, dir, L"PS3_GAME");
@@ -733,6 +846,7 @@ static void normalize_game_dir(wchar_t* dir) {
 static const wchar_t* game_release(const wchar_t* dir) {
     wchar_t p[MAXP], norm[MAXP];
     if (!dir[0]) return NULL;
+    if (is_iso_file(dir)) return iso_release_id(dir);
     wcsncpy(norm, dir, MAXP - 1);
     norm[MAXP - 1] = 0;
     normalize_game_dir(norm);
@@ -740,6 +854,70 @@ static const wchar_t* game_release(const wchar_t* dir) {
     if (!exists(p)) return NULL;
     swprintf(p, MAXP, L"%ls\\PARAM.SFO", norm);
     return sfo_release_id(p);
+}
+
+/* Find an extracted game in immediate subfolders of base into out (normalized). */
+static int find_game_dir_in(const wchar_t* base, wchar_t* out) {
+    wchar_t pattern[MAXP], cand[MAXP];
+    WIN32_FIND_DATAW fd;
+    swprintf(pattern, MAXP, L"%ls\\*", base);
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int found = 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+        int skip_me = 0;
+        static const wchar_t* const skip_names[] = {
+            L".build", L".git", L"engine", L"tools", L"source", L"logs", L"savedata", L"shader-cache"
+        };
+        for (size_t i = 0; i < sizeof skip_names / sizeof skip_names[0]; i++)
+            if (!_wcsicmp(fd.cFileName, skip_names[i])) { skip_me = 1; break; }
+        if (skip_me) continue;
+        swprintf(cand, MAXP, L"%ls\\%ls", base, fd.cFileName);
+        normalize_game_dir(cand);
+        if (game_release(cand)) { wcscpy(out, cand); found = 1; break; }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return found;
+}
+
+/* First non-empty .iso directly inside dir into out. */
+static int find_iso_in(const wchar_t* dir, wchar_t* out) {
+    wchar_t pattern[MAXP];
+    WIN32_FIND_DATAW fd;
+    swprintf(pattern, MAXP, L"%ls\\*.iso", dir);
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int found = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (!fd.nFileSizeHigh && !fd.nFileSizeLow) continue;
+        swprintf(out, MAXP, L"%ls\\%ls", dir, fd.cFileName);
+        found = 1;
+        break;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return found;
+}
+
+/* Guess the game input without asking: extracted folders next to this launcher (or in
+ * gamedata\), then a .iso next to this launcher, then a .iso one folder above (release zip
+ * unpacked into a subfolder of the folder holding the ISO). */
+static int auto_find_game_input(wchar_t* out) {
+    wchar_t sub[MAXP], parent[MAXP];
+    out[0] = 0;
+    if (find_game_dir_in(g_base, out)) return 1;
+    join(sub, g_base, L"gamedata");
+    if (find_game_dir_in(sub, out)) return 1;
+    if (find_iso_in(g_base, out)) return 1;
+    wcsncpy(parent, g_base, MAXP - 1);
+    parent[MAXP - 1] = 0;
+    wchar_t* slash = wcsrchr(parent, L'\\');
+    if (slash && slash > parent) {
+        *slash = 0;
+        if (find_iso_in(parent, out)) return 1;
+    }
+    return 0;
 }
 
 /* Whether engine\ was built from this launcher's version of the code: engine\version.txt,
@@ -830,6 +1008,11 @@ static void find_rap(void) {
     wcscpy(dirs[1], g_game);
     wchar_t* slash = wcsrchr(dirs[1], L'\\');
     if (slash) *slash = 0;
+    if (is_iso_file(g_game)) {
+        wcscpy(dirs[0], dirs[1]);   /* for a .iso, its license lives next to the image */
+        slash = wcsrchr(dirs[1], L'\\');
+        if (slash) *slash = 0;
+    }
     wcscpy(dirs[2], g_base);
     const wchar_t* names[] = { release_rap(g_release), L"*.rap" };
     for (int n = 0; n < 2 && !g_rap[0]; n++)
@@ -870,7 +1053,7 @@ static void setup_refresh(HWND hwnd) {
     EnableWindow(GetDlgItem(hwnd, ID_RAP), !g_building && needs_license(g_release));
     EnableWindow(GetDlgItem(hwnd, ID_BUILD), !g_building && can_build());
     wchar_t text[MAXP + 32];
-    swprintf(text, MAXP + 32, L"Game folder: %ls", g_game[0] ? g_game : L"not chosen");
+    swprintf(text, MAXP + 32, L"Game (ISO or folder): %ls", g_game[0] ? g_game : L"not chosen");
     SetWindowTextW(GetDlgItem(hwnd, ID_FOLDER), text);
     if (g_release && !needs_license(g_release)) wcscpy(text, L"License: not required for this release");
     else swprintf(text, MAXP + 32, L"License: %ls", g_rap[0] ? g_rap : L"not found");
@@ -879,8 +1062,9 @@ static void setup_refresh(HWND hwnd) {
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
-/* Windows' own picker: a folder, or a .rap file. */
-static int pick_path(HWND owner, int folder, wchar_t* out) {
+/* Windows' own picker: mode 1 = a folder, mode 2 = a .iso image, mode 0 = a .rap file. */
+static int pick_path(HWND owner, int mode, wchar_t* out) {
+    const int folder = mode == 1;
     IFileOpenDialog* dlg = NULL;
     int ok = 0;
     if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
@@ -889,8 +1073,12 @@ static int pick_path(HWND owner, int folder, wchar_t* out) {
     FILEOPENDIALOGOPTIONS opts = 0;
     IFileOpenDialog_GetOptions(dlg, &opts);
     IFileOpenDialog_SetOptions(dlg, opts | FOS_FORCEFILESYSTEM | (folder ? FOS_PICKFOLDERS : 0));
-    if (folder) {
+    if (mode == 1) {
         IFileOpenDialog_SetTitle(dlg, L"The extracted Tokyo Jungle folder (PARAM.SFO, USRDIR)");
+    } else if (mode == 2) {
+        static const COMDLG_FILTERSPEC types[] = { { L"PS3 disc image (*.iso)", L"*.iso" } };
+        IFileOpenDialog_SetFileTypes(dlg, 1, types);
+        IFileOpenDialog_SetTitle(dlg, L"Your Tokyo Jungle disc image (.iso, v1.00)");
     } else {
         static const COMDLG_FILTERSPEC types[] = { { L"PS3 license (*.rap)", L"*.rap" } };
         IFileOpenDialog_SetFileTypes(dlg, 1, types);
@@ -928,11 +1116,12 @@ static int build_command(wchar_t* cmd, size_t n, const wchar_t* game) {
     CloseHandle(f);
     if (!ok) return 0;
     const int g = game && game[0];
-    const int r = g_arg_rap && g_arg_rap[0];
+    const wchar_t* rap = g_rap[0] ? g_rap : g_arg_rap;
+    const int r = rap && rap[0];
     swprintf(cmd, n, L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Root \"%ls\"%ls%ls%ls%hs%hs%ls%ls%ls%ls",
              script, g_base, g ? L" -Game \"" : L"", g ? game : L"", g ? L"\"" : L"",
              g_commit[0] ? " -Commit " : "", g_commit, g_rebuild ? L" -Rebuild" : L"",
-             r ? L" -Rap \"" : L"", r ? g_arg_rap : L"", r ? L"\"" : L"");
+             r ? L" -Rap \"" : L"", r ? rap : L"", r ? L"\"" : L"");
     return 1;
 }
 
@@ -1189,25 +1378,46 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case ID_SAVES:      open_folder(g_saves); break;
         case ID_LOGS:       open_folder(g_logs); break;
         case ID_FOLDER: {
+            if (g_building) return 0;
+            HWND btn = GetDlgItem(hwnd, ID_FOLDER);
+            RECT rc;
+            GetWindowRect(btn, &rc);
+            HMENU menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, 1, L"Choose a game ISO (.iso)...");
+            AppendMenuW(menu, MF_STRING, 2, L"Choose an extracted game folder...");
+            const int choice = menu
+                ? TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTBUTTON,
+                                 rc.left, rc.bottom, 0, hwnd, NULL)
+                : 0;
+            if (menu) DestroyMenu(menu);
             wchar_t path[MAXP];
-            if (!g_building && pick_path(hwnd, 1, path)) {
-                wcscpy(g_game, path);
+            if ((choice == 1 && pick_path(hwnd, 2, path)) ||
+                (choice == 2 && pick_path(hwnd, 1, path))) {
+                wcsncpy(g_game, path, MAXP - 1);
+                g_game[MAXP - 1] = 0;
+                strip_trailing_slashes(g_game);
                 normalize_game_dir(g_game);
                 join(g_art, g_game, L"PIC1.PNG");     /* the banner follows the folder */
                 if (g_banner) DeleteObject(g_banner);
-                g_banner = load_banner(g_art, S(WIN_W), S(BANNER_H));
+                g_banner = is_iso_file(g_game) ? NULL : load_banner(g_art, S(WIN_W), S(BANNER_H));
                 g_build_failed = 0;
                 setup_refresh(hwnd);
             }
             return 0;
         }
         case ID_RAP: {
-            wchar_t path[MAXP], dst[MAXP];
+            wchar_t path[MAXP], dst[MAXP], dir[MAXP];
             if (!g_building && g_release && pick_path(hwnd, 0, path)) {
                 const wchar_t* name = wcsrchr(path, L'\\');
-                swprintf(dst, MAXP, L"%ls\\%ls", g_game, name ? name + 1 : path);
+                wcsncpy(dir, g_game, MAXP - 1);
+                dir[MAXP - 1] = 0;
+                if (is_iso_file(dir)) {   /* next to the image, not "game.iso\x.rap" */
+                    wchar_t* slash = wcsrchr(dir, L'\\');
+                    if (slash) *slash = 0;
+                }
+                swprintf(dst, MAXP, L"%ls\\%ls", dir, name ? name + 1 : path);
                 if (_wcsicmp(path, dst) && !CopyFileW(path, dst, FALSE))
-                    fail(L"Could not copy the license into the game folder:", dst);
+                    fail(L"Could not copy the license next to the game:", dst);
                 setup_refresh(hwnd);
             }
             return 0;
@@ -1327,6 +1537,23 @@ static int same_file(const wchar_t* a, const wchar_t* b) {
  * RecompLauncher build leaves there), built from this launcher's commit and (with a game
  * folder) from that folder's release. Only for a launcher that knows its commit (the
  * release's). */
+static int already_built(const wchar_t* game);
+
+/* After a build from an .iso, launcher.ini's game= points at the extracted folder. */
+static int extracted_for_iso_built(const wchar_t* iso, wchar_t* out_dir) {
+    wchar_t iniGame[MAXP], cand[MAXP];
+    if (!is_iso_file(iso)) return 0;
+    GetPrivateProfileStringW(L"paths", L"game", L"", iniGame, MAXP, g_ini);
+    if (!iniGame[0]) return 0;
+    strip_trailing_slashes(iniGame);
+    if (is_absolute(iniGame)) wcscpy(cand, iniGame);
+    else join(cand, g_base, iniGame);
+    normalize_game_dir(cand);
+    if (!already_built(cand)) return 0;
+    if (out_dir) wcscpy(out_dir, cand);
+    return 1;
+}
+
 static int already_built(const wchar_t* game) {
     if (!g_commit[0] || g_rebuild) return 0;
     wchar_t engine[MAXP], p[MAXP], q[MAXP];
@@ -1343,6 +1570,7 @@ static int already_built(const wchar_t* game) {
     }
     if (!engine_current(engine)) return 0;
     if (!game || !game[0]) return 1;
+    if (is_iso_file(game)) return extracted_for_iso_built(game, NULL);
     join(p, game, L"PARAM.SFO");
     join(q, engine, L"input\\PARAM.SFO");
     return same_file(p, q);                  /* else another release, or another copy of the game */
@@ -1475,16 +1703,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         strip_trailing_slashes(game_dir);
         if (is_absolute(game_dir)) wcscpy(game, game_dir);
         else join(game, g_base, game_dir);
+        if (is_iso_file(game) && extracted_for_iso_built(game, tmp)) wcscpy(game, tmp);
         normalize_game_dir(game);
         join(tmp, game, L"USRDIR");
-        const int game_ok = exists(tmp);
+        int game_ok = exists(tmp);
         if (built && game_ok) break;
         if (attempt)   /* the build finished, yet something is still missing */
             return fail(built ? L"The extracted game folder (with USRDIR inside) is missing:"
                               : L"The game was not built: engine\\tokyojungle.exe is missing in",
                         built ? game : g_base);
+        /* Pre-fill the setup screen from a nearby folder or .iso when nothing valid is chosen. */
+        if (!game_ok && !arg_game && auto_find_game_input(game)) {
+            normalize_game_dir(game);
+            join(tmp, game, L"USRDIR");
+            game_ok = exists(tmp);
+        }
+        const int game_is_iso = is_iso_file(game) && game_release(game) != NULL;
         g_setup = 1;
-        wcscpy(g_game, game_ok ? game : L"");
+        wcscpy(g_game, (game_ok || game_is_iso) ? game : L"");
         join(g_art, g_game, L"PIC1.PNG");
         if (!show_settings(inst)) return 0;   /* quit, or the build failed and the player left */
         g_setup = 0;

@@ -76,6 +76,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python -m py_compile scripts/extract_iso.py scripts/tj_region.py scripts/post_lift.py scripts/fuse_spu_loops.py tools/hle_trace/make_imports_json.py tools/hle_trace/hle_diff.py tools/hle_trace/calltrace.py
           python -m unittest discover -s tests -p test_hle_diff.py -v
+          python -m unittest discover -s tests -p test_launcher_iso.py -v
 
       - name: Download and stage bundled tools (zig, Python packages, Ninja, FFmpeg)
         shell: pwsh
@@ -136,6 +137,14 @@ jobs:
           git -C $rc checkout -q --detach $pinned
           if ((git -C $rc rev-parse HEAD).Trim() -ne $pinned) { throw "ps3recomp checkout is not $pinned" }
           "PS3RECOMP_SRC=$rc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Test launcher direct .iso support (compiled C harness)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:ZIG = Join-Path $env:ZIG_SRC 'zig.exe'
+          python -m unittest discover -s tests -p test_launcher_iso.py -v
+          if ($LASTEXITCODE -ne 0) { throw "launcher ISO tests failed" }
 
       - name: Make release zip (scripts/make_release.ps1)
         shell: pwsh
