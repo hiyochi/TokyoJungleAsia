@@ -15,10 +15,25 @@ Every result here comes from someone actually playing the game, not from a scrip
 | 2026-10-13 | ~14 min full run | No freeze; game saved during play |
 | **2026-10-14** | **2 h 10 min, 102 in-game years** | **30.0 FPS average, 99.7% of frames on time, no crash or freeze** |
 
-### Asian release checks (`NPHA80203` / `BCAS20233`, `TJ_REGION=AS`) — 2026-12-28
+Between the hands-on runs, every build was also checked with an automated hidden
+run: boot, menus, into Survival, frame rate and error checks.
+
+## Frame pacing (2-hour run, 2026-10-14)
+
+| Measure | Result |
+|---------|--------|
+| Gameplay frames | 219,510 over 7,310 s |
+| Average frame rate | **30.0 FPS** (the game's native rate) |
+| Frames on time (37 ms or less) | **99.7%** |
+| Frames over 45 ms | 21 in two hours (first-sight shaders, area loads) |
+| Median / 99th percentile frame time | 33.3 ms / 35.7 ms |
+
+The day before, the same measurement gave 27 FPS with 26-29% of frames late.
+
+## Asian release checks (`NPHA80203` / `BCAS20233`, `TJ_REGION=AS`) — 2026-12-28
 
 Scripted verification runs (key-driven sessions with window captures and log inspection,
-not a long human play-through), from `Tokyo Jungle (Asia) (Zh,Ko).iso` (`BCAS20233`, v1.00):
+not a long human play-through), from `Tokyo Jungle (Asia) (Zh,Ko).iso` (`BCAS20233`, v1.00); `NPHA80203.iso` in the repo root was also verified to unpack to an identical-content `BCAS20233` v1.00 tree and run from `gamedata\NPHA80203` via `TokyoJungle.exe -play`:
 
 | Check | Result |
 |-------|--------|
@@ -40,20 +55,23 @@ by `hle_diff.py --imports --coverage`; `cellGcmGetLastFlipTime` deltas over 2.61
 (`0xB58970`) was echoed back in `event=2:1` `param1` and the game still reached 60 FPS 3D Survival (`教學模式`).
 Long multi-year Survival runs, Story mode completion and v1.01 updated binaries were not tested on the Asian build.
 
-Between the hands-on runs, every build was also checked with an automated hidden
-run: boot, menus, into Survival, frame rate and error checks.
+### GitHub Actions release (`v0.1.0`, 2026-12-28)
 
-## Frame pacing (2-hour run, 2026-10-14)
-
-| Measure | Result |
-|---------|--------|
-| Gameplay frames | 219,510 over 7,310 s |
-| Average frame rate | **30.0 FPS** (the game's native rate) |
-| Frames on time (37 ms or less) | **99.7%** |
-| Frames over 45 ms | 21 in two hours (first-sight shaders, area loads) |
-| Median / 99th percentile frame time | 33.3 ms / 35.7 ms |
-
-The day before, the same measurement gave 27 FPS with 26-29% of frames late.
+- Workflow `.github/workflows/release.yml` (`Release`) builds the `scripts/make_release.ps1` bundle on
+  `windows-latest` and runs pre-publish gates: pure-Python tests, game/copyrighted filename blacklist
+  scan (0 hits), `COMMIT` and 16-patch `.tj-patched` checks, bundled Python `-I` imports and a real CMake
+  + bundled zig 0.14.1 build of `ps3recomp_runtime` (`TJ_REGION=AS`).
+- The first run's post step failed on an unnecessary pip cache folder after the release itself had already
+  been created; a second re-run hit a stalled `gh release upload --clobber` stream (which deletes the old zip
+  before uploading). Uploads now use a process-level timeout + 3 retries and swap temporary-named assets in
+  by `PATCH` rename after byte-size verification. The next run
+  ([run 52164097704](https://github.com/hiyochi/TokyoJungleAsia/actions/runs/52164097704)) finished with
+  **all 13 steps `success`**.
+- Independently re-downloaded `TokyoJungle-Recomp-v0.1.0-Windows-x64.zip` from the published Release:
+  size `221,268,596` bytes, SHA-256 `ef5611bd77189d99db924c34ffceb8581aa903a3d52ed8cca5f6f2ac93b67dd2`
+  matches `SHA256SUMS.txt` and GitHub's asset digest. Inside, `source/tokyojungle/COMMIT` equals the commit
+  tagged by `v0.1.0` (`06d2708627339a9f7b636e592d86f3e082da6dbd`), and all 28,192 entries contain zero game
+  files (`EBOOT*`, `tj.edat`, `PARAM.SFO`, `*.iso`, `*.rap`, `*.elf` all absent).
 
 ## How it got here (September → October 2026)
 
@@ -68,5 +86,5 @@ The day before, the same measurement gave 27 FPS with 26-29% of frames late.
 - **PC controls.** An in-game Controls screen (F2) rebinds every key, mouse button and controller button.
 
 The August-September development notes are kept in
-[docs/HISTORY-2026-09.md](docs/HISTORY-2026-09.md). They cover the boot, the stalled
+[docs/HISTORY-2026-09.md](HISTORY-2026-09.md). They cover the boot, the stalled
 game-clock counter and the first frames.

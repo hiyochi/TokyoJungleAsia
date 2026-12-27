@@ -4,11 +4,39 @@
 
 <p align="center"><a href="https://recomplauncher.com/game/tokyojunglerecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
 
+<p align="center"><i>The badge above is upstream's RecompLauncher entry (US/EU PSN releases only). For Asian support, use this fork's <a href="https://github.com/hiyochi/TokyoJungleAsia/releases/latest">GitHub Releases</a> — see <a href="#about-this-fork-tokyojungleasia">About this fork</a> below.</i></p>
+
 A native Windows port of **Tokyo Jungle** (PS3, 2012), made by **static recompilation** with
 [ps3recomp](https://github.com/sp00nznet/ps3recomp). The game's PowerPC code (PPU) and its 18 SPU
 programs are translated to C/C++ and compiled on your PC. A native runtime stands in for the PS3's
 system software, sound and input, and the PS3's graphics (RSX) run on Direct3D 12. Nothing is
 emulated at run time.
+
+## About this fork (TokyoJungleAsia)
+
+This repository is a **fork of [sumeriangod/TokyoJungleRecomp](https://github.com/sumeriangod/TokyoJungleRecomp)**
+maintained by [hiyochi](https://github.com/hiyochi). Everything below the intro bullets (title screen,
+controls, 2K/4K, SMAA, launcher's normal options, etc.) comes from that upstream project and stays
+supported for the US (`NPUA80523`) and European (`NPEA00275`) PSN releases. **What this fork adds on top:**
+(简体中文说明请直接看 [README.zh-CN.md](README.zh-CN.md).)
+
+**Quick links:**
+[Download latest Release](https://github.com/hiyochi/TokyoJungleAsia/releases/latest)
+(`v0.1.0` is published) · [简体中文 README](README.zh-CN.md) ·
+[Asia input hashes](docs/GAME_INPUT_HASHES.md) · [HLE trace / RPCS3 diff guide](docs/HLE_TRACE_DIFF.md)
+
+| Fork addition | What you get |
+|---|---|
+| **Asian release support (`TJ_REGION=AS`)** | Supports Asian PSN (`NPHA80203`) and Asian disc (`BCAS20233`) **v1.00** (`APP_VER 01.00`), which share the same decrypted `EBOOT.ELF` (SHA-256 `3bd39981ea90…36c3`). Also handles repackaged disc ISOs whose file name says `NPHA80203.iso` but whose internal `PARAM.SFO` says `BCAS20233` (both IDs map to `AS`). Updated 1.01/1.02 executables are rejected by the SHA-256 check. |
+| **No `.rap`, no `tj.edat` for Asia** | The Asian disc `EBOOT.BIN` is a disc SELF that RPCS3 decrypts **without any license file**, and assets live directly under `USRDIR/DATA` with **no `tj.edat`**. The build script, `fix_import_slots.py` (0 slot changes needed for AS) and `launcher.ini` logic all treat `.rap` and `tj.edat` as US/EU-only. |
+| **Traditional Chinese & Korean text, no missing glyphs** | Asian data ships `lang/CH` (Traditional Chinese) and `lang/KO` (Korean) only. The launcher's **Language** selector adds `繁體中文` (`CELL_SYSUTIL_LANG_CHINESE_T` = 10, default on Chinese Windows) and `한국어` (9). `cellFont` system fallback under `TJ_REGION_AS` tries Microsoft JhengHei (`msjh.ttc`) first, then `msyh.ttc`, `simsun.ttc`, and borrows missing **Hangul** syllables from a Korean companion face (`malgun.ttf` / `gulim.ttc`). Override with `TJ_FONT_FILE` / `TJ_FONT_HANGUL_FILE`. |
+| **Native Asian console behaviour** | `○` (Circle) confirms in menus by default (keyboard `F`; `Space` / Cross does not confirm). Switch to `×` with `[game] enter_button=1` in `launcher.ini` or `TJ_ENTER_BUTTON_ASSIGN=1` (read in `cellSysutilGetSystemParamInt` for `ENTER_BUTTON_ASSIGN`; language is likewise read there for `CELL_SYSUTIL_SYSTEMPARAM_ID_LANG` via `tj_system_language()`). |
+| **Disc reads straight from extracted folder** | `PS3_HDD_GAME_ALIASES` (set to `NPHA80203,BCAS20233`) plus VFS path mappings resolve `/dev_hdd0/game/NPHA80203` and `/dev_hdd0/game/BCAS20233` onto the extracted game root, so the disc's HDD-install check passes without installing ~2 GB. Save directory prefix is `BCAS20233-AUTO-` (matching the game's embedded prefix) with atomic save transactions. Also fixes read-only `fsync` returning `EBADF` (`failed to sync file`), reports 64 GB free HDD space in `cellGame` checks, and applies SDK-correct `cellMsgDialog` type/close semantics (`TJ_REGION_AS`) that eliminate `DIALOG_NOT_OPENED` close loops. |
+| **ISO & folder-friendly build and setup UI** | New `scripts/extract_iso.py` (standard-library Python only) pulls `PS3_GAME` from a disc `.iso` into `gamedata\<iso name>` (skips `PS3_UPDATE` firmware and stray root PKGs). `scripts/tj_build_all.ps1` accepts `-Iso <file>` (or auto-finds an `.iso` in the repo root), `-Game <dir>` (game folder, `PS3_GAME`, or parent folder containing `PS3_GAME`), `-Ps3Recomp <dir>` and `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` env overrides. It always updates `launcher.ini` `game=` to the resolved folder, caps parallel compile jobs by RAM, and adds a Windows SDK lib fallback for sandboxed shells. The launcher setup screen labels `NPHA80203` / `BCAS20233`, shows `License not required` and enables **Build the game** without a `.rap`. |
+| **GitHub Actions prebuilt release bundle** | `.github/workflows/release.yml` builds the self-contained one-click build bundle (`TokyoJungle-Recomp-<version>-Windows-x64.zip` + `SHA256SUMS.txt`) via `scripts/make_release.ps1`. Zip brings the launcher, this source tree, pinned `ps3recomp` with all **16 patches** applied, and portable zig 0.14.1, CPython 3.12 (with `requirements.txt`), CMake, Ninja and FFmpeg 9.1 — **no Visual Studio, Git or winget needed** on the player's PC, and **no game data inside**. Release gates before publishing: pure-Python tests, copyrighted-filename blacklist scan, `COMMIT` / 16-patch stamp checks, bundled Python `-I` import test, and a real CMake + bundled-zig compilation of `ps3recomp_runtime` (`TJ_REGION=AS`). |
+| **Fixes & tools from `dysasm/ps3recomp-ce`** | Patch #16 `tj-ce-imports.patch` ports standalone CE fixes without replacing SPURS / draw engine / pacing: proper ITU-R 7.1 downmix + 1 ms lookahead peak limiter (the game opens an 8-channel port; `AUDIO_DOWNMIX=0` / `AUDIO_LIMITER=0` opt out), WASAPI `GetService`/`Start` failure cleanup so streams reopen cleanly, `cellGcmGetLastFlipTime` in **microseconds** from the same clock as `sys_time_get_system_time` (verified live within ~53 µs over 2.6 s), and Sony's default GCM FIFO word sizes (`cmdSize/4`, `0x2000`). Also adds opt-in HLE / syscall JSONL tracing (`PS3_HLE_CALLTRACE`, renamed from CE's `PS3_CALLTRACE` to avoid colliding with the loader's legacy indirect-call counter) and the full RPCS3 differential toolkit under `tools/hle_trace/` (including `make_imports_json.py` for retail EBOOTs). |
+| **SAIL `userParam` callback fix** | Found by running the new live HLE tracer on the title: `cellSailPlayerBoot` receives a non-zero `userParam` (the player's wrapper object), which `PLAYER_CALL_COMPLETED` was dropping. `src/main.cpp` now echoes `userParam` back in callback `param1` for `Boot` / `OpenStream` / `CloseStream` / `Start` / `Stop`, as Sony's `libSail` does. |
+| **Unified multi-region address tables & tests** | `scripts/tj_region.py` and `src/tj_region.h` hold matching `AS_SHIFTS` / `AS_EXACT` and `TJ_TOC_OFF()` tables (`src` hardcoded guest addresses and TOC offsets are wrapped in `TJ_ADDR` / `TJ_TOC_OFF`). Cross-checked: all **578** vector-compare PCs map to the exact instruction + registers on the Asian ELF, C and Python tables agree, and 18/18 SPU fingerprints match. New tests: `tests/test_asia_region.py` (incl. compiled AS dialog test), `tests/test_ce_imports.py`, `tests/test_hle_diff.py`, `tests/test_audio_stereo.c`. |
 
 ![Tokyo Jungle running natively, the title screen](assets/title-screen.gif)
 
@@ -28,8 +56,10 @@ This project started as a fork of [SilvioDiaz/tokyojungle](https://github.com/Si
 the port started by [sp00nznet](https://github.com/sp00nznet), and is now developed on its own: see
 [Credits](#credits).
 
-> **Made with AI.** This project's changes (the European release, the launcher, 4K, the in-game options,
+> **Made with AI.** Upstream's changes (the European release, the launcher, 4K, the in-game options,
 > SMAA and the build) were written by an AI agent (Claude), directed and play-tested by a person.
+> This fork's Asian support, CE-import integration, CI workflow and documentation were likewise written
+> with AI assistance and verified by automated tests and scripted on-device runs.
 
 > **You need your own copy of the game.** This repository contains no game data: no code, assets,
 > text or license files from Tokyo Jungle. You point the launcher at your own copy, and everything
@@ -48,18 +78,11 @@ disc `EBOOT.BIN` decrypts through RPCS3 **without a `.rap`** and has no `tj.edat
 `SHA256SUMS.txt`). Do **not** use upstream's prebuilt zip for Asia — the packages on
 [upstream's releases page](https://github.com/sumeriangod/TokyoJungleRecomp/releases) only support US/EU.
 
-This fork's zip is a **self-contained build bundle** produced by GitHub Actions and
-`scripts/make_release.ps1`: it brings `TokyoJungle.exe` and everything needed to compile the game
-from your own copy on your PC (`source\` with all patches applied and portable `tools\` with zig,
-Python, CMake, Ninja and FFmpeg). It contains **no game data**, and needs **no Visual Studio, Git or
-winget**. Unzip it fully into a new folder and follow steps 1–5 below (in step 2 pick your Asian
-folder or its outer `PS3_GAME` folder; in step 3 license is skipped for Asia).
-
-To build directly from a source checkout with an `.iso` instead, run
-`powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 -Iso "<path-to-asia.iso>"`
-(which also finds an `.iso` in the repo root automatically) or `scripts\launch_tokyojungle.ps1`.
-Maintainers publish new bundles by pushing a `v*` tag (e.g. `git tag v0.1.1 && git push origin v0.1.1`),
-which runs `.github/workflows/release.yml`.
+This fork's zip is the self-contained one-click build bundle described in
+[About this fork](#about-this-fork-tokyojungleasia) (latest published: `v0.1.0`). Unzip it fully into a
+new folder and follow steps 1–4 below (in step 2 you can also pick a `PS3_GAME` folder or its parent
+folder; step 3 is skipped for Asia). To build straight from a source checkout with an `.iso` instead,
+see [Building directly from an ISO](#building-directly-from-an-iso-or-powershell-this-fork) below.
 
 With an unzipped bundle or a built folder, then:
 
@@ -84,7 +107,9 @@ game folder (put the `.rap` inside it). The launcher runs the same build on its 
 opens the game's own launcher window. In RecompLauncher's big-picture mode the game starts straight
 away in full screen, with the choices last saved in that window.
 
-**Building directly from an ISO or PowerShell (this fork):** from the repository root you can pass
+### Building directly from an ISO or PowerShell (this fork)
+
+From the repository root you can pass
 a PS3 disc `.iso` straight to the build script — it extracts `PS3_GAME` with `scripts/extract_iso.py`
 (standard-library Python only) into `gamedata\<iso name>` and builds without needing a `.rap`:
 
@@ -110,7 +135,8 @@ log: `build.log` for the build, the files that **Logs** opens for the game.
    permission is needed.
 2. Takes this project and ps3recomp (at the commit this port was made for, with the port's
    patches) from the zip's `source\`.
-3. Decrypts `EBOOT.BIN` and `tj.edat` with **your** `.rap` through RPCS3. An existing RPCS3 install
+3. Decrypts `EBOOT.BIN` (and `tj.edat` for US/EU; Asia has no `tj.edat` and its disc SELF needs no `.rap`)
+   with **your** `.rap` through RPCS3. An existing RPCS3 install
    is used if found; otherwise, or if it can't decrypt them, the latest portable build is downloaded
    from the [official RPCS3 releases](https://github.com/RPCS3/rpcs3-binaries-win) and checked by SHA-256.
    From RecompLauncher only that downloaded copy is used, and the decrypted `tj.edat` goes in
@@ -391,6 +417,11 @@ cmake -B build-clang -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clan
 cmake --build build-clang
 ```
 
+`TJ_REGION` must be set in the environment for `analyze.py` / `post_lift.py` (`US`, `EU` or `AS`) and match
+CMake's `-DTJ_REGION`. By default scripts find `ps3recomp` next to this repository (`../ps3recomp`); set
+`PS3RECOMP_DIR` (and `PS3RECOMP_TOOLS` to `<dir>/tools`) or pass `-DPS3RECOMP_DIR=<dir>` to CMake to use
+a checkout elsewhere. `fuse_spu_loops.py` also accepts `--runtime <ps3recomp>/runtime/spu`.
+
 Run it with `scripts\launch_tokyojungle.ps1 -Run -Recommended -GameData <game folder>`
 (add `-RenderScale 2 -DisplayVBlank -PresentPhase` for 2K). Movies need `ffmpeg.exe` next to
 `tokyojungle.exe` or on `PATH`. US/EU need the decrypted `tj.edat` in place of the encrypted one (or
@@ -408,9 +439,12 @@ More: [docs/TESTING.md](docs/TESTING.md) (play-test log), [docs/HISTORY-2026-09.
 | `scripts/` | the recompile steps, the full build (`tj_build_all.ps1`) and the release zip (`make_release.ps1`) |
 | `patches/ps3recomp/` | this port's changes to ps3recomp, applied in order by the build |
 | `tools/launcher/` | the launcher (`TokyoJungle.exe`) |
+| `tools/hle_trace/` | opt-in HLE/syscall trace & RPCS3 diff tools (`make_imports_json.py`, `calltrace.py`, `hle_diff.py`, `rpcs3_probe/`) |
+| `.github/` | GitHub Actions release workflow (`workflows/release.yml`) and release notes template |
 | `third_party/` | libraries with their own licenses (SMAA) |
 | `tests/` | native tests and analysis scripts |
 | `docs/`, `assets/` | documentation, game file hashes, screenshots and the icon |
+| `README.zh-CN.md` | Simplified Chinese README for this fork |
 
 Never commit game files or anything made from them: the decrypted EBOOT, `tj.edat`, the `.rap`,
 `generated/` or a built `engine` folder.
@@ -425,6 +459,11 @@ Never commit game files or anything made from them: the decrypted EBOOT, `tj.eda
   `docs/SAVEDATA-TRANSACTIONS.md`): [MatyMeatBoy](https://github.com/MatyMeatBoy).
 - **This project** (European release and languages, new launcher, 4K, FPS counter, in-game options,
   SMAA): [sumeriangod](https://github.com/sumeriangod).
+- **CE-imported audio/GCM fixes and HLE diff tooling:** [dysasm/ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce)
+  (authors include Dysasm, Pepa Drozd, Jonathan Del Corpo, soyjxck, tekulvw; exact commits traced in
+  `patches/ps3recomp/README.md` and `docs/HLE_TRACE_DIFF.md`).
+- **This fork** (`NPHA80203` / `BCAS20233` support, ISO build flow, CJK fonts, CI releases): maintained by
+  [hiyochi](https://github.com/hiyochi), with AI-assisted implementation.
 - Movies are decoded with [FFmpeg](https://ffmpeg.org); decryption uses [RPCS3](https://rpcs3.net).
   Neither is included in this repository.
 - Anti-aliasing: [SMAA](https://github.com/iryoku/smaa) by Jorge Jimenez, Jose I. Echevarria,

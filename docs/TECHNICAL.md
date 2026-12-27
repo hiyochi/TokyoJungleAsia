@@ -4,13 +4,14 @@
 
 - **Title:** Tokyo Jungle
 - **Game IDs:** NPUA80523 (NA PSN), NPEA00275 (EU PSN), NPHA80203 (Asia PSN) / BCAS20233 (Asia disc, same EBOOT), BCAS20219 (JP disc)
-- **Content ID:** UP9000-NPUA80523_00-TOKYOJUNGLE00001
+- **Content ID:** UP9000-NPUA80523_00-TOKYOJUNGLE00001 (US PSN); EP9000-NPEA00275_00-00000020120613AR (EU PSN); HP9000-NPHA80203_00-00000020120410AR (Asia PSN, reference); Asia disc `BCAS20233` is `CATEGORY=DG` (disc, no PSN `.rap`)
 - **Developer:** Crispy's / Japan Studio
 - **Engine:** Unknown / proprietary
 - **Native Resolution:** 720p (1280x720)
 - **Frame Rate:** 30fps target
 - **SDK Version:** 3.70
-- **License Type:** NPDRM LOCAL (requires RAP)
+- **License Type:** US/EU PSN: NPDRM (requires `.rap`). **Asia disc `BCAS20233`:** disc SELF `EBOOT.BIN`, **no `.rap` required** to decrypt via RPCS3, and **no `tj.edat`**.
+- **Asian v1.00 EBOOT.ELF (verified):** 3,876,472 bytes, SHA-256 `3bd39981ea90e504e29276855c3abc8a0dbf697ba4d7d3cd49547c70b44236c3`; `EBOOT.BIN` SHA-256 `c7624ac80a1f9301c951f637bb95e87aac69e9c523003428b656607269e591d9` (see [GAME_INPUT_HASHES.md](GAME_INPUT_HASHES.md)).
 
 ## Binary Analysis Results
 
@@ -151,6 +152,38 @@ USRDIR/
 - SGD format for audio — Sony's proprietary sound format
 - Custom `.pac` archive format — may need reverse engineering
 - 4 language directories suggest multi-language support
+
+### Asian asset layout differences (`BCAS20233` / `NPHA80203` v1.00)
+
+The `data/` tree above is the North American layout. In the Asian release `USRDIR` uses uppercase
+`USRDIR/DATA` on disc (the VFS is case-insensitive on Windows) and differs in these ways:
+
+- **No `tj.edat`** anywhere: resources are read directly from loose files and `.pac`/`.pam` archives in `USRDIR/DATA`.
+- **Languages are `lang/CH` and `lang/KO` only** (no `EN`/`FC`/`PU`/`SU`):
+  - `CH` = Traditional Chinese (`CELL_SYSUTIL_LANG_CHINESE_T` = 10), e.g. `strData_CH.pac`, `clg_txtCHI.pac`, `map_info_CH.gtf`, `titleTexPack_CH.pac`.
+  - `KO` = Korean (`CELL_SYSUTIL_LANG_KOREAN` = 9), e.g. `clg_txtHAN.pac` (Hangul text).
+- Two Asian disc ISOs compared byte-by-byte: `Tokyo Jungle (Asia) (Zh,Ko).iso` (2.34 GB, includes `PS3_UPDATE/PS3UPDAT.PUP` 4.11 host firmware, `PARAM.SFO` title `TOKYO JUNGLE`, `PS3_SYSTEM_VER 04.1100`) and `NPHA80203.iso` (2.09 GB repack, Chinese title `港版-東京叢林[動作類]`, `PS3_SYSTEM_VER 03.5500`, extra `PARAM.SFO.BCAS20233` and a root-level third-party `.pkg`). Both have `TITLE_ID = BCAS20233`, `APP_VER 01.00`, the **byte-identical `EBOOT.BIN`**, and 947 files with identical content; only **7 filenames** differ (`-` vs `_`, e.g. `EO_ERC-0031_PAC.PAD` vs `EO_ERC_0031_PAC.PAD`, `B-TONE.SGD` vs `B_TONE.SGD`) with identical content hashes. Neither contains a 1.01 update.
+
+### Asian PPU address mapping & multi-region build options
+
+The AS `EBOOT` has **7,464 `.opd` function descriptors** and **TOC `0x00359220`** (same as US), the same
+import NIDs / HLE slots (no `fix_import_slots.py` changes), and 18 byte-identical SPU programs shifted by
+`-0x580` in embedded-image file offsets. Hand-written US addresses are translated via `TJ_ADDR()` and
+`TJ_TOC_OFF()` (see `scripts/tj_region.py` and `src/tj_region.h`):
+
+| CMake / environment option | Values and effect |
+|---|---|
+| `-DTJ_REGION=US\|EU\|AS` (and matching `TJ_REGION` env for Python) | Defines `TJ_REGION_EU` / `TJ_REGION_AS` and `TJ_TITLE_ID`; defaults `TJ_DEFAULT_LANGUAGE` (1 / 18 / 10), `TJ_SAVE_DIR_PREFIX` (`BCAS20233-AUTO-` for AS), and shifts hand-written addresses and `post_lift.py` constants. |
+| `-DPS3RECOMP_DIR=<dir>` or env `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` | Locate a patched `ps3recomp` checkout outside `../ps3recomp` (scripts and `fuse_spu_loops.py` honour these too). |
+| `TJ_SYSTEM_LANGUAGE` (0–19) / `TJ_ENTER_BUTTON_ASSIGN` (0=○, 1=×) | Runtime overrides for `cellSysutilGetSystemParamInt` language and confirm-button assignment (Asia default `○` = 0). |
+| `TJ_FONT_FILE` / `TJ_FONT_HANGUL_FILE` | Override primary CJK font or Korean Hangul companion face (name in Windows `Fonts` or full path). |
+| `PS3_HDD_GAME_ALIASES` | Comma-separated extra `/dev_hdd0/game/<id>` aliases mapped to the game root (set automatically to `NPHA80203,BCAS20233` for AS). |
+| `AUDIO_DOWNMIX` / `AUDIO_LIMITER` | `0` disables the CE-imported ITU-R 7.1 downmix / 1 ms peak limiter respectively (diagnostic comparison). |
+| `PS3_HLE_CALLTRACE` (+ `_FILTER`, `_WIN`, `_MAX`) | Writes `ps3-calltrace/1` JSONL for differential comparison against RPCS3 (see [HLE_TRACE_DIFF.md](HLE_TRACE_DIFF.md)). |
+
+Patch stack (16 patches applied in order to pinned `ps3recomp` `d7fff845aca42b5083791801a01d150f5f0ec18c`):
+the upstream 14 patches, then `tj-asia.patch` (15th) and `tj-ce-imports.patch` (16th). Full per-patch
+descriptions are in [`patches/ps3recomp/README.md`](../patches/ps3recomp/README.md).
 
 ## RPCS3 Compatibility Notes
 

@@ -4,10 +4,12 @@
 
 <p align="center"><a href="https://recomplauncher.com/game/tokyojunglerecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
 
+<p align="center"><i>上方徽章指向上游官方 RecompLauncher 入口（仅美/欧 PSN 版）。亚洲版请使用本仓库 <a href="https://github.com/hiyochi/TokyoJungleAsia/releases/latest">GitHub Releases</a> 的一键构建包。</i></p>
+
 > **关于本 Fork（TokyoJungleAsia）**：本仓库是上游
-> [sumeriangod/TokyoJungleRecomp](https://github.com/sumeriangod/TokyoJungleRecomp) 的衍生版本，在原有美版/欧版支持之上新增了
-> **亚洲版（`NPHA80203` / 光盘版 `BCAS20233`）** 支持，并引入了来自
-> [dysasm/ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce) 的部分独立修复与调试工具。英文原版说明见 [README.md](README.md)。
+> [sumeriangod/TokyoJungleRecomp](https://github.com/sumeriangod/TokyoJungleRecomp) 的衍生版本（维护者 `hiyochi`），在完整保留美版/欧版支持的基础上新增
+> **亚洲版（`NPHA80203` PSN / `BCAS20233` 光盘）** 支持、**直接 ISO 解包与免 `.rap` 构建**、**GitHub Actions 预编译一键构建包**（[Releases 直达](https://github.com/hiyochi/TokyoJungleAsia/releases/latest)，已发布 `v0.1.0`），并移植了
+> [dysasm/ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce) 的独立音频/GCM 修复与 HLE 差分调试工具。下方正文保留原版说明结构并融入了本 Fork 特性；英文原版结构说明见 [README.md](README.md)（含英文版 [About this fork](README.md#about-this-fork-tokyojungleasia) 总表）。
 
 《东京丛林》（**Tokyo Jungle**，PS3，2012）的原生 Windows 移植版，通过
 [ps3recomp](https://github.com/sp00nznet/ps3recomp) 进行**静态重编译（static recompilation）**。游戏的 PowerPC 代码（PPU）和
@@ -23,7 +25,14 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 - **PC 操控**：键盘、鼠标按键、Xbox 手柄与 PlayStation 手柄（DualSense / DualShock 4）均可使用，游戏内可改键；
   菜单会显示你的按键而非 PS3 按键。
 - **更安全的存档**：单次存档失败不会破坏上一份存档（事务式写入）。
-- **独立编译的音频与 GCM 修正**：修复了 8 声道下混硬削波导致的爆音，修正了 `cellGcmGetLastFlipTime` 微秒时钟单位，
+- **免 HDD 安装直接运行与原生亚版行为**：`PS3_HDD_GAME_ALIASES` 与 VFS 映射把 `/dev_hdd0/game/NPHA80203` 和
+  `/dev_hdd0/game/BCAS20233` 都映射到解包根目录，光盘跳过硬盘安装直接读取资源；原生 `○` 确认（键盘 `F`）、`BCAS20233-AUTO-`
+  存档前缀（原子防坏档）、只读 `fsync` 修复与 SDK `cellMsgDialog` 语义修复（避免 `DIALOG_NOT_OPENED` 循环）。
+- **直接 ISO 解包构建与免 `.rap` 安装界面**：自带纯标准库 `scripts/extract_iso.py`，`tj_build_all.ps1` 支持 `-Iso`（或自动扫描根目录 ISO），
+  启动器安装界面自动识别亚版并显示 `License not required`，无需 `.rap` 即可点击 **Build the game**；自动识别 `PS3_GAME` 外层父目录并更新 `launcher.ini`。
+- **GitHub Actions 预编译一键构建包**：本仓库 [Releases](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 发布自带源码、16 个补丁与便携工具链的
+  压缩包（不含游戏数据），发版前 CI 自动做版权黑名单扫描、Python 隔离导入与内置 zig 编译自检。
+- **独立移植的音频与 GCM 修正**：修复了 8 声道下混硬削波导致的爆音，修正了 `cellGcmGetLastFlipTime` 微秒时钟单位，回传了 SAIL 回调丢失的 `userParam`，
   并附带可选开启的 HLE/系统调用追踪与 RPCS3 差分对比工具（`tools/hle_trace/`）。
 
 《东京丛林》曾是 PS3 数字版独占游戏，原开发工作室已解散，PS3 商店也已停止服务。上游项目最初是
@@ -54,8 +63,13 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 
 ### 方式一：下载本 Fork 的 GitHub Release 一键构建包（最省事，无需装编译环境）
 
-到本仓库的 [Releases 页面](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 下载最新版的
-`TokyoJungle-Recomp-<version>-Windows-x64.zip`（可用同页面的 `SHA256SUMS.txt` 核对文件完整性）。
+到本仓库的 [Releases 页面](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 下载最新版（当前已发布
+[`v0.1.0`](https://github.com/hiyochi/TokyoJungleAsia/releases/tag/v0.1.0)）的 `TokyoJungle-Recomp-<version>-Windows-x64.zip`。
+下载后可在 PowerShell 用下面命令核对哈希，并与同页面下载的 `SHA256SUMS.txt` 内容比对：
+
+```powershell
+(Get-FileHash -Algorithm SHA256 .\TokyoJungle-Recomp-v0.1.0-Windows-x64.zip).Hash.ToLowerInvariant()
+```
 
 这个 zip 由 GitHub Actions 调用仓库自带的 `scripts/make_release.ps1` 自动打包，内部包含启动器 `TokyoJungle.exe`、
 已打好全部补丁的源码（`source\`）以及便携版 zig / Python / CMake / Ninja / FFmpeg（`tools\`），**不含任何游戏数据**，
@@ -103,8 +117,9 @@ powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
 **Build the game** 即可；存档和设置会保留。纯命令行玩家也可在 PowerShell 中直接运行 `.\TokyoJungle.exe -play` 按上次设置启动游戏。
 
 **通过 [RecompLauncher](https://recomplauncher.com)：** 在其设置页选择游戏目录（亚版同样无需 `.rap`），它会运行同一套构建流程。
-（注意：本 Fork 的默认仓库地址指向 `hiyochi/TokyoJungleAsia`，需等对应代码推送到 GitHub 后，在线拉取引导构建才能拿到本 Fork 代码；
-本地源码构建不受此影响。）
+本 Fork 的默认在线拉取仓库地址已指向 `hiyochi/TokyoJungleAsia` 且代码已推送到 GitHub，在线引导构建会直接获取本 Fork 源码；
+本地源码构建不受影响。需要注意：RecompLauncher 官方商店页面里列出的“Tokyo Jungle Recomp”条目若默认指向上游仓库，请选择指向本 Fork
+（或本地已解压的本 Fork 一键构建包）以免拉到仅支持美/欧版的上游代码。
 
 **如果出错：** 点击 **Build log**（构建问题）或 **Logs**（运行问题）查看日志，参考[故障排查](#故障排查)。
 仍未解决可到[本 Fork 的 Issues](https://github.com/hiyochi/TokyoJungleAsia/issues) 反馈并附上日志：构建问题附 `build.log`，
@@ -368,6 +383,7 @@ cmake --build build-clang
 | `patches/ps3recomp/` | 对 `ps3recomp` 的全部修改补丁（共 16 个），构建时按顺序应用 |
 | `tools/launcher/` | 游戏启动器源码（`TokyoJungle.exe`） |
 | `tools/hle_trace/` | 可选 HLE/系统调用 JSONL 追踪对比工具与 `EBOOT.imports.json` 生成脚本 |
+| `.github/workflows/` | GitHub Actions 发布工作流（`release.yml`），配合 `.github/release-notes-template.md` 自动生成 Release |
 | `third_party/` | 附带各自许可证的第三方库（SMAA） |
 | `tests/` | 原生测试与分析/单元测试脚本（含亚版地址表与对话框语义测试、CE 差分与音频限幅测试） |
 | `docs/`、`assets/` | 文档、游戏文件哈希、截图与应用图标 |

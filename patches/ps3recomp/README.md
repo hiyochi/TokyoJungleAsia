@@ -12,7 +12,31 @@ git checkout d7fff845aca42b5083791801a01d150f5f0ec18c
 git apply ../tokyojungle/patches/ps3recomp/ps3recomp-tokyojungle-2026-10-17.patch
 ```
 
-Keep `ps3recomp/` next to `tokyojungle/` (the CMake build looks for it there).
+Keep `ps3recomp/` next to `tokyojungle/` by default, or point the build at another checkout with
+`-DPS3RECOMP_DIR=<dir>` to CMake, the `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` environment variables, or
+`tj_build_all.ps1 -Ps3Recomp <dir>` (which also passes `--runtime <dir>/runtime/spu` to `fuse_spu_loops.py`).
+
+## Full patch order (16 patches)
+
+Applied in this order on top of pinned `d7fff845aca42b5083791801a01d150f5f0ec18c` (parsed from
+`scripts/tj_build_all.ps1` `$Patches` by both `make_release.ps1` and CI):
+
+1. `ps3recomp-tokyojungle-2026-10-17.patch`
+2. `tj-build-fixes.patch`
+3. `tj-region.patch`
+4. `tj-render-4k.patch`
+5. `tj-fps-osd.patch`
+6. `tj-savedata-atomic.patch`
+7. `tj-zig.patch`
+8. `tj-options.patch`
+9. `tj-smaa.patch`
+10. `tj-quit.patch`
+11. `tj-edat-file.patch`
+12. `tj-pad-sony.patch`
+13. `tj-xbox-prompts.patch`
+14. `tj-skip-intro.patch`
+15. `tj-asia.patch` (described below)
+16. `tj-ce-imports.patch` (described below)
 
 Main areas (137 files):
 
@@ -37,7 +61,7 @@ Main areas (137 files):
 
 ## `tj-asia.patch`
 
-Applied after the 14 patches above and supports the Asian release
+15th patch (applied after `tj-skip-intro.patch`, before `tj-ce-imports.patch`). Supports the Asian release (`TJ_REGION=AS`):
 (`NPHA80203` PSN / `BCAS20233` disc, `TJ_REGION=AS`) without changing US/EU behavior
 where it would differ:
 
@@ -54,6 +78,10 @@ where it would differ:
   `EBADF` on read-only descriptors; PS3 `fsync` succeeds. The title `fsync`s files it only read.
 - **64 GB reported free HDD space (`cellGame.c`)**: `cellGameBootCheck`/`cellGameDataCheck`
   used to report 1 GB, which fails the disc install size check (~1.9 GB) if triggered.
+- **Confirm button assignment (`libs/system/cellSysutil.c`, `TJ_REGION_AS`)**:
+  `CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN` returns `tj_enter_button_assign()` (0 = `○` Circle by
+  default, `TJ_ENTER_BUTTON_ASSIGN=1` switches to `×`); US/EU keep `CROSS` as before. (Our bundled Python
+  `src/hle_imports.h` param path also calls `tj_enter_button_assign()`.)
 - **`cellMsgDialog` SDK type/close semantics (`TJ_REGION_AS` only)**: masks the button field
   with `0x70` (so `0xA1` is OK), validates type bits, auto-answers button dialogs on the next
   sysutil poll, and keeps no-button dialogs open until `Close`/`Abort` (avoids the title's
@@ -62,7 +90,7 @@ where it would differ:
 
 ## `tj-ce-imports.patch`
 
-16th patch (after `tj-asia.patch`). Selective imports from
+16th and last patch (applied after `tj-asia.patch`). Selective imports from
 [dysasm/ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce) that stand on their own without
 CE's rewritten SPURS/draw-engine/pacing stack, each traced to its upstream commit:
 

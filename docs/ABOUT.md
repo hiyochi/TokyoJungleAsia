@@ -32,23 +32,42 @@ The ps3recomp toolchain handles the heavy lifting of translating PowerPC instruc
 ```
 tokyojungle/
 ├── src/
-│   ├── main.cpp                # Entry point, VM init, ELF loading, HLE registration
+│   ├── main.cpp                # Entry point, VM init, VFS, SAIL player bridge, HLE registration
 │   ├── tj_present.cpp          # Present loop: vblank cadence, flips, FIFO drain, clean exit
-│   ├── tj_crt_overrides.cpp    # Game-specific overrides (MLAA skip, SPU task signals, ...)
+│   ├── tj_crt_overrides.cpp    # Game-specific overrides (MLAA skip, SPU task signals, title/save hooks, ...)
+│   ├── tj_font_queue.cpp       # Map-label font queue drain hook (injected by post_lift.py)
 │   ├── tj_pamf_media.cpp       # PAMF movie playback
 │   ├── tj_gcm_interrupt.cpp    # GCM interrupt worker
+│   ├── tj_region.h             # US -> EU/AS guest address & TOC-offset tables, language / enter-button config
 │   ├── stubs.cpp, recomp_bridge.h, import_resolver.h, hle_imports.h, elf_loader.h
-│   └── gen/                    # HLE NID table, SPU workload registry
+│   └── gen/                    # Tracked HLE NID table, SPU workload registry
 ├── scripts/
-│   ├── analyze.py, gen_stubs.py  # Lifting pipeline
-│   ├── post_lift.py              # Post-lift repairs and hooks
-│   └── launch_tokyojungle.ps1    # Launcher with the -Recommended preset
-├── patches/ps3recomp/          # Runtime changes as one patch against ps3recomp
-├── tests/                      # Native and Python unit tests
-├── input/                      # Your game files go here (gitignored)
+│   ├── analyze.py, post_lift.py   # PPU lifting pipeline and region-aware post-lift hooks
+│   ├── tj_extract_spu_images.py, tj_lift_spu.py, fuse_spu_loops.py  # 18 SPU programs
+│   ├── tj_region.py            # Python-side region address table (US / EU / AS)
+│   ├── extract_iso.py          # Pure-standard-library ISO9660 extractor (this fork)
+│   ├── tj_build_all.ps1        # One-click build (folder, PS3_GAME parent, or -Iso; -Bundled for release zip)
+│   └── make_release.ps1        # Builds dist/TokyoJungle-Recomp-<version>-Windows-x64.zip
+├── patches/ps3recomp/          # 16 ordered patches against pinned ps3recomp (see its README.md)
+├── tools/
+│   ├── launcher/               # Native launcher (TokyoJungle.exe)
+│   └── hle_trace/              # Opt-in HLE trace & RPCS3 differential tools (this fork)
+├── tests/                      # Native and Python unit tests (including Asia map and HLE diff suites)
+├── input/                      # Your game's EBOOT.ELF and PARAM.SFO (gitignored)
+├── gamedata/                   # ISO/game extractions used by tj_build_all.ps1 (gitignored)
 ├── generated/                  # Recompiled C++ output (gitignored)
-└── docs/                       # Progress notes and development history
+└── docs/                       # Hashes, testing notes, HLE diff guide and history
 ```
+
+## Multi-region support & this fork
+
+Upstream (`sumeriangod/TokyoJungleRecomp`) supports the North American (`NPUA80523`) and European
+(`NPEA00275`) PSN releases (`TJ_REGION=US` / `EU`). **This fork (`hiyochi/TokyoJungleAsia`)** adds the Asian
+release (`NPHA80203` PSN / `BCAS20233` disc v1.00, `TJ_REGION=AS`), ISO-to-build flow and self-contained
+GitHub Actions release bundles, plus standalone audio/GCM fixes and RPCS3 differential tracing tools from
+`dysasm/ps3recomp-ce`. See [README.md](../README.md#about-this-fork-tokyojungleasia) (or the Chinese
+[README.zh-CN.md](../README.zh-CN.md)) for the feature list, and [HLE_TRACE_DIFF.md](HLE_TRACE_DIFF.md)
+for comparing firmware calls against RPCS3.
 
 ## A Love Letter
 
