@@ -37,7 +37,7 @@ Main areas (137 files):
 
 ## `tj-asia.patch`
 
-Applied last (after the 14 patches above) and supports the Asian release
+Applied after the 14 patches above and supports the Asian release
 (`NPHA80203` PSN / `BCAS20233` disc, `TJ_REGION=AS`) without changing US/EU behavior
 where it would differ:
 
@@ -58,3 +58,35 @@ where it would differ:
   with `0x70` (so `0xA1` is OK), validates type bits, auto-answers button dialogs on the next
   sysutil poll, and keeps no-button dialogs open until `Close`/`Abort` (avoids the title's
   `cellMsgDialogClose` retry loop on `DIALOG_NOT_OPENED`).
+
+
+## `tj-ce-imports.patch`
+
+16th patch (after `tj-asia.patch`). Selective imports from
+[dysasm/ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce) that stand on their own without
+CE's rewritten SPURS/draw-engine/pacing stack, each traced to its upstream commit:
+
+- **Differential HLE / syscall call trace (`runtime/ppu/ppu_calltrace.h`, `ppu_hle.cpp`,
+  `ppu_loader.cpp`, from CE `46db2375`)**: `PS3_HLE_CALLTRACE=<file>` writes `ps3-calltrace/1`
+  JSONL for every HLE call and lv2 syscall (including early-return syscalls via RAII), with
+  pre/post guest memory windows on pointer arguments, filters and a record cap. Off by
+  default (one load + branch per call). Renamed from CE's `PS3_CALLTRACE` to avoid colliding
+  with the loader's legacy `PS3_CALLTRACE` indirect-call counter. Pairs with
+  `tools/hle_trace/` and `docs/HLE_TRACE_DIFF.md`.
+- **7.1 downmix + peak limiter (`libs/audio/audio_stereo.h`, `cellAudio.c`, CE `ba52d8a0`
+  and `4e21f03e`)**: the game opens 8-channel `cellAudio` ports; the old fold added centre,
+  LFE and surrounds at full levels (up to ~3x full scale per side) and hard-clipped the sum.
+  Now downmixes with ITU-R BS.775 / -3 dB proportions (`AUDIO_DOWNMIX=0` restores the old
+  fold) and runs a 1 ms lookahead peak limiter at 0.98 ceiling with 80 ms release
+  (`AUDIO_LIMITER=0` restores bare clipping). Non-finite port levels are zeroed so NaN never
+  poisons the mix.
+- **WASAPI open failure cleanup (`cellAudio.c`, CE `00ea042f`)**: `GetService` or `Start`
+  failure now releases all stream resources via `audio_backend_shutdown()` and returns
+  failure so the mixer thread retries reopening instead of keeping an unstarted stream.
+- **GCM clock and default FIFO word sizes (`cellGcmSys.c`, `ppu_sysprx.cpp`, CE `ddb5e987`
+  and `e4397e3b`)**: `cellGcmGetLastFlipTime` returns microseconds from the same
+  boot-anchored clock (`ps3_system_time_us()`) as `sys_time_get_system_time` instead of
+  nanoseconds (the game passes its result to `cellSailGraphicsAdapterUpdateAvSync` whose
+  timestamp is in µs); `cellGcmGetDefaultCommandWordSize` returns `cmdSize / 4` from
+  `cellGcmInit` and `cellGcmGetDefaultSegmentWordSize` returns `0x2000` as Sony's
+  `libgcm_sys` does.

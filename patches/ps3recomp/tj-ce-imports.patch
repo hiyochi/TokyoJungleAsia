@@ -1,0 +1,784 @@
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+index 662108d1..60efe79d 100644
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -13,6 +13,7 @@
+  */
+ 
+ #include "cellAudio.h"
++#include "audio_stereo.h"
+ #include "audio_pacing.h"
+ #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_read64, vm_write32 */
+ #include "../../runtime/memory/vm.h"         /* ppu_vm_size */
+@@ -397,6 +398,8 @@ static HRESULT audio_wasapi_activate(IAudioClient** out)
+     return hr;
+ }
+ 
++static void audio_backend_shutdown(void);
++
+ static int audio_backend_init(void)
+ {
+     HRESULT hr;
+@@ -546,12 +549,19 @@ static int audio_backend_init(void)
+         s_wasapi_client, &IID_IAudioRenderClient, (void**)&s_wasapi_render);
+     if (FAILED(hr)) {
+         printf("[cellAudio] Failed to get render client: 0x%08lX\n", hr);
+-        s_wasapi_client->lpVtbl->Release(s_wasapi_client);
+-        s_wasapi_client = NULL;
++        audio_backend_shutdown();
+         return -1;
+     }
+ 
+-    s_wasapi_client->lpVtbl->Start(s_wasapi_client);
++    /* Check Start HRESULT: an unstarted stream would hang the mixer's padding
++     * wait or never output. Release all stream resources so the mixer thread
++     * retries reopening cleanly (from dysasm/ps3recomp-ce commit 00ea042f). */
++    hr = s_wasapi_client->lpVtbl->Start(s_wasapi_client);
++    if (FAILED(hr)) {
++        printf("[cellAudio] WASAPI Start failed: 0x%08lX\n", hr);
++        audio_backend_shutdown();
++        return -1;
++    }
+     return 0;
+ }
+ 
+@@ -742,8 +752,7 @@ static void audio_mix_one_block(void)
+         u32 nch    = (u32)port->param.nChannel;
+         u32 nblock = (u32)port->param.nBlock;
+         float level = port->param.level;
+-        if (level < 0.0f) level = 0.0f;
+-        if (level > 1.0f) level = 1.0f;
++        if (!isfinite(level)) level = 0.0f;   /* NaN/Inf must never enter the mix */
+ 
+         /* cur_pos is the ring slot currently being consumed. It is distinct
+          * from the monotonically increasing block-tag counter. */
+@@ -771,9 +780,20 @@ static void audio_mix_one_block(void)
+                         (unsigned long long)port->cur_pos, block_idx, map);
+             } } }
+ 
++        /* 7.1 fold-down (AUDIO_DOWNMIX=0 restores the old full-scale fold) and
++         * peak limiter (AUDIO_LIMITER=0 restores bare clipping) ported from
++         * dysasm/ps3recomp-ce commit ba52d8a0. An 8-channel port was folded by
++         * adding centre, LFE and surrounds at full levels (up to ~3x full scale
++         * a side), which the hard clip then cut off (crackling on loud moments). */
++        static int s_downmix_old = -1;
++        if (s_downmix_old < 0) s_downmix_old = getenv("AUDIO_DOWNMIX") ? atoi(getenv("AUDIO_DOWNMIX")) == 0 : 0;
+         for (u32 s = 0; s < CELL_AUDIO_BLOCK_SAMPLES; s++) {
+             float left, right;
+-            if (nch >= 2) {
++            if (nch == 8 && !s_downmix_old) {
++                float frame8[8];
++                for (int c = 0; c < 8; c++) frame8[c] = ld_be_f32(&src[s * 8 + c]) * level;
++                audio_downmix_8ch(frame8, &left, &right);
++            } else if (nch >= 2) {
+                 left  = ld_be_f32(&src[s * nch + 0]) * level;
+                 right = ld_be_f32(&src[s * nch + 1]) * level;
+             } else {
+@@ -781,18 +801,6 @@ static void audio_mix_one_block(void)
+                 left = right = ld_be_f32(&src[s]) * level;
+             }
+ 
+-            /* If 7.1, mix center and other channels into stereo */
+-            if (nch == 8) {
+-                float center = ld_be_f32(&src[s * 8 + 2]) * level * 0.707f;
+-                float lfe    = ld_be_f32(&src[s * 8 + 3]) * level * 0.5f;
+-                float rl     = ld_be_f32(&src[s * 8 + 4]) * level * 0.5f;
+-                float rr     = ld_be_f32(&src[s * 8 + 5]) * level * 0.5f;
+-                float sl     = ld_be_f32(&src[s * 8 + 6]) * level * 0.3f;
+-                float sr     = ld_be_f32(&src[s * 8 + 7]) * level * 0.3f;
+-                left  += center + lfe + rl + sl;
+-                right += center + lfe + rr + sr;
+-            }
+-
+             s_mix_buffer[s * 2 + 0] += left;
+             s_mix_buffer[s * 2 + 1] += right;
+         }
+@@ -819,13 +827,20 @@ static void audio_mix_one_block(void)
+ 
+     mutex_unlock(&s_audio_mutex);
+ 
+-    /* Master volume, then clip to [-1.0, 1.0] */
++    /* Master volume, then peak-limit to 0.98 (lookahead 1 ms); opt out with
++     * AUDIO_LIMITER=0 for bare clipping with no delay. */
+     const float gain = s_audio_volume_pct / 100.0f;
+-    for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) {
++    for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++)
+         s_mix_buffer[i] *= gain;
+-        if (s_mix_buffer[i] > 1.0f) s_mix_buffer[i] = 1.0f;
+-        if (s_mix_buffer[i] < -1.0f) s_mix_buffer[i] = -1.0f;
+-    }
++    static audio_limiter s_limiter;
++    static int s_limiter_init = 0, s_limiter_off = -1;
++    if (!s_limiter_init) { audio_limiter_init(&s_limiter); s_limiter_init = 1; }
++    if (s_limiter_off < 0) {
++        const char* e = getenv("AUDIO_LIMITER");
++        s_limiter_off = (e && atoi(e) == 0) ? 1 : 0;
++    }
++    if (s_limiter_off) audio_hard_clip(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
++    else audio_limiter_run(&s_limiter, s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
+ }
+ 
+ /* ---------------------------------------------------------------------------
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index 2a6373f9..0e588ae9 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -1332,6 +1332,8 @@ void cellGcm_user_interrupt_snapshot(FILE* out)
+ 
+ /* Flip timing */
+ static atomic_ullong s_last_flip_time = 0;
++static u32 s_default_cmd_words = 0x400u;
++uint64_t ps3_system_time_us(void);   /* ppu_sysprx.cpp: boot-anchored us clock of sys_time_get_system_time */
+ 
+ /* VBlank counter (incremented on each flip as approximation) */
+ static atomic_uint s_vblank_count = 0;
+@@ -1517,6 +1519,7 @@ s32 cellGcmInit(u32 cmdSize, u32 ioSize, u32 ioAddress)
+     s_config.localSize       = 256 * 1024 * 1024;  /* 256 MB */
+     s_config.ioAddress       = ioAddress;
+     s_config.ioSize          = ioSize;
++    s_default_cmd_words      = cmdSize / 4u;
+     s_config.memoryFrequency = 650000000;   /* 650 MHz */
+     s_config.coreFrequency   = 500000000;   /* 500 MHz */
+ 
+@@ -1538,7 +1541,7 @@ s32 cellGcmInit(u32 cmdSize, u32 ioSize, u32 ioAddress)
+     s_flip_handler_code = 0;
+     s_vblank_handler_code = 0;
+     gcm_user_interrupt_reset_lifetime();
+-    s_last_flip_time = get_timestamp_ns();
++    s_last_flip_time = ps3_system_time_us();
+     flip_status_store(CELL_GCM_FLIP_STATUS_DONE);
+     s_flip_mode = CELL_GCM_DISPLAY_VSYNC;
+     s_debug_level = CELL_GCM_DEBUG_LEVEL0;
+@@ -2000,7 +2003,7 @@ int cellGcm_complete_flip_ticket(const CellGcmFlipTicket* ticket)
+     const int status_done = ticket->generation == s_flip_publication.next_generation;
+     if (status_done)
+         flip_status_store(CELL_GCM_FLIP_STATUS_DONE);
+-    s_last_flip_time = get_timestamp_ns();
++    s_last_flip_time = ps3_system_time_us();
+     atomic_fetch_add_explicit(&s_flip_callbacks_pending, 1, memory_order_release);
+     GCM_PENDING_SET(2);
+     gcm_flip_publication_unlock();
+@@ -5099,7 +5102,7 @@ s32 cellGcmSetPrepareFlip(void* ctx, u32 bufferId)
+ 
+     gcm_flip_publish(bufferId, 0, FRAME_PROF_DIRECT_HLE);
+     frame_prof_publish(FRAME_PROF_DIRECT_HLE);
+-    s_last_flip_time = get_timestamp_ns();
++    s_last_flip_time = ps3_system_time_us();
+ 
+     /* Invoke the guest flip handler via OPD resolution -- s_flip_handler holds
+      * the raw guest OPD (e.g. 0x530D70); calling it as a host function pointer
+@@ -5989,16 +5992,17 @@ void cellGcmDumpGraphicsError(void)
+     printf("[cellGcmSys] DumpGraphicsError (no-op)\n");
+ }
+ 
+-/* Default command word size: 0x400 (1024) words */
++/* Default command word size: cmdSize / 4 from cellGcmInit (libgcm_sys keeps it;
++ * Sony's real libgcm_sys.sprx verified in ps3recomp-ce commit e4397e3b). */
+ u32 cellGcmGetDefaultCommandWordSize(void)
+ {
+-    return 0x400;
++    return s_default_cmd_words;
+ }
+ 
+-/* Default segment word size: 0x100 (256) words */
++/* Default segment word size: 0x2000 words (32 KB), what libgcm_sys returns. */
+ u32 cellGcmGetDefaultSegmentWordSize(void)
+ {
+-    return 0x100;
++    return 0x2000u;
+ }
+ 
+ /* Immediate flip — perform flip right now */
+diff --git a/runtime/ppu/ppu_hle.cpp b/runtime/ppu/ppu_hle.cpp
+index 58cbaf78..273bda3f 100644
+--- a/runtime/ppu/ppu_hle.cpp
++++ b/runtime/ppu/ppu_hle.cpp
+@@ -23,6 +23,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>       /* getenv, atoi (boot trace) */
+ #include <chrono>
++#include <mutex>
++#include <string>
++#include <vector>
+ #ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
+@@ -481,8 +484,320 @@ static void tj_pad_caller_trace(ppu_context* ctx)
+     }
+ }
+ 
++/* ---- PS3_HLE_CALLTRACE: firmware call trace (JSONL) --------------------------
++ * Ported from dysasm/ps3recomp-ce (commit 46db2375); env prefix renamed to avoid
++ * the loader's legacy PS3_CALLTRACE indirect-call counter.
++ * See ppu_calltrace.h and docs/HLE_TRACE_DIFF.md. One line per call, written
++ * when the call returns (so a nested call -- an HLE call that runs a guest
++ * callback that makes another -- is written before the call around it; the
++ * per-thread "seq" is taken at entry and gives the call order). */
++#include "ppu_calltrace.h"
++extern "C" uint8_t* vm_base;
++extern "C" int ppu_prof_snapshot(int idx, unsigned* tid, unsigned* cia, const char** name);
++#include <atomic>
++#include <string>
++#include <stdarg.h>
++#include <string.h>
++
++extern "C" uint8_t* vm_base;   /* guest arena (the host defines it, in C) */
++extern "C" int g_ps3_calltrace = -1;
++namespace {
++FILE*        s_ct_file = nullptr;
++std::mutex   s_ct_mu;
++uint32_t     s_ct_win = 256;
++uint64_t     s_ct_max = 0;
++std::atomic<uint64_t> s_ct_count{0};
++uint64_t     s_ct_t0_us = 0;
++uint64_t     s_ct_last_flush_us = 0;
++struct CtRule { int exclude; int kind; uint32_t nid; int sc; std::string name; int prefix; };
++std::vector<CtRule> s_ct_rules;
++int          s_ct_has_include = 0;
++/* Filter verdict per NID / syscall: 0 unknown, 1 trace, 2 skip. Read without
++ * the lock; a lost store only repeats the rule walk. */
++uint8_t      s_ct_sc_ok[1024];
++uint32_t     s_ct_nid_key[4096];
++uint8_t      s_ct_nid_ok[4096];
++enum { CT_MAX_DEPTH = 16 };
++struct CtThread { uint64_t seq = 0; int depth = 0; uint8_t* pool = nullptr; unsigned tid = ~0u; };
++thread_local CtThread tl_ct;
++std::atomic<uint32_t> s_ct_next_tid{1};
++
++uint64_t ct_now_us()
++{
++    return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++const char* ct_hle_name(uint32_t nid)
++{
++    for (uint32_t k = 0; k < g_ctx_count; k++)
++        if (g_ctx[k].nid == nid) return g_ctx[k].name;
++    ps3_nid_entry* e = g_hle_inited ? ps3_nid_table_find(&g_hle_nids, nid) : nullptr;
++    return (e && e->name) ? e->name : nullptr;
++}
++
++/* Which implementation serves the call: a loaded system PRX (the real
++ * firmware code, lifted), one of our HLE handlers, or nothing. */
++const char* ct_impl(uint32_t nid)
++{
++    if (prx_resolve_export(nid)) return "prx";
++    for (uint32_t k = 0; k < g_ctx_count; k++)
++        if (g_ctx[k].nid == nid) return "hle";
++    ps3_nid_entry* e = g_hle_inited ? ps3_nid_table_find(&g_hle_nids, nid) : nullptr;
++    return (e && e->handler) ? "hle" : "unresolved";
++}
++
++int ct_rule_match(const CtRule& r, int kind, uint32_t id, const char* name)
++{
++    if (r.kind == PS3_CT_SYSCALL) return kind == PS3_CT_SYSCALL && (r.sc < 0 || (uint32_t)r.sc == id);
++    if (kind != PS3_CT_HLE) return 0;
++    if (r.nid) return r.nid == id;
++    if (!name) return 0;
++    return r.prefix ? strncmp(name, r.name.c_str(), r.name.size()) == 0 : r.name == name;
++}
++
++int ct_wanted(int kind, uint32_t id)
++{
++    if (s_ct_rules.empty()) return 1;
++    uint8_t* slot = nullptr;
++    if (kind == PS3_CT_SYSCALL) { if (id < 1024) slot = &s_ct_sc_ok[id]; }
++    else {
++        uint32_t h = (id * 2654435761u) >> 20;
++        for (uint32_t k = 0; k < 4096; k++, h = (h + 1) & 4095) {
++            if (s_ct_nid_key[h] == id && s_ct_nid_ok[h]) { slot = &s_ct_nid_ok[h]; break; }
++            if (!s_ct_nid_ok[h]) { s_ct_nid_key[h] = id; slot = &s_ct_nid_ok[h]; break; }
++        }
++    }
++    if (slot && *slot) return *slot == 1;
++    const char* name = kind == PS3_CT_HLE ? ct_hle_name(id) : nullptr;
++    int ok = !s_ct_has_include;   /* only excludes given: everything else is in */
++    for (const CtRule& r : s_ct_rules)
++        if (ct_rule_match(r, kind, id, name)) ok = !r.exclude;   /* last match wins */
++    if (slot) *slot = ok ? 1 : 2;
++    return ok;
++}
++
++/* Is [ea, ea+len) backed? The guest arena is reserved and committed on first
++ * touch (a vectored handler on Windows), so a read of an untouched page would
++ * commit it -- a side effect the trace must not have. */
++uint32_t ct_readable(uint32_t ea, uint32_t len)
++{
++    if (!vm_base || ea < 0x10000u || ea >= 0xE0000000u) return 0;
++    if ((uint64_t)ea + len > 0xE0000000ull) len = 0xE0000000u - ea;
++#ifdef _WIN32
++    MEMORY_BASIC_INFORMATION mbi;
++    if (!VirtualQuery(vm_base + ea, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT ||
++        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
++    const uint64_t end = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
++    const uint64_t want = (uint64_t)(uintptr_t)(vm_base + ea) + len;
++    if (want > end) len = (uint32_t)(end - (uint64_t)(uintptr_t)(vm_base + ea));
++#endif
++    return len;
++}
++
++uint64_t ct_fnv(const uint8_t* p, size_t n)
++{
++    uint64_t h = 0xCBF29CE484222325ull;
++    for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 0x100000001B3ull; }
++    return h;
++}
++
++void ct_put(std::string& o, const char* fmt, ...)
++{
++    char b[256];
++    va_list ap; va_start(ap, fmt);
++    int n = vsnprintf(b, sizeof b, fmt, ap);
++    va_end(ap);
++    if (n > 0) o.append(b, (size_t)(n < (int)sizeof b ? n : (int)sizeof b - 1));
++}
++
++void ct_json_str(std::string& o, const char* s)
++{
++    o += '"';
++    for (; s && *s; s++) {
++        const unsigned char ch = (unsigned char)*s;
++        if (ch == '"' || ch == '\\') { o += '\\'; o += (char)ch; }
++        else if (ch < 0x20 || ch >= 0x7F) ct_put(o, "\\u%04x", ch);
++        else o += (char)ch;
++    }
++    o += '"';
++}
++
++void ct_write(const std::string& line)
++{
++    std::lock_guard<std::mutex> lk(s_ct_mu);
++    if (!s_ct_file) return;
++    fwrite(line.data(), 1, line.size(), s_ct_file);
++    /* Flushed at least every 250 ms: a run is usually ended by killing the
++     * process, and the tail is the part being looked at. */
++    const uint64_t now = ct_now_us();
++    if (now - s_ct_last_flush_us > 250000) { fflush(s_ct_file); s_ct_last_flush_us = now; }
++}
++
++void ct_atexit() { std::lock_guard<std::mutex> lk(s_ct_mu); if (s_ct_file) fflush(s_ct_file); }
++} // namespace
++
++extern "C" int ps3_calltrace_init(void)
++{
++    static std::mutex init_mu;
++    std::lock_guard<std::mutex> lk(init_mu);
++    if (g_ps3_calltrace >= 0) return g_ps3_calltrace;
++    const char* path = getenv("PS3_HLE_CALLTRACE");
++    if (!path || !*path) { g_ps3_calltrace = 0; return 0; }
++    s_ct_file = fopen(path, "wb");
++    if (!s_ct_file) {
++        fprintf(stderr, "[calltrace] cannot open %s; tracing off\n", path);
++        g_ps3_calltrace = 0; return 0;
++    }
++    setvbuf(s_ct_file, nullptr, _IOFBF, 1 << 20);
++    if (const char* w = getenv("PS3_HLE_CALLTRACE_WIN")) s_ct_win = (uint32_t)strtoul(w, 0, 0);
++    if (s_ct_win > 4096) s_ct_win = 4096;
++    if (const char* m = getenv("PS3_HLE_CALLTRACE_MAX")) s_ct_max = strtoull(m, 0, 0);
++    if (const char* f = getenv("PS3_HLE_CALLTRACE_FILTER")) {
++        std::string all(f);
++        size_t p = 0;
++        while (p <= all.size()) {
++            size_t q = all.find(',', p);
++            if (q == std::string::npos) q = all.size();
++            std::string t = all.substr(p, q - p);
++            p = q + 1;
++            while (!t.empty() && t[0] == ' ') t.erase(0, 1);
++            while (!t.empty() && t.back() == ' ') t.pop_back();
++            if (t.empty()) continue;
++            CtRule r{0, PS3_CT_HLE, 0, -1, std::string(), 0};
++            if (t[0] == '-') { r.exclude = 1; t.erase(0, 1); }
++            if (t == "sc") r.kind = PS3_CT_SYSCALL;
++            else if (t.compare(0, 3, "sc:") == 0) { r.kind = PS3_CT_SYSCALL; r.sc = atoi(t.c_str() + 3); }
++            else if (t.size() > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X'))
++                r.nid = (uint32_t)strtoul(t.c_str(), 0, 16);
++            else {
++                if (t.back() == '*') { r.prefix = 1; t.pop_back(); }
++                r.name = t;
++            }
++            if (!r.exclude) s_ct_has_include = 1;
++            s_ct_rules.push_back(r);
++            if (q == all.size()) break;
++        }
++    }
++    s_ct_t0_us = ct_now_us();
++    std::string hdr;
++    ct_put(hdr, "{\"type\":\"header\",\"schema\":\"ps3-calltrace/1\",\"side\":\"ps3recomp\",\"win\":%u,", s_ct_win);
++    hdr += "\"filter\":"; ct_json_str(hdr, getenv("PS3_HLE_CALLTRACE_FILTER") ? getenv("PS3_HLE_CALLTRACE_FILTER") : "");
++    hdr += "}\n";
++    fwrite(hdr.data(), 1, hdr.size(), s_ct_file);
++    atexit(ct_atexit);
++    fprintf(stderr, "[calltrace] writing %s (window %u bytes)\n", path, s_ct_win);
++    g_ps3_calltrace = 1;
++    return 1;
++}
++
++extern "C" void ps3_ct_enter(ps3_ct_call* c, int kind, uint32_t id, ppu_context* ctx)
++{
++    CtThread& t = tl_ct;
++    if (!ct_wanted(kind, id)) { t.seq++; return; }   /* still counted: seq stays a call index */
++    if (s_ct_max && s_ct_count.load(std::memory_order_relaxed) >= s_ct_max) return;
++    c->on = 1; c->kind = kind; c->id = id;
++    c->depth = t.depth++;
++    c->seq = t.seq++;
++    c->t0_us = ct_now_us() - s_ct_t0_us;
++    c->lr = (uint32_t)ctx->lr;
++    for (int i = 0; i < 8; i++) c->args[i] = ctx->gpr[3 + i];
++    c->snap = nullptr;
++    if (s_ct_win && c->depth < CT_MAX_DEPTH) {
++        if (!t.pool) t.pool = (uint8_t*)calloc((size_t)CT_MAX_DEPTH * 8, s_ct_win);
++        if (t.pool) {
++            c->snap = t.pool + (size_t)c->depth * 8 * s_ct_win;
++            for (int i = 0; i < 8; i++) {
++                const uint32_t ea = (uint32_t)c->args[i];
++                const uint32_t n = (c->args[i] >> 32) ? 0 : ct_readable(ea, s_ct_win);
++                if (n) memcpy(c->snap + (size_t)i * s_ct_win, vm_base + ea, n);
++            }
++        }
++    }
++}
++
++extern "C" void ps3_ct_leave(ps3_ct_call* c, ppu_context* ctx)
++{
++    CtThread& t = tl_ct;
++    t.depth = c->depth;
++    const unsigned slot = (unsigned)ctx->thread_id;
++    std::string o;
++    o.reserve(512);
++    /* First record from this OS thread: assign a unique monotonic calltrace
++     * tid and emit its name. Using a monotonic tid instead of ctx->thread_id
++     * avoids merging records when a thread slot is recycled after exit. */
++    if (t.tid == ~0u) {
++        t.tid = s_ct_next_tid.fetch_add(1, std::memory_order_relaxed);
++        unsigned t2 = 0, cia = 0; const char* tn = nullptr;
++        if (slot >= 1 && ppu_prof_snapshot((int)slot - 1, &t2, &cia, &tn) && t2 != slot)
++            tn = nullptr;
++        if (!tn && slot == 1) tn = "main";
++        ct_put(o, "{\"type\":\"thread\",\"tid\":%u,\"name\":", t.tid);
++        ct_json_str(o, tn ? tn : "");
++        o += "}\n";
++    }
++    const unsigned tid = t.tid;
++    ct_put(o, "{\"type\":\"call\",\"tid\":%u,\"seq\":%llu,\"depth\":%d,\"t_us\":%llu,",
++           tid, (unsigned long long)c->seq, c->depth, (unsigned long long)c->t0_us);
++    if (c->kind == PS3_CT_HLE) {
++        ct_put(o, "\"kind\":\"hle\",\"nid\":\"0x%08X\",\"name\":", c->id);
++        const char* nm = ct_hle_name(c->id);
++        ct_json_str(o, nm ? nm : "");
++        ct_put(o, ",\"impl\":\"%s\",", ct_impl(c->id));
++    } else {
++        ct_put(o, "\"kind\":\"sc\",\"sc\":%u,", c->id);
++    }
++    ct_put(o, "\"lr\":\"0x%08X\",\"args\":[", c->lr);
++    for (int i = 0; i < 8; i++) ct_put(o, "%s\"0x%llX\"", i ? "," : "", (unsigned long long)c->args[i]);
++    ct_put(o, "],\"ret\":\"0x%llX\",\"wr\":[", (unsigned long long)ctx->gpr[3]);
++    /* Written memory: per pointer argument, the runs of 4-byte words whose
++     * bytes changed across the call inside its window, as [arg, offset,
++     * length, data] with data in hex up to 32 bytes and "#<fnv1a64>" beyond.
++     * Word-aligning runs keeps 32-bit ids/handles/addresses intact even when
++     * only some bytes differed from zero. Runs closer than 8 bytes are merged. */
++    int nw = 0;
++    if (c->snap) {
++        for (int i = 0; i < 8; i++) {
++            const uint32_t ea = (uint32_t)c->args[i];
++            const uint32_t n = (c->args[i] >> 32) ? 0 : ct_readable(ea, s_ct_win);
++            if (!n) continue;
++            const uint8_t* pre = c->snap + (size_t)i * s_ct_win;
++            const uint8_t* post = vm_base + ea;
++            auto word_diff = [&](uint32_t w) {
++                uint32_t lim = (w + 4 < n) ? (w + 4) : n;
++                for (uint32_t b = w; b < lim; b++) if (pre[b] != post[b]) return 1;
++                return 0;
++            };
++            uint32_t k = 0;
++            while (k < n) {
++                if (!word_diff(k)) { k += 4; continue; }
++                uint32_t s = k, e = (k + 4 < n) ? (k + 4) : n, gap = 0;
++                for (uint32_t j = e; j < n; j += 4) {
++                    uint32_t je = (j + 4 < n) ? (j + 4) : n;
++                    if (word_diff(j)) { e = je; gap = 0; }
++                    else { gap += (je - j); if (gap >= 8) break; }
++                }
++                ct_put(o, "%s[%d,%u,%u,\"", nw++ ? "," : "", i, s, e - s);
++                if (e - s <= 32) for (uint32_t j = s; j < e; j++) ct_put(o, "%02x", post[j]);
++                else ct_put(o, "#%016llx", (unsigned long long)ct_fnv(post + s, e - s));
++                o += "\"]";
++                k = e;
++            }
++        }
++    }
++    o += "]}\n";
++    ct_write(o);
++    if (s_ct_max && s_ct_count.fetch_add(1, std::memory_order_relaxed) + 1 == s_ct_max) {
++        std::lock_guard<std::mutex> lk(s_ct_mu);
++        if (s_ct_file) fflush(s_ct_file);
++        fprintf(stderr, "[calltrace] %llu records written; stopped\n", (unsigned long long)s_ct_max);
++    }
++}
++
++
+ extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
+ {
++    ps3_ct_scope _ct(PS3_CT_HLE, nid, ctx);   /* PS3_HLE_CALLTRACE; first, so it closes last */
+     /* Preserve the caller TOC (r2) across the HLE call. ELFv1 makes r2 caller-saved
+      * across a cross-module call: the glink stub does `std r2,40(r1)` before jumping and
+      * the caller does `ld r2,40(r1)` after. Our HLE import stubs (`ps3_hle_call(nid);
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index 0b6498e1..33245d8b 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include "ppu_recomp.h"     /* ppu_context, func decls, ppu_recomp_register */
+ #include "ppu_thread_exit_signal.h"
++#include "ppu_calltrace.h"
+ extern "C" uint32_t ppu_prof_resolve_host(void* ra);
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -1581,6 +1582,7 @@ extern "C" void ppu_poll_display_callbacks(ppu_context* ctx)
+ extern "C" void ppu_prof_stamp(void* ctx, unsigned lr);
+ extern "C" void lv2_syscall(ppu_context* ctx)
+ {
++    ps3_ct_scope _ct(PS3_CT_SYSCALL, (uint32_t)ctx->gpr[11], ctx);   /* PS3_HLE_CALLTRACE */
+     ppu_poll_display_callbacks(ctx);
+     uint64_t num = ctx->gpr[11];
+     /* Guest-PC breadcrumb for the sampling profiler: record the syscall
+diff --git a/runtime/ppu/ppu_sysprx.cpp b/runtime/ppu/ppu_sysprx.cpp
+index d63cc0ab..f0ce92e5 100644
+--- a/runtime/ppu/ppu_sysprx.cpp
++++ b/runtime/ppu/ppu_sysprx.cpp
+@@ -64,19 +64,24 @@ static void sys_initialize_tls(ppu_context* ctx)
+  * lands here) paced the intro at ~1/10th speed: video decoded at <1 fps,
+  * the audio preload threshold took forever to fill (movie stayed silent),
+  * and every frontend animation timed off it crawled. */
+-static void sys_time_get_system_time(ppu_context* ctx)
++extern "C" uint64_t ps3_system_time_us(void)
+ {
+ #ifdef _WIN32
+     static LARGE_INTEGER s_freq, s_base;
+     if (!s_freq.QuadPart) { QueryPerformanceFrequency(&s_freq); QueryPerformanceCounter(&s_base); }
+     LARGE_INTEGER now; QueryPerformanceCounter(&now);
+-    ctx->gpr[3] = (uint64_t)((now.QuadPart - s_base.QuadPart) * 1000000ull / (uint64_t)s_freq.QuadPart);
++    return (uint64_t)((now.QuadPart - s_base.QuadPart) * 1000000ull / (uint64_t)s_freq.QuadPart);
+ #else
+     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+-    ctx->gpr[3] = (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
++    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+ #endif
+ }
+ 
++static void sys_time_get_system_time(ppu_context* ctx)
++{
++    ctx->gpr[3] = ps3_system_time_us();
++}
++
+ /* sys_process_is_stack(u32 addr) -> 1 if addr is in the stack region. We model
+  * a single stack just below the TLS region; good enough for boot checks. */
+ static void sys_process_is_stack(ppu_context* ctx)
+diff --git a/libs/audio/audio_stereo.h b/libs/audio/audio_stereo.h
+new file mode 100644
+index 00000000..51fe554d
+--- /dev/null
++++ b/libs/audio/audio_stereo.h
+@@ -0,0 +1,114 @@
++/*
++ * ps3recomp - cellAudio's stereo output: the 7.1 downmix and the peak limiter.
++ *
++ * The host plays stereo. An 8-channel port (L, R, C, LFE, then two surround
++ * pairs) is folded down with the ITU-R BS.775 proportions (the centre and
++ * each surround -3 dB against the fronts, no LFE), the whole fold scaled by
++ * -3 dB: fronts 0.707, centre and surrounds 0.5. A full-scale frame on every
++ * channel folds to 2.2x full scale a side rather than 3.1x, so the limiter
++ * below has less to take out and dips less often.
++ *
++ * The finished mix (all ports added up) can still pass full scale on a loud
++ * moment; clipped there, it crackles. A peak limiter with 1 ms of look-ahead
++ * instead: each frame leaves AUDIO_LIMIT_AHEAD frames late, times a gain that
++ * falls in a straight line over the look-ahead to bring every frame's louder
++ * side to at most AUDIO_LIMIT_CEIL as it leaves, and recovers toward 1 with
++ * an 80 ms time constant. While nothing in reach is over the ceiling the gain
++ * is exactly 1, so the samples are the mix's own. A NaN leaves as 0.
++ *
++ * Pure functions on caller-owned state, so libs/audio/tests/test_audio_stereo.c
++ * tests them alone; cellAudio.c holds the one limiter of its output.
++ */
++#ifndef PS3RECOMP_AUDIO_STEREO_H
++#define PS3RECOMP_AUDIO_STEREO_H
++
++#include <math.h>
++#include <string.h>
++
++/* ---- the downmix ------------------------------------------------------- */
++
++#define AUDIO_DMX_FRONT    0.70710678f   /* -3 dB */
++#define AUDIO_DMX_SIDE     0.5f          /* centre and surrounds: -3 dB against a front */
++
++/* ch: one frame of an 8-channel port, already scaled by the port's level. */
++static inline void audio_downmix_8ch(const float ch[8], float* left, float* right)
++{
++    const float c = ch[2] * AUDIO_DMX_SIDE;
++    *left  = ch[0] * AUDIO_DMX_FRONT + c + (ch[4] + ch[6]) * AUDIO_DMX_SIDE;
++    *right = ch[1] * AUDIO_DMX_FRONT + c + (ch[5] + ch[7]) * AUDIO_DMX_SIDE;
++}
++
++/* ---- the limiter ------------------------------------------------------- */
++
++#define AUDIO_LIMIT_AHEAD   48            /* frames of look-ahead: 1 ms at 48 kHz */
++#define AUDIO_LIMIT_CEIL    0.98f
++#define AUDIO_LIMIT_RATE    48000.0f
++#define AUDIO_LIMIT_RELEASE 0.080f        /* seconds */
++
++typedef struct audio_limiter {
++    float    delay[AUDIO_LIMIT_AHEAD][2]; /* the last AHEAD input frames, a ring */
++    float    need[AUDIO_LIMIT_AHEAD];     /* the most gain each of them may leave with */
++    unsigned pos;                         /* the oldest: the next to leave */
++    float    atten;                       /* 1 - gain: the release can reach 0 exactly */
++    float    keep;                        /* the release's per-frame decay */
++} audio_limiter;
++
++static inline void audio_limiter_init(audio_limiter* lim)
++{
++    memset(lim, 0, sizeof *lim);
++    for (unsigned k = 0; k < AUDIO_LIMIT_AHEAD; k++) lim->need[k] = 1.0f;
++    lim->keep = expf(-1.0f / (AUDIO_LIMIT_RELEASE * AUDIO_LIMIT_RATE));
++}
++
++/* mix: n interleaved stereo frames, in place. Each leaves AUDIO_LIMIT_AHEAD
++ * frames late (the first call's first frames are the ring's silence). */
++static inline void audio_limiter_run(audio_limiter* lim, float* mix, unsigned n)
++{
++    for (unsigned j = 0; j < n; j++) {
++        float l = mix[j * 2], r = mix[j * 2 + 1];
++        if (l != l) l = 0.0f;
++        if (r != r) r = 0.0f;
++        const float pk = fmaxf(fabsf(l), fabsf(r));
++        const float need_in = pk > AUDIO_LIMIT_CEIL ? AUDIO_LIMIT_CEIL / pk : 1.0f;
++
++        /* The release first; then no more than any frame in the ring allows.
++         * The frame d frames from leaving (0: the one leaving now) must have
++         * its need by then, so the gain now may be at most the straight line
++         * from its need back up to 1 at AHEAD frames before it leaves. The
++         * frame just in is AHEAD away and asks nothing yet. */
++        float rel = lim->atten * lim->keep;
++        if (rel < 1e-6f) rel = 0.0f;
++        float g = 1.0f - rel;
++        int held = 0;
++        for (unsigned d = 0; d < AUDIO_LIMIT_AHEAD; d++) {
++            const float q = lim->need[(lim->pos + d) % AUDIO_LIMIT_AHEAD];
++            if (q < 1.0f) {
++                const float line = q + (1.0f - q) * (float)d / (float)AUDIO_LIMIT_AHEAD;
++                if (line < g) { g = line; held = 1; }
++            }
++        }
++        /* The release decays the attenuation itself: taken back from the
++         * gain, 1 - (1 - rel) rounds to the gain's float steps near 1 and
++         * the decay stalls a hair under unity. */
++        lim->atten = held ? 1.0f - g : rel;
++
++        const unsigned o = lim->pos;
++        mix[j * 2]     = lim->delay[o][0] * g;
++        mix[j * 2 + 1] = lim->delay[o][1] * g;
++        lim->delay[o][0] = l;
++        lim->delay[o][1] = r;
++        lim->need[o] = need_in;
++        lim->pos = (o + 1) % AUDIO_LIMIT_AHEAD;
++    }
++}
++
++/* The old output stage, for AUDIO_LIMITER=0: a hard clip at +-1, no delay. */
++static inline void audio_hard_clip(float* mix, unsigned n)
++{
++    for (unsigned i = 0; i < n * 2; i++) {
++        if (mix[i] > 1.0f) mix[i] = 1.0f;
++        if (mix[i] < -1.0f) mix[i] = -1.0f;
++    }
++}
++
++#endif /* PS3RECOMP_AUDIO_STEREO_H */
+diff --git a/runtime/ppu/ppu_calltrace.h b/runtime/ppu/ppu_calltrace.h
+new file mode 100644
+index 00000000..9924eb83
+--- /dev/null
++++ b/runtime/ppu/ppu_calltrace.h
+@@ -0,0 +1,80 @@
++/*
++ * ps3recomp - firmware call trace (JSONL), for differential tracing.
++ *
++ * PS3_HLE_CALLTRACE=<file> writes one JSON line per firmware call the title makes:
++ * every HLE import (ps3_hle_call, by NID) and every lv2 syscall (lv2_syscall,
++ * by number), with the guest thread, a per-thread sequence number, the eight
++ * argument registers, the return value and the guest memory the call wrote
++ * through its pointer arguments. tools/hle_trace/hle_diff.py compares it with the same
++ * trace taken from RPCS3 (tools/hle_trace/rpcs3_probe/), so a firmware
++ * difference is found by diff instead of by hand. Schema and options:/n * docs/HLE_TRACE_DIFF.md. Env prefix is PS3_HLE_CALLTRACE because the
++ * upstream loader already uses PS3_CALLTRACE for its indirect-call log.
++ *
++ *   PS3_HLE_CALLTRACE=<file>        on; the file is truncated at start-up
++ *   PS3_HLE_CALLTRACE_FILTER=<list> comma list: NID (0x1234ABCD), name or name
++ *                               prefix (cellGcm*), sc (all syscalls), sc:N;
++ *                               a leading '-' excludes. Default: everything.
++ *   PS3_HLE_CALLTRACE_WIN=<bytes>   memory watched past each pointer argument
++ *                               (default 256, 0 = no memory capture)
++ *   PS3_HLE_CALLTRACE_MAX=<n>       stop after n records
++ *
++ * Off (no PS3_HLE_CALLTRACE), the cost is one load and a not-taken branch per
++ * call. Game-agnostic.
++ */
++#ifndef PPU_CALLTRACE_H
++#define PPU_CALLTRACE_H
++
++#include <stdint.h>
++
++struct ppu_context;
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* -1 = not yet read from the environment, 0 = off, 1 = on. */
++extern int g_ps3_calltrace;
++int ps3_calltrace_init(void);   /* reads the environment; returns the new state */
++
++enum { PS3_CT_HLE = 1, PS3_CT_SYSCALL = 2 };
++
++/* One call in flight. Lives on the dispatcher's stack; `on` is the only field
++ * touched when tracing is off. */
++typedef struct ps3_ct_call {
++    int      on;
++    int      kind, depth;
++    uint32_t id;          /* NID or syscall number */
++    uint64_t seq;
++    uint64_t t0_us;
++    uint32_t lr, frame;
++    uint64_t args[8];
++    uint8_t* snap;        /* pre-call windows, one per argument (thread-local pool) */
++} ps3_ct_call;
++
++void ps3_ct_enter(ps3_ct_call* c, int kind, uint32_t id, struct ppu_context* ctx);
++void ps3_ct_leave(ps3_ct_call* c, struct ppu_context* ctx);
++
++#ifdef __cplusplus
++} /* extern "C" */
++
++/* RAII form for the dispatchers: constructed first, so it is destroyed last,
++ * after every other exit guard (the TOC restore) has run and r3 is final. */
++struct ps3_ct_scope {
++    ps3_ct_call c;
++    struct ppu_context* ctx;
++    ps3_ct_scope(int kind, uint32_t id, struct ppu_context* x) : ctx(x)
++    {
++        c.on = 0;
++        int s = g_ps3_calltrace;
++        if (__builtin_expect(s != 0, 0)) {
++            if (s < 0) s = ps3_calltrace_init();
++            if (s > 0) ps3_ct_enter(&c, kind, id, x);
++        }
++    }
++    ~ps3_ct_scope() { if (__builtin_expect(c.on, 0)) ps3_ct_leave(&c, ctx); }
++    ps3_ct_scope(const ps3_ct_scope&) = delete;
++    ps3_ct_scope& operator=(const ps3_ct_scope&) = delete;
++};
++#endif
++
++#endif /* PPU_CALLTRACE_H */

@@ -316,6 +316,14 @@ newer ps3recomp tools and steps than they listed. This project scripts all of it
   `cellMsgDialog` close semantics. `scripts/tj_region.py` and `src/tj_region.h` hold the US -> AS
   address and TOC-offset table (`TJ_REGION=AS`), and `TJ_SAVE_DIR_PREFIX` selects the Asian save
   prefix `BCAS20233-AUTO-`. `tests/test_asia_region.py` checks the tables against the Asian ELF.
+- Audio & GCM fidelity and HLE diff tooling (from `ps3recomp-ce`): `patches/ps3recomp/tj-ce-imports.patch`
+  fixes the 8-channel downmix crackling/clipping with a proper ITU-R fold + peak limiter, checks WASAPI
+  `Start` failures cleanly, returns `cellGcmGetLastFlipTime` in microseconds (same clock as
+  `sys_time_get_system_time`) and reports Sony's default GCM FIFO word sizes. It also adds opt-in HLE/syscall
+  JSONL tracing (`PS3_HLE_CALLTRACE`) and the RPCS3 differential comparison tools under `tools/hle_trace/`
+  — see [docs/HLE_TRACE_DIFF.md](docs/HLE_TRACE_DIFF.md). (Running that tracer on the title caught
+  `cellSail` `PLAYER_CALL_COMPLETED` dropping the caller's `userParam`; `src/main.cpp` now echoes it
+  back in `param1` for Boot/OpenStream/CloseStream/Start/Stop, as Sony's libSail does.)
 
 </details>
 
@@ -344,6 +352,7 @@ git apply ../tokyojungle/patches/ps3recomp/tj-pad-sony.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-xbox-prompts.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-skip-intro.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-asia.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-ce-imports.patch
 cd ../tokyojungle
 pip install -r requirements.txt
 cp /path/to/EBOOT.ELF /path/to/PARAM.SFO input/

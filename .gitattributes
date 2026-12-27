@@ -1,4 +1,4 @@
-*.patch -text
+*.patch -text whitespace=-blank-at-eol
 docs/*.sha256 -text
 third_party/** -text
 *.bat text eol=crlf

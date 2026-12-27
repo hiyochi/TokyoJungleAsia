@@ -643,8 +643,11 @@ static void tj_cellSailPlayerBoot(ppu_context* ctx)
     tj_cellSailNotify(player_ea, TJ_SAIL_EVENT_PLAYER_STATE_CHANGED, 0,
                       TJ_SAIL_STATE_BOOT_TRANSITION, 0);
     vm_write8(player_ea + 85, 1); /* booted */
+    /* Echo the call's userParam back in PLAYER_CALL_COMPLETED param1 (arg1),
+     * as Sony's libSail does (ps3recomp-ce ddb5e987). Boot/Open/Close/Stop take
+     * userParam in r4; Start(pSelf, pCommand, userParam) takes it in r5. */
     tj_cellSailNotify(player_ea, TJ_SAIL_EVENT_PLAYER_CALL_COMPLETED,
-                      TJ_SAIL_CALL_BOOT, 0, 0);
+                      TJ_SAIL_CALL_BOOT, 0, ctx->gpr[4]);
     ctx->gpr[3] = CELL_OK;
 }
 
@@ -660,7 +663,7 @@ static void tj_cellSailPlayerOpenStream(ppu_context* ctx)
             player_ea, tj_pamf_prepared() ? "host PAMF bridge" : "no-media fallback");
     fflush(stderr);
     tj_cellSailNotify(player_ea, TJ_SAIL_EVENT_PLAYER_CALL_COMPLETED,
-                      TJ_SAIL_CALL_OPEN_STREAM, 0, 0);
+                      TJ_SAIL_CALL_OPEN_STREAM, 0, ctx->gpr[4]);
     ctx->gpr[3] = CELL_OK;
 }
 
@@ -679,7 +682,7 @@ static void tj_cellSailPlayerCloseStream(ppu_context* ctx)
     fprintf(stderr, "[cellSail] PlayerCloseStream(self=0x%08X)\n", player_ea);
     fflush(stderr);
     tj_cellSailNotify(player_ea, TJ_SAIL_EVENT_PLAYER_CALL_COMPLETED,
-                      TJ_SAIL_CALL_CLOSE_STREAM, 0, 0);
+                      TJ_SAIL_CALL_CLOSE_STREAM, 0, ctx->gpr[4]);
     ctx->gpr[3] = CELL_OK;
 }
 
@@ -722,7 +725,7 @@ static void tj_cellSailPlayerStart(ppu_context* ctx)
                 player_ea, session_id);
         fflush(stderr);
         tj_cellSailNotify(player_ea, TJ_SAIL_EVENT_PLAYER_CALL_COMPLETED,
-                          TJ_SAIL_CALL_START, 0, 0);
+                          TJ_SAIL_CALL_START, 0, ctx->gpr[5]);
         ctx->gpr[3] = CELL_OK;
         return;
     }
@@ -732,7 +735,7 @@ static void tj_cellSailPlayerStart(ppu_context* ctx)
             player_ea);
     fflush(stderr);
     tj_cellSailNotify(player_ea, TJ_SAIL_EVENT_PLAYER_CALL_COMPLETED,
-                      TJ_SAIL_CALL_START, 0, 0);
+                      TJ_SAIL_CALL_START, 0, ctx->gpr[5]);
     /* Decoder absence retains the proven fallback: report end-of-source but
      * keep the movie-active bit set until the loader-return hook completes. */
     g_tj_deferred_stop_player_ea.store(player_ea,
@@ -821,7 +824,7 @@ static void tj_cellSailPlayerStop(ppu_context* ctx)
     fprintf(stderr, "[cellSail] PlayerStop(self=0x%08X)\n", player_ea);
     fflush(stderr);
     tj_cellSailNotify(player_ea, TJ_SAIL_EVENT_PLAYER_CALL_COMPLETED,
-                      TJ_SAIL_CALL_STOP, 0, 0);
+                      TJ_SAIL_CALL_STOP, 0, ctx->gpr[4]);
     ctx->gpr[3] = CELL_OK;
 }
 

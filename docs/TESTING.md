@@ -31,6 +31,13 @@ not a long human play-through), from `Tokyo Jungle (Asia) (Zh,Ko).iso` (`BCAS202
 | Saves and runtime errors | `BCAS20233-AUTO-` first save created atomically (`SYS-DATA` 228,832 bytes + `ICON0.PNG` + `PARAM.SFO`); zero `failed to sync file`, zero `cellMsgDialogClose` retry loop and zero unimplemented-import errors across sessions; graceful `WM_CLOSE` exits with code 0 |
 | Launcher (`TokyoJungle.exe`) | Normal settings screen shows `PIC1.PNG` and `繁體中文` in the language selector; setup screen labels the disc `Asian disc release (BCAS20233).`, disables the `.rap` row ("License not required") and enables **Build the game** without a `.rap` |
 
+CE-import checks (2026-12-28): built cleanly via `tj_build_all.ps1` (16 patches applied from fresh `d7fff845`).
+`tests/test_hle_diff.py` (23 tests) and `tests/test_ce_imports.py` (including `tests/test_audio_stereo.c` for
+downmix/limiter and `make_imports_json.py`) pass. Live runs (`TokyoJungle.exe -play` and Survival gameplay):
+clean `rc=0` exits with tracing off and on; `PS3_HLE_CALLTRACE` wrote valid `ps3-calltrace/1` JSONL consumed
+by `hle_diff.py --imports --coverage`; `cellGcmGetLastFlipTime` deltas over 2.6167 s of gameplay advanced by
+2,616,755 µs vs 2,616,702 µs wall (`t_us`), confirming microseconds; `cellSailPlayerBoot` `userParam`
+(`0xB58970`) was echoed back in `event=2:1` `param1` and the game still reached 60 FPS 3D Survival (`教學模式`).
 Long multi-year Survival runs, Story mode completion and v1.01 updated binaries were not tested on the Asian build.
 
 Between the hands-on runs, every build was also checked with an automated hidden
