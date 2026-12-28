@@ -26,9 +26,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / "third_party" / "recomp-achievements" / "sdk"
 RECOMP = ROOT / ".build" / "ps3recomp_clean"
 if not (RECOMP / "include" / "ps3emu" / "ps3types.h").is_file():
-    env_ps3 = os.environ.get("PS3RECOMP_DIR")
-    if env_ps3:
-        RECOMP = Path(env_ps3)
+    for env_name in ("PS3RECOMP_DIR", "PS3RECOMP_SRC"):
+        env_ps3 = os.environ.get(env_name)
+        if env_ps3 and (Path(env_ps3) / "include" / "ps3emu" / "ps3types.h").is_file():
+            RECOMP = Path(env_ps3)
+            break
 
 
 def find_zig() -> Path | None:
