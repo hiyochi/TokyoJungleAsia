@@ -26,6 +26,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "E:\game\Tokyo Jungle\app\so
 
 > 关于 RPCS3 解密：不传 `-Rpcs3` 时脚本只自动查找 `C:\Emulator\PS3\rpcs3.exe`、`%ProgramFiles%\RPCS3\rpcs3.exe` 和 `.build\rpcs3\rpcs3.exe`，找不到会自动从 GitHub 官方仓库下载便携 RPCS3 到解压目录的 `.build\rpcs3`（完全隔离，不碰你装在别处的模拟器）。命令行也可加 `-Rpcs3 <rpcs3.exe路径>` 指定现有的 RPCS3。详情见压缩包内 `source\tokyojungle\README.zh-CN.md`。
 
+## 超宽屏与 Hor+ 视野扩展
+
+超宽屏默认保持 16:9 画面比例，两侧留黑边。想看见左右两侧更多场景，可在启动器中选择宽于 16:9 的目标输出分辨率，勾选「Hor+ 视野扩展（实验性）」，再点击「开始游戏」保存。也可在 `launcher.ini` 的 `[video]` 段设置 `horplus=1`。
+
+Hor+ 默认关闭。开启后，垂直构图和 3D 物体比例保持不变。已在亚洲版生存模式教程中实测 3440×1440 和 5120×1440，确认开场镜头平移时，小狗越过原 16:9 边界后仍然可见。其他关卡尚未全面验证。部分 HUD 仍居中显示，预渲染动画可能拉伸。
+
 ## SHA-256
 
 ```text

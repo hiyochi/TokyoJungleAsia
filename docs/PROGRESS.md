@@ -91,10 +91,12 @@
 - [ ] Save/Load working
 - [ ] Local co-op functional
 
-## Phase 10: Polish — NOT STARTED
+## Phase 10: Polish — IN PROGRESS
 
 - [ ] Performance optimization
 - [ ] Resolution scaling beyond 720p
 - [ ] DLC species support
-- [ ] Widescreen/ultrawide support
+- [x] Ultrawide output supports aspect-preserving fit (default) and stretch.
+      Experimental Hor+ widens the horizontal field of view while preserving 3D proportions.
+      The [opening tutorial camera pan](TESTING.md) passed at 3440×1440 and 5120×1440.
 - [ ] Steam Deck compatibility
