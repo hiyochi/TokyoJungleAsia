@@ -46,6 +46,7 @@ supported for the US (`NPUA80523`) and European (`NPEA00275`) PSN releases. **Wh
   Traditional Chinese and Korean text, CJK font fallback plus a Korean glyph companion face, and
   no `.rap` license file or `tj.edat` needed
 - **60 FPS, 2K and 4K, with FSR 1**: SMAA, FXAA or **AMD FSR 1** (EASU spatial upscale + RCAS sharpening) smoothing/upscaling and an FPS counter
+- **Recomp Achievements bridge (experimental)**: when launched through [RecompLauncher](https://recomplauncher.com), reports the game's **native PS3 trophies** (13 in the Asian set) to Recomp Achievements for unlock toasts, Beaten/Mastered and profiles (see [Recomp Achievements](#recomp-achievements-experimental))
 - **PC controls**: keyboard, mouse buttons, Xbox and PlayStation controllers, remappable in the
   game; menus show your keys instead of PS3 buttons
 - **Safer saves**: a save that fails keeps the previous one
@@ -159,15 +160,40 @@ standalone copy manually still works; launchers from older releases need one man
 self-update button.
 
 **With [RecompLauncher](https://recomplauncher.com):** `recomplauncher.json` points to
-`hiyochi/TokyoJungleAsia` and accepts either a disc **`.iso`** or an extracted game folder (or `PS3_GAME`)
-for `game` (validated as `PS3_DISC.SFB` on ISOs, `USRDIR/EBOOT.BIN` + Title ID on folders), plus an optional
-`.rap` row for US/EU copies (Asian copies never need it). It runs `TokyoJungle.exe --prepare --game=…`
-(the same build; `.iso` is unpacked into `gamedata\` and recorded in `launcher.ini` so subsequent
-`--game=<iso>` starts resolve straight to the built game) and starts the game directly by default
-(set RecompLauncher's **Settings Window** option to *Show* if you want the launcher's own window first,
-which then offers full screen / resolution and language choices). If RecompLauncher's store listing for
-"Tokyo Jungle Recomp" points to upstream `sumeriangod`, its catalog entry pulls US/EU-only code — use an
-entry pointing at this fork, or a local copy of this fork's release bundle.
+`hiyochi/TokyoJungleAsia`, passes the official `recomplauncher.json` JSON Schema, and follows the SDK for
+Full Support (`start.opens = "game"`):
+
+- **Inputs:** `game` accepts either a disc **`.iso`** or an extracted game folder (or `PS3_GAME`)
+  (checked as `PS3_DISC.SFB` on ISO root, `USRDIR/EBOOT.BIN` + Title ID on folders), plus an optional
+  `.rap` row for US/EU copies (Asian copies never need it). `game` also lists `dumps` for the verified-copy
+  badge from Redump <http://redump.org/disc/87385/> (Asia disc `BCAS20233` / `BCKS 10217`, v01.00,
+  green `[!]` status, size `2,342,518,784` bytes, CRC32 `f6765a66`): a matching `.iso` shows the verified
+  badge after setup (a non-matching copy still works). `prepare` and `start` pass `--game={input:game}`
+  and `--rap={input:rap}` as single arguments, and wrong inputs print `wrong-input <id> <reason>`.
+- **Straight to game:** `start` passes `-play` and declares `"opens": "game"`, so Play in RecompLauncher
+  always skips this fork's settings window — even if **Settings Window** is set to *Show*. Double-click
+  `TokyoJungle.exe` directly if you want that window.
+- **Delete the `.iso` after building (`keeps_copy`):** `.iso` images are unpacked into `gamedata\` and
+  recorded in `launcher.ini`. Once built, the game starts even if the `.iso` is deleted, and update rebuilds
+  (`prepare` without `-Game`) find the kept extracted folder from `launcher.ini` `[paths] game=` or `gamedata\`
+  (printing `progress 1 Already built` and exiting 0 when already current).
+- **Settings on the RecompLauncher page:** internal resolution, window/full screen, target output
+  resolution (720p, 900p, 1080p, 21:9 `2560x1080`, 1440p, 21:9 `3440x1440`, 4K), **Smoothing / Upscaling**
+  (Off = Catmull-Rom bicubic, FXAA, SMAA, **FSR 1**) and FSR 1 **Sharpening** slider (enabled for FSR 1),
+  FPS counter, skip intro, volume, game text language, **launcher & F1/F2 menu language** (`launcher/ui_lang`),
+  button prompts, vibration, **keyboard bindings** (edits `engine/controls.ini` `[keyboard]` directly,
+  in sync with F2), plus an **Advanced** group with ultrawide aspect (`fit`/`stretch`) and experimental
+  Hor+ FOV. Changes made in F1 in game are reflected back on RecompLauncher's page.
+- **Exit codes, logs, mods:** `exit_codes` explains exit code 1 (missing build, non-SSSE3 CPU, VM init failure);
+  `folders.logs` points at `logs\` so crash reports include the newest `.log`; `"mods": false` keeps any
+  store-side Mods tab off this release.
+- **Store listing status:** as of checking the SDK catalog (`pc-catalog-web.json`), RecompLauncher's listed
+  Tokyo Jungle entries (`tokyojungle` by `SilvioDiaz` and `tokyojunglerecomp` by `sumeriangod`) are **not**
+  this fork — the badge at the top of this README points to upstream's entry (US/EU only). To use this fork
+  inside RecompLauncher today, open **Settings → Developers → Add a build** (enable Developer tools first)
+  and pick an extracted folder of this fork's release zip. To list this fork in the store catalog, the repo
+  owner signs in with GitHub to a free developer account and submits `hiyochi/TokyoJungleAsia` at
+  <https://recomplauncher.com/submit?platform=pc>.
 
 ### Building directly from an ISO or PowerShell (this fork)
 
@@ -345,6 +371,40 @@ Chinese Windows, English otherwise). Force it with `TJ_OVERLAY_LANG=zh` or `TJ_O
 `TJ_OVERLAY_LANG` > `TJ_UI_LANG` > `launcher.ini` `ui_lang` > OS UI language). Chinese mode renders UTF-8
 strings via `DrawTextW` with Microsoft YaHei; English mode keeps the original Segoe UI look. Option keys,
 stored indices and ini values never change with display language (`tj-overlay-zh.patch`, 18th patch).
+
+### Recomp Achievements (experimental)
+
+The port links [Recomp Achievements](https://github.com/elripalda/RecompAchievements) (official library at
+pinned commit `493eca89`, vendored in `third_party/recomp-achievements/`, Recomp Achievements License 1.0):
+
+- **Source: PS3 native trophies (`source: "native"`, `console: "ps3"`)**: the PS3 game already calls
+  `sceNpTrophyUnlockTrophy`. `src/tj_achievements.cpp` installs context-aware NID hooks (`0x8CEEDD21` for
+  unlock, `0x1197B52C` for `RegisterContext`) that **pass straight through to ps3recomp's own handlers** (no
+  extra ps3recomp patch). The Asian pack (`TROPHY.TRP`) has **13 non-platinum trophies** (1 gold, 3 silver,
+  9 bronze; **id 0 is the Gold trophy "King of the Jungle" and there is no platinum**, so id 0 is reported).
+- **Localized names and descriptions**: `src/tj_trp.h` reads the player's own `TROPDIR/*/TROPHY.TRP` at
+  runtime (plain UTF-8 SFM XML segments) and picks SFM strings for the game language (`TJ_SYSTEM_LANGUAGE`
+  or `launcher.ini` `game/language`: Traditional Chinese `TROP_10`, Korean `TROP_09`, Japanese `TROP_00`,
+  English `TROP.SFM`, falling back to English per entry). These go to RecompLauncher via `rl_ach_native_define`,
+  so toasts and achievement names work immediately **even before a hosted list is published**.
+- **Ranked vs Casual honesty**: after the trophy context registers, saved unlocks from ps3recomp's JSON
+  store are reported once per process with `rl_ach_native_earlier` (RecompLauncher keeps them as Casual,
+  never Ranked); only live unlocks use `rl_ach_native`. The launcher sets `TJ_TROPHY_DIR` to
+  `engine\savedata\trophies`, inside `recomplauncher.json` `saves` (`engine/savedata`), so trophy progress
+  rides along with backups/cloud saves.
+- **Zero effect outside RecompLauncher**: nothing is initialized and no thread is created unless
+  `RL_SESSION` (passed by RecompLauncher) or `RL_ACH_TEST` is present in the environment.
+- **Hosted list file**: `tools/achievements/ps3-native-list.json` (generated by
+  `scripts/gen_achievement_list.py` from `TROPHY.TRP`) is ready for the developer hub List Builder once this
+  fork is listed (set its `game` field to the assigned catalog id on upload): Bronze 5 / Silver 10 / Gold 25
+  points, Story true ending (id 1) marked `type: "win"`, and the online-rankings trophy (id 10, unreachable in
+  this offline port) marked `bonus: true` so **Mastered is achievable offline**. Until uploaded, runtime
+  `native_list` still drives names, toasts and unlock tracking.
+- **Test Mode and status**: `RL_ACH_TEST=<list.json>` (with optional `RL_ACH_TEST_LOG=<path>`) runs the
+  official library Test Mode without RecompLauncher. Checked by `tests/test_recomp_achievements.py` (TRP
+  parser, production bridge + real SDK library over a real Windows named pipe, list JSON checks) and real
+  game runs in Test Mode and standalone mode (see `docs/TESTING.md`). **Not yet tested inside the real
+  RecompLauncher client session or against its live server** because this fork is not listed yet.
 
 | Action | Keyboard | Controller |
 |--------|----------|------------|
@@ -611,7 +671,7 @@ More: [docs/TESTING.md](docs/TESTING.md) (play-test log), [docs/HISTORY-2026-09.
 | `tools/launcher/` | the launcher (`TokyoJungle.exe`) |
 | `tools/hle_trace/` | opt-in HLE/syscall trace & RPCS3 diff tools (`make_imports_json.py`, `calltrace.py`, `hle_diff.py`, `rpcs3_probe/`) |
 | `.github/` | GitHub Actions release workflow (`workflows/release.yml`) and release notes template |
-| `third_party/` | libraries with their own licenses (SMAA, AMD FSR 1) |
+| `third_party/` | libraries with their own licenses (SMAA, AMD FSR 1, Recomp Achievements SDK + rcheevos/cJSON) |
 | `tests/` | native tests and analysis scripts |
 | `docs/`, `assets/` | documentation, game file hashes, screenshots and the icon |
 | `README.zh-CN.md` | Simplified Chinese README for this fork |
@@ -640,6 +700,8 @@ Never commit game files or anything made from them: the decrypted EBOOT, `tj.eda
   Belen Masia, Fernando Navarro and Diego Gutierrez.
 - Spatial upscaling and sharpening: [AMD FidelityFX Super Resolution 1.0 (FSR 1)](https://github.com/GPUOpen-Effects/FidelityFX-FSR)
   by Advanced Micro Devices, Inc.
+- Achievement channel: [Recomp Achievements](https://github.com/elripalda/RecompAchievements) (elripalda),
+  including rcheevos and cJSON.
 
 ## Legal
 
@@ -659,6 +721,9 @@ It builds on code under other licenses, which keep their own terms:
   and patches with `patches/ps3recomp/`
 - [SMAA](https://github.com/iryoku/smaa) (MIT, `third_party/smaa/LICENSE.txt`)
 - [AMD FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) (MIT, `third_party/fsr1/LICENSE.txt`, pinned commit `a21ffb8f6c13233ba336352bdff293894c706575`)
+- [Recomp Achievements SDK](https://github.com/elripalda/RecompAchievements) (Recomp Achievements License 1.0,
+  `third_party/recomp-achievements/LICENSE`, pinned commit `493eca89f4951a6055008bcdba83e00ed39aeae5`; bundled
+  rcheevos and cJSON are MIT, licenses under `third_party/recomp-achievements/sdk/third_party/`)
 
 The release zip lists the tools it ships with their licenses in `THIRD-PARTY.txt`. The license
 covers this project's own code only. It grants no rights to Sony's game, code or assets, or to

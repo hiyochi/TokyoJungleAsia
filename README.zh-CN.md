@@ -22,6 +22,7 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 - **亚洲版（本 Fork 新增）**：支持亚洲 PSN 版（`NPHA80203`）与亚洲光盘版（`BCAS20233`）v1.00，提供繁体中文与韩文文本、
   CJK 系统字体回退加韩文 Hangul 伴侣字库补字；**无需 `.rap` 授权文件，也没有 `tj.edat`**。
 - **60 FPS、2K 与 4K，支持 FSR 1 超分**：支持 SMAA、FXAA 或 **AMD FSR 1**（EASU 空间超分 + RCAS 锐化）平滑/超分，自带帧率计数器。
+- **接入 Recomp Achievements（实验性）**：在 [RecompLauncher](https://recomplauncher.com) 下启动时上报游戏**原生 PS3 奖杯**（共 13 个），弹出成就提示并支持排行榜积分档案的 Beaten/Mastered 记录（详见[Recomp Achievements](#recomp-achievements实验性)）。
 - **PC 操控**：键盘、鼠标按键、Xbox 手柄与 PlayStation 手柄（DualSense / DualShock 4）均可使用，游戏内可改键；
   菜单会显示你的按键而非 PS3 按键。
 - **更安全的存档**：单次存档失败不会破坏上一份存档（事务式写入）。
@@ -170,7 +171,14 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 也额外核对 `engine\version.txt` 提交号）。老版本启动器（尚不包含此功能）需要先手动解压新版覆盖一次；之后的新版本即可在界面内一键自升级。Git 源码目录仍用 `git pull` 更新。
 纯命令行玩家也可运行 `.\TokyoJungle.exe -play` 按上次设置直接启动游戏。
 
-**通过 [RecompLauncher](https://recomplauncher.com)：** 本 Fork 的 `recomplauncher.json` 声明仓库为 `hiyochi/TokyoJungleAsia`，`game` 输入支持直接选 **`.iso` 光盘镜像**或已解包的游戏目录 / `PS3_GAME`（RecompLauncher 侧检查 ISO 根目录的 `PS3_DISC.SFB`、文件夹的 `USRDIR/EBOOT.BIN` 与 Title ID），`.rap` 为可选项且亚版完全不需要。它会调用同一套构建流程（`TokyoJungle.exe --prepare --game=…`；ISO 自动解到安装目录的 `gamedata\` 并写入 `launcher.ini`，之后 RecompLauncher 点 Play 传 `--game=<iso>` 也会自动定位到已解包目录直接启动，默认跳过启动器设置窗口——想要窗口改分辨率/语言可在 RecompLauncher 设置里把 *Settings Window* 设为 *Show*）。需要注意：RecompLauncher 官方商店里列出的“Tokyo Jungle Recomp”条目若默认指向上游 `sumeriangod` 仓库，在线拉取的仍是仅支持美/欧版的上游代码——请选用指向本 Fork 的条目，或直接使用本 Fork 的一键 Release 包。
+**通过 [RecompLauncher](https://recomplauncher.com)：** 本 Fork 的 `recomplauncher.json` 声明仓库为 `hiyochi/TokyoJungleAsia`，已通过官方 `recomplauncher.json` JSON Schema 校验，并按官方 SDK 提供完整支持（`start.opens = "game"` 直进游戏）：
+
+- **游戏拷贝输入与正版验证**：`game` 输入支持直接选 **`.iso` 光盘镜像**或已解包游戏目录 / `PS3_GAME`（RecompLauncher 侧检查 ISO 根目录 `PS3_DISC.SFB`、文件夹 `USRDIR/EBOOT.BIN` 与 Title ID），`.rap` 为可选项且亚版完全不需要。`game` 还带有 `dumps` 已知正版校验项（取自 Redump <http://redump.org/disc/87385/>：亚洲版光盘 `BCAS20233` / `BCKS 10217`、v01.00、绿色 `[!]` 多次原版 dump 认证，大小 `2,342,518,784` 字节、CRC32 `f6765a66`）：选择匹配的 `.iso` 时设置阶段会完整读一遍核对并显示 **verified 徽章**（不匹配的拷贝仍可正常安装游玩，只是不显示该徽章）。`--game={input:game}` 与 `--rap={input:rap}` 都是单参数形式，选错的目录/`.rap` 会输出 `wrong-input <id> <原因>` 让设置页回到对应行重选。
+- **直进游戏（Full Support）**：`start` 带 `-play` 和 `"opens": "game"`，从 RecompLauncher 按 Play 总是跳过启动器自己的窗口直接进游戏（即使 *Settings Window* 设为 *Show* 也不会多弹一次窗口）；想单独开启动器窗口，直接从开始菜单/资源管理器双击 `TokyoJungle.exe` 即可。
+- **免原盘启动与重建（`keeps_copy`）**：`.iso` 自动解包到安装目录的 `gamedata\` 并写入 `launcher.ini`，构建后删掉原始 `.iso` 也能正常按 Play；游戏版本更新后 `prepare` 重新构建时，不带 `-Game` 的脚本也会自动从 `launcher.ini` 的 `[paths] game=` 或 `gamedata\` 子目录找到保留的已解包目录（已构建且版本一致时输出 `progress 1 Already built` 立即返回）。
+- **RecompLauncher 页面可直接改的设置**：内部分辨率、窗口/全屏、目标输出分辨率（含 1080p/1440p/4K 及 21:9 的 2560×1080、3440×1440）、平滑与超分（Off 双三次 / FXAA / SMAA / **FSR 1**，对应官方「Upscalers and DLSS」要求）、FSR 1 **锐度滑块**（选 FSR 1 时可用）、帧率显示、跳过片头、音量、游戏文本语言、**启动器与 F1/F2 菜单语言**（`launcher/ui_lang`）、按键提示、振动、键盘按键绑定（直接读写 `engine/controls.ini` 的 `[keyboard]` 段，与 F2 菜单同步），以及 Advanced（高级）分组下的超宽画幅策略（黑边/拉伸）与 Hor+ 实验视野开关。游戏内 F1 改的选项也会回读到 RecompLauncher 设置页。
+- **退出码与日志**：`exit_codes` 对常见的退出码 1（未构建好、CPU 不支持 SSSE3 等启动失败）给出可读提示；`folders.logs` 指向 `logs\`，崩溃报告可自动附带最新日志；`mods: false` 避免商店侧挂上不适用的 Mod 标签页。
+- **当前收录状态说明**：截至核对官方 SDK 时，RecompLauncher 官方商店目录里列出的 `tokyojungle`（`SilvioDiaz`）与 `tokyojunglerecomp`（`sumeriangod`）**都不是本 Fork**，因此顶部的 RecompLauncher 徽章仍是上游条目（仅美/欧版）的徽章，不要从商店在线拉取上游代码来构建亚洲版。要在 RecompLauncher 里使用本 Fork：在 RecompLauncher 里打开 **Settings → Developers（启用 Developer tools）→ Add a build**，选择本 Fork 的 Release 解压目录（含 `TokyoJungle.exe` 与 `recomplauncher.json`），即可作为本地构建完整体验 Easy Setup、设置页与云存档。若需正式上架商店目录，仓库所有者需注册免费开发者账号（GitHub 登录）后到 <https://recomplauncher.com/submit?platform=pc> 提交 `hiyochi/TokyoJungleAsia`。
 
 **如果出错：** 点击 **Build log**（构建问题）或 **Logs**（运行问题）查看日志，参考[故障排查](#故障排查)。
 仍未解决可到[本 Fork 的 Issues](https://github.com/hiyochi/TokyoJungleAsia/issues) 反馈并附上日志：构建问题附 `build.log`，
@@ -261,6 +269,17 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 **F1** 打开游戏内选项菜单：帧率计数器、抗锯齿与超分（Off/FXAA/SMAA/FSR 1）、锐度（FSR 1 锐度）、按键提示图标、手柄振动、主音量、跳过片头动画和退出到桌面；**F2** 打开按键设置页（共 24 项动作的中英文动作名与改键）。修改立即生效并记入 `launcher.ini`。
 
 **游戏内菜单支持中文 / 英文双语**：默认跟随启动器的 `[launcher] ui_lang`（`zh`/`en`/`auto`）和 Windows 系统语言（简体中文 Windows 自动显示简体中文，其他系统默认英文）；也可在 `launcher.ini` 里设 `ui_lang=zh` 或 `ui_lang=en`，或设置环境变量 `TJ_OVERLAY_LANG=zh` / `TJ_OVERLAY_LANG=en` 单独指定游戏内菜单语言（优先级 `TJ_OVERLAY_LANG` > `TJ_UI_LANG` > `ui_lang` > 系统语言）。中文模式使用微软雅黑 + UTF-16 绘制，英文模式保持原有 `Segoe UI` 外观不变。
+
+### Recomp Achievements（实验性）
+
+本移植接入了 [Recomp Achievements](https://github.com/elripalda/RecompAchievements)（RecompLauncher 官方成就系统，官方库固定提交 `493eca89`，收录于 `third_party/recomp-achievements/`）：
+
+- **方式：PS3 原生奖杯（`source: "native"`, `console: "ps3"`）**：游戏本身会调用索尼 `sceNpTrophyUnlockTrophy`。我们在 `src/tj_achievements.cpp` 用 `ps3_hle_register_ctx` 包装 NID `0x8CEEDD21`（解锁）和 `0x1197B52C`（上下文注册）并**原样透传给 `ps3recomp` 原函数**，不改 `ps3recomp` 补丁数。亚洲版奖杯包（`TROPHY.TRP`）含 **13 个非白金奖杯**（1 金、3 银、9 铜；注意 **id 0 是金杯 King of the Jungle，没有白金奖杯**，不会误把 id 0 过滤掉）。
+- **名称与多语言**：`src/tj_trp.h` 在运行时解析玩家自己游戏目录里的 `TROPDIR/*/TROPHY.TRP`（纯 UTF-8 SFM XML 段），按游戏语言（`TJ_SYSTEM_LANGUAGE` 或 `launcher.ini` 的 `game/language`）取繁中（`TROP_10`）、韩文（`TROP_09`）、日文（`TROP_00`）或英文（`TROP.SFM`）标题与描述，通过 `rl_ach_native_define` 发给 RecompLauncher。因此即使官方线上列表尚未发布，RecompLauncher 也能立即显示成就名并弹出解锁提示。
+- **旧存档与 Ranked/Casual 公平规则**：每个进程在奖杯上下文注册后读取 ps3recomp 保存的奖杯 JSON，用 `rl_ach_native_earlier` 把**已经解锁过**的奖杯一次性上报（RecompLauncher 一律记为 Casual，绝不冒充本次实时解锁）；此后游戏新解锁才用 `rl_ach_native` 实时上报。奖杯存储目录由启动器设为 `engine\savedata\trophies`，位于 `recomplauncher.json` 的 `saves`（`engine/savedata`）内，随云存档/备份一起同步。
+- **不在 RecompLauncher 下启动时零影响**：只有当环境变量 `RL_SESSION`（由 RecompLauncher 自动传给子进程）或 `RL_ACH_TEST`（官方本地测试模式）非空时才初始化库和工作线程；普通双击 `TokyoJungle.exe` 或直接跑 `tokyojungle.exe` 时**不建线程、不连管道、不写任何成就文件**。
+- **线上列表（`tools/achievements/ps3-native-list.json`）**：仓库附带由 `scripts/gen_achievement_list.py` 从 `TROPHY.TRP` 生成的官方 SPEC 格式 PS3 原生列表（`format:1, source:"native", console:"ps3"`）：铜=5、银=10、金=25 分，剧情真结局（id 1）标 `type:"win"`（Beaten 条件），需要在线排行的 `World Debut`（id 10，本离线移植无法达成）标 `bonus:true`，确保 **Mastered 可在纯离线完成**。本 Fork 在 recomplauncher.com 上架后，仓库所有者可在 Developer Hub 的 List Builder 中上传此列表（上传前把 `game` 字段改成商店分配的实际游戏 id）。未上架前也可直接使用运行时 `native_list`（解锁、弹窗、本地记录照常工作，只是线上列表的 `win`/`bonus` 标记与 Beaten 判定以上传后为准）。
+- **本地测试**：无 RecompLauncher 时设 `RL_ACH_TEST=<列表json路径>`（和可选 `RL_ACH_TEST_LOG=<日志路径>`）即进入官方 Test Mode，解锁事件写入日志；`tests/test_recomp_achievements.py` 覆盖 TRP 解析、链接真实官方库的命名管道协议测试和列表 JSON 校验。**尚未在真实 RecompLauncher 客户端会话/线上服务器中实测**（本 Fork 尚未上架商店）。
 
 | 动作 | 键盘 | 手柄 |
 |------|------|------|
@@ -470,7 +489,7 @@ cmake --build build-clang
 | `tools/launcher/` | 游戏启动器源码（`TokyoJungle.exe`） |
 | `tools/hle_trace/` | 可选 HLE/系统调用 JSONL 追踪对比工具与 `EBOOT.imports.json` 生成脚本 |
 | `.github/workflows/` | GitHub Actions 发布工作流（`release.yml`），配合 `.github/release-notes-template.md` 自动生成 Release |
-| `third_party/` | 附带各自许可证的第三方库（SMAA、AMD FSR 1） |
+| `third_party/` | 附带各自许可证的第三方库（SMAA、AMD FSR 1、Recomp Achievements SDK 及 rcheevos/cJSON） |
 | `tests/` | 原生测试与分析/单元测试脚本（含亚版地址表与对话框语义测试、CE 差分与音频限幅测试） |
 | `docs/`、`assets/` | 文档、游戏文件哈希、截图与应用图标 |
 
@@ -488,6 +507,7 @@ cmake --build build-clang
 - 影片解码使用 [FFmpeg](https://ffmpeg.org)；解密使用 [RPCS3](https://rpcs3.net)。两者均不包含在本仓库中。
 - 抗锯齿：[SMAA](https://github.com/iryoku/smaa)，作者 Jorge Jimenez、Jose I. Echevarria、Belen Masia、Fernando Navarro、Diego Gutierrez。
 - 空间超分与锐化：[AMD FidelityFX Super Resolution 1.0 (FSR 1)](https://github.com/GPUOpen-Effects/FidelityFX-FSR)，Advanced Micro Devices, Inc.
+- 成就通道：[Recomp Achievements](https://github.com/elripalda/RecompAchievements)（elripalda），含 rcheevos 与 cJSON。
 
 ## 法律声明
 
@@ -503,6 +523,7 @@ Tokyo Jungle Recomp 基于 [MIT 许可证](LICENSE)开源。
 - [ps3recomp](https://github.com/sp00nznet/ps3recomp)（MIT），构建时取固定提交并应用 `patches/ps3recomp/` 补丁
 - [SMAA](https://github.com/iryoku/smaa)（MIT，`third_party/smaa/LICENSE.txt`）
 - [AMD FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)（MIT，`third_party/fsr1/LICENSE.txt`，固定提交 `a21ffb8f6c13233ba336352bdff293894c706575`）
+- [Recomp Achievements SDK](https://github.com/elripalda/RecompAchievements)（Recomp Achievements License 1.0，`third_party/recomp-achievements/LICENSE`，固定提交 `493eca89f4951a6055008bcdba83e00ed39aeae5`；附带的 rcheevos 与 cJSON 均为 MIT，各自许可证在对应 `third_party/recomp-achievements/sdk/third_party/` 子目录下）
 
 发布压缩包所附工具及许可证列在 `THIRD-PARTY.txt` 中。本许可证仅覆盖项目自身的代码，不授予你对索尼游戏、代码或素材的任何权利，也不授予由你的游戏拷贝生成物的任何权利。
 

@@ -160,6 +160,45 @@ restore geometry omitted before submission. The exact culling stage is unconfirm
 - **Window.** Alt no longer freezes the game, and closing the window ends the game cleanly, waiting for any save in progress.
 - **PC controls.** An in-game Controls screen (F2) rebinds every key, mouse button and controller button.
 
+### Recomp Achievements bridge (2026-12-28, RTX 3060 Ti)
+
+Recomp Achievements SDK pinned at commit `493eca89f4951a6055008bcdba83e00ed39aeae5` (`third_party/recomp-achievements/`,
+RetroAchievements part disabled). Verified at three levels:
+
+1. **Offline unit & Windows named-pipe protocol test** (`tests/test_recomp_achievements.py`, 4 tests, also run in CI's
+   launcher test step with zig):
+   - `src/tj_trp.h` parses the real `gamedata/NPHA80203/TROPDIR/NPWR01344_00/TROPHY.TRP`: 13 trophies in order 0..12,
+     grades `0:'G'`, `1..3:'S'`, `4..12:'B'` (no platinum, id 0 is Gold), Traditional Chinese `TROP_10` (`叢林之王`,
+     `全球首次亮相`), Korean `TROP_09` (`정글 킹`), English `TROP.SFM` (`King of the Jungle`, `World Debut`), numeric XML
+     entity `&#x0a;` decoded and whitespace normalized; malformed magic/short header rejected safely.
+   - Production `src/tj_achievements.cpp` linked with the real `rl_achievements` SDK sources (zig C/C++), with stub
+     ps3recomp originals and `ps3_hle_register_ctx`, talking to a Python `ctypes` Windows named pipe server over
+     `RL_SESSION`:
+     - `hello` has `console: "ps3"`, `sdk: 1`, `memory: false`, no `game` field; `native_list` carries 13 entries with
+       Chinese titles and `gamerscore` 40/15/5 (mapping to 25/10/5 points via launcher's `gamerscore_points`).
+     - Saved trophy `9` in `NPWR01344.json` is reported as `native` with `earlier: true` after `RegisterContext` hook.
+     - Live unlocks of `12` and `0` are reported without `earlier`; `0` is not filtered as platinum; a runtime return of
+       `ALREADY_UNLOCKED` (`0x8055160A`) emits no `native` message; `ctx->gpr[3]` return code and guest EA in the
+       `platinumId` pointer slot pass through unchanged.
+     - Standalone mode (no `RL_SESSION` / `RL_ACH_TEST`, with `TJ_ACH_TEST_UNLOCK` deliberately set) starts no worker
+       thread and never touches the pipe.
+   - `tools/achievements/ps3-native-list.json` structure verified (13 items, one `win` at id 1, `bonus` only on online id 10,
+     all points in 5/10/25) and byte-identical to `scripts/gen_achievement_list.py` output.
+2. **Real game in official Test Mode** (`engine/tokyojungle.exe` with `RL_ACH_TEST=tools/achievements/ps3-native-list.json`,
+   `RL_ACH_TEST_LOG=<tmp>`, `TJ_ACH_TEST_UNLOCK=0,9`, isolated `TJ_TROPHY_DIR` pre-seeded with unlocked trophy `4`):
+   - Game exit code 0 on clean window close. Stderr logs `loaded 13 trophies ... (lang=10)` and
+     `[tj-ach] Recomp Achievements started (RL_ACH_TEST, 13 trophies defined, console ps3)`, and real in-game
+     `sceNpTrophyRegisterContext` hit our HLE hook and reported saved trophy 4:
+     `Native achievement 4 (already had it: kept, never Ranked)` in `RL_ACH_TEST_LOG`.
+   - `RL_ACH_TEST_LOG` also records `List: 13 achievements, memory rules running: 0` (no list problems), `Native list: 13 achievements`,
+     `Native achievement 0` and `Native achievement 9`.
+3. **Real game standalone** (no `RL_SESSION`, no `RL_ACH_TEST`, `TJ_ACH_TEST_UNLOCK=0` set to test the double guard):
+   - Exit code 0; zero `[tj-ach]` log lines; no `rl_achievements_test.log` written; original `[sceNpTrophy]` HLE runs normally.
+
+Both `clang-cl` (full `tokyojungle` link) and `zig` MinGW (objects + `rl_achievements.a`) compile cleanly. Launcher rebuilt
+with `TJ_TROPHY_DIR=engine\savedata\trophies` (`saves` entry `{install}/engine/savedata` already backs this up).
+**Not tested in a real RecompLauncher client session or against Recomp Achievements servers**, since this fork is not yet listed.
+
 The August-September development notes are kept in
 [docs/HISTORY-2026-09.md](HISTORY-2026-09.md). They cover the boot, the stalled
 game-clock counter and the first frames.

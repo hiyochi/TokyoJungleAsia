@@ -142,6 +142,11 @@ source\tokyojungle\third_party\smaa
 source\tokyojungle\third_party\fsr1
                    AMD FidelityFX Super Resolution 1.0 (EASU / RCAS), MIT
                    (third_party\fsr1\LICENSE.txt), github.com/GPUOpen-Effects/FidelityFX-FSR
+source\tokyojungle\third_party\recomp-achievements
+                   Recomp Achievements SDK, Recomp Achievements License 1.0
+                   (third_party\recomp-achievements\LICENSE), github.com/elripalda/RecompAchievements;
+                   includes rcheevos (MIT, third_party\recomp-achievements\sdk\third_party\rcheevos\LICENSE)
+                   and cJSON (MIT, third_party\recomp-achievements\sdk\third_party\cjson\LICENSE)
 tools\zig          Zig, MIT (tools\zig\LICENSE), ziglang.org; contains LLVM/Clang, libc++ and
                    libc++abi (Apache-2.0 with LLVM exception) and mingw-w64 (tools\zig\lib\libc\mingw)
 tools\python       CPython 3.12, PSF License (tools\python\LICENSE.txt), python.org; packages in

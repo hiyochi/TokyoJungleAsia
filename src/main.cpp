@@ -11,6 +11,7 @@
 #include <atomic>
 #include <array>
 #include <mutex>
+#include "tj_achievements.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -3054,6 +3055,8 @@ int main(int argc, char* argv[])
      * bridge so paths and out-parameters are translated instead of being
      * dereferenced as native Windows pointers. */
     ppu_fs_register();
+    tj_achievements_register_hle();  /* Recomp Achievements: wraps NpTrophyUnlock/RegisterContext */
+    tj_achievements_init();
     ps3_hle_register_ctx(0xCC1633CCu, "l10n_get_converter", tj_l10nGetConverter);
     ps3_hle_register_ctx(0xA298CAD2u, "l10n_convert_str", tj_l10nConvertStr);
     ps3_hle_register(0xAD218FAFu, "sceNpDrmIsAvailable", (void*)sceNpDrmIsAvailable);
@@ -3512,6 +3515,7 @@ int main(int argc, char* argv[])
         fprintf(stderr, "[TJ] ERROR: No valid entry point found.\n");
     }
 
+    tj_achievements_shutdown();
     /* Present diagnostics may duplicate the watchdog's main-thread handle,
      * so join the ticker before closing that handle. */
     tj_stop_present_thread();

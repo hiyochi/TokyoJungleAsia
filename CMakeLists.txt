@@ -351,8 +351,14 @@ else()
     set(TJ_SPU_SOURCES "")
 endif()
 
+# Recomp Achievements (RecompLauncher achievement library; Recomp Achievements License 1.0).
+# Built without the optional RetroAchievements part: no network server client, pipe-only to launcher.
+set(RL_ACH_RETROACHIEVEMENTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/recomp-achievements/sdk "${CMAKE_BINARY_DIR}/recomp-achievements" EXCLUDE_FROM_ALL)
+
 add_executable(tokyojungle
     src/main.cpp
+    src/tj_achievements.cpp        # PS3 native trophies -> Recomp Achievements bridge
     src/tj_rsx_reference.cpp
     src/stubs.cpp
     src/dispatch_glue.cpp
@@ -414,10 +420,13 @@ target_include_directories(tokyojungle PRIVATE
     ${PS3RECOMP_DIR}/runtime/memory
     # LV2 syscall dispatch
     ${PS3RECOMP_DIR}/runtime/syscalls
+    # HLE libraries headers (sceNpTrophy.h)
+    ${PS3RECOMP_DIR}/libs/network
 )
 
 target_link_libraries(tokyojungle PRIVATE
     ps3recomp_runtime
+    rl_achievements
 )
 target_compile_definitions(tokyojungle PRIVATE PS3RECOMP_SPU_MAIN_WRITE_GATE)
 target_compile_options(tokyojungle PRIVATE ${TJ_REGION_INCLUDE})

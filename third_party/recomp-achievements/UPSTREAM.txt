@@ -1,0 +1,21 @@
+Upstream: https://github.com/elripalda/RecompAchievements
+Commit: 493eca89f4951a6055008bcdba83e00ed39aeae5
+Source archive SHA-256 (https://codeload.github.com/elripalda/RecompAchievements/tar.gz/493eca89f4951a6055008bcdba83e00ed39aeae5):
+  b23e66fb7b78538e72e87b51ab3fa1b3c0e094c31ceb9b3647b6f0c1be42fbf6
+
+Licenses:
+- Recomp Achievements SDK wrapper: Recomp Achievements License 1.0 (see LICENSE in this folder).
+- rcheevos: MIT (see sdk/third_party/rcheevos/LICENSE).
+- cJSON: MIT (see sdk/third_party/cjson/LICENSE).
+
+Vendored subset (exactly what sdk/CMakeLists.txt compiles with RL_ACH_RETROACHIEVEMENTS=OFF):
+- LICENSE, README.md, examples/native-list.json
+- sdk/CMakeLists.txt
+- sdk/include/rl_achievements.h and sdk/include/rl_retroachievements.h (types referenced by rl_ra.c stubs)
+- sdk/src/rl_achievements.c, rl_ra.c, rl_ra_http.c, rl_internal.h
+- sdk/third_party/cjson/cJSON.c, cJSON.h, LICENSE
+- sdk/third_party/rcheevos/LICENSE, include/*.h, src/runtime/*.[ch], src/util/*.[ch]
+- sdk/tests/fake_launcher.py (used by tests/test_recomp_achievements.py)
+
+Not vendored (unused with RL_ACH_RETROACHIEVEMENTS=OFF):
+- sdk/bridges/, other sdk/tests, and rcheevos client/api/hash modules.
