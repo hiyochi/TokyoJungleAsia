@@ -62,9 +62,15 @@ class TestHqEnhancements(unittest.TestCase):
     def test_tex_override_dds_roundtrip(self) -> None:
         if not TEX_HDR.is_file():
             self.skipTest("ps3recomp_clean not present")
+        import os
+        zig = os.environ.get("ZIG")
         clang = pathlib.Path(r"C:\Program Files\LLVM\bin\clang.exe")
-        if not clang.is_file():
-            self.skipTest("clang not found")
+        if zig and pathlib.Path(zig).is_file():
+            cc = [zig, "cc", "-target", "x86_64-windows-gnu"]
+        elif clang.is_file():
+            cc = [str(clang)]
+        else:
+            self.skipTest("no C compiler (ZIG or clang) found")
         with tempfile.TemporaryDirectory() as td:
             td_path = pathlib.Path(td)
             c_file = td_path / "test_dds.c"
@@ -112,7 +118,7 @@ int main(void) {{
     return 0;
 }}
 ''', encoding="utf-8")
-            res = subprocess.run([str(clang), str(c_file), "-o", str(exe)], capture_output=True, text=True)
+            res = subprocess.run([*cc, str(c_file), "-o", str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)

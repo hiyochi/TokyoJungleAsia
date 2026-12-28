@@ -147,8 +147,27 @@ and checks draw classification, scale sharing, inactive cases and shadow-pass ex
   a compiled C DDS dump/replace/negative-cache round-trip test for `libs/video/rsx_tex_override.h`.
 - Existing video regressions remained green: `test_fsr1_shader.py` (4/4), `test_overlay_zh.py` (2/2),
   `test_output_resample.py` (2/2), `test_ultrawide_output.py` (2/2), and `test_horplus.py` (4/4).
-- Live in-game visual verification of `shadow_scale`, `offrt_scale`, `backbuffer_10bit`, and
-  `color_grade` combinations is still pending.
+- Live in-game smoke check (`2026-12-28`, `TokyoJungle.exe -play` with relative
+  `[paths] game=gamedata\NPHA80203`, `scale=2`, `output_res=monitor`, `aniso=16`,
+  `lod_bias=auto`, `shadow_scale=2`, `backbuffer_10bit=1`, `smaa_ultra=1`, `post_sharp=25`,
+  `color_grade=1`):
+  - Caught and fixed a real D3D12 bug when `backbuffer_10bit=1` (`R10G10B10A2_UNORM`):
+    `render_frame` previously attempted a raw `CopyTextureRegion` from the `R8G8B8A8_UNORM`
+    display surface into the `R10G10B10A2_UNORM` swap chain, failing `command-list close` with
+    `E_INVALIDARG (0x80070057)`. Skipping the raw copy when swap-chain format != `RGBA8`
+    (and routing `display_history_commit` + fallback blit through the display surface / shader)
+    eliminated the error completely.
+  - After rebuilding, live run reached the **Crispy's!** logo cleanly at **60.00 FPS**
+    (`2560x1440 (2x)` internal -> `1920x1080` monitor output, `1765x993` window client) with
+    `HALT_OR_CMD_ERR_COUNT=0` and clean `WM_CLOSE` exit:
+    - `[tj-hq] 10-bit swap chain active (R10G10B10A2_UNORM)`
+    - `[tj-hq] shadow map scale: 2x`
+    - `[tj-hq] forced anisotropic filtering: 16x`
+    - `[tj-hq] mip LOD bias delta: -0.500`
+    - `[tj-hq] SMAA preset: ULTRA` and `[tj-smaa] first SMAA present pass recorded (2560x1440)`
+    - `[tj-fsr1] ready` and `[tj-hq] first post-FX pass recorded (rcas=25% grade=1)`
+  - Standalone `offrt_scale=2`, `tex_dump`/`tex_replace` live gameplay capture, and full
+    in-game visual inspection of Survival shadows remain to be checked interactively.
 
 ### GitHub Actions release (`v0.1.0`, 2026-12-28)
 

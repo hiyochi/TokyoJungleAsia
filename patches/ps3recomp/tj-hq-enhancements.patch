@@ -31,7 +31,7 @@ index ccf0ce55..9638eb1b 100644
          {"left stick", "左摇杆"}, {"right stick", "右摇杆"},
          {"press a key...", "请按按键..."}, {"press a button...", "请按手柄键..."},
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index 5fea5915..1b57b351 100644
+index 5fea5915..25e71e8a 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
 @@ -19,6 +19,7 @@
@@ -662,7 +662,17 @@ index 5fea5915..1b57b351 100644
              r->dxgi != (u32)tex_dxgi ||
              r->raw_pitch % tex_bpp)
              continue;
-@@ -22002,7 +22246,7 @@ static ID3D12PipelineState* d3d12_overlay_pso(const char* source, size_t source_
+@@ -19548,7 +19792,8 @@ static int display_history_commit(u32 frame_index, u32 completed_raw,
+     }
+     if (!count) return 0;
+     const DisplaySurface* display = NULL;
+-    if (s_d3d.scale > 1 || s_d3d.out_scaled) {
++    if (s_d3d.scale > 1 || s_d3d.out_scaled ||
++        (s_d3d.backbuffer_fmt && s_d3d.backbuffer_fmt != DXGI_FORMAT_R8G8B8A8_UNORM)) {
+         if (source_display < 0 || source_display >= MAX_DISPLAY_SURFACES ||
+             !s_d3d.display_surface[source_display].res)
+             return 0;
+@@ -22002,7 +22247,7 @@ static ID3D12PipelineState* d3d12_overlay_pso(const char* source, size_t source_
          pd.SampleMask = UINT_MAX;
          pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
          pd.NumRenderTargets = 1;
@@ -671,7 +681,7 @@ index 5fea5915..1b57b351 100644
          pd.DSVFormat = DXGI_FORMAT_UNKNOWN;
          pd.SampleDesc.Count = 1;
          hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
-@@ -22395,7 +22639,7 @@ static int d3d12_smaa_ensure(void)
+@@ -22395,7 +22640,7 @@ static int d3d12_smaa_ensure(void)
      int ok = SUCCEEDED(hr);
  
      /* SMAA.hlsl between our porting macros and our entry points. */
@@ -680,7 +690,7 @@ index 5fea5915..1b57b351 100644
          "cbuffer M : register(b0) { float4 tj_rt_metrics; };\n"
          "#define SMAA_RT_METRICS tj_rt_metrics\n"
          "#define SMAA_PRESET_HIGH\n"
-@@ -22413,6 +22657,28 @@ static int d3d12_smaa_ensure(void)
+@@ -22413,6 +22658,28 @@ static int d3d12_smaa_ensure(void)
          "#define SMAA_FLATTEN [flatten]\n"
          "#define SMAA_BRANCH [branch]\n"
          "#line 1 \"SMAA.hlsl\"\n";
@@ -709,7 +719,7 @@ index 5fea5915..1b57b351 100644
      static const char post[] =
          "\n#line 1 \"tj_smaa\"\n"
          "Texture2D tex0 : register(t0); Texture2D tex1 : register(t1); Texture2D tex2 : register(t2);\n"
-@@ -22429,7 +22695,7 @@ static int d3d12_smaa_ensure(void)
+@@ -22429,7 +22696,7 @@ static int d3d12_smaa_ensure(void)
          "struct TjB { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float4 o : TEXCOORD1; };\n"
          "TjB blend_vs(uint id : SV_VertexID) { TjB v; v.uv = tj_tri(id, v.pos); SMAANeighborhoodBlendingVS(v.uv, v.o); return v; }\n"
          "float4 blend_ps(TjB v) : SV_TARGET { return float4(SMAANeighborhoodBlendingPS(v.uv, v.o, tex0, tex1).rgb, 1); }\n";
@@ -718,7 +728,7 @@ index 5fea5915..1b57b351 100644
      char* src = ok ? (char*)malloc(n_pre + n_smaa + n_post) : NULL;
      ok = src != NULL;
      static const char* const entry[6] = {"edges_vs", "edges_ps", "weights_vs", "weights_ps", "blend_vs", "blend_ps"};
-@@ -22442,8 +22708,8 @@ static int d3d12_smaa_ensure(void)
+@@ -22442,8 +22709,8 @@ static int d3d12_smaa_ensure(void)
              ok = (blob[i] = d3d12_smaa_compile(src, n_pre + n_smaa + n_post, entry[i])) != NULL;
      }
      free(src);
@@ -729,7 +739,7 @@ index 5fea5915..1b57b351 100644
      for (int i = 0; ok && i < 3; i++)
          ok = (s_smaa.pso[i] = d3d12_smaa_pso(blob[2 * i], blob[2 * i + 1], fmt[i])) != NULL;
      for (int i = 0; i < 6; i++)
-@@ -22699,17 +22965,24 @@ static int d3d12_smaa_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RES
+@@ -22699,17 +22966,24 @@ static int d3d12_smaa_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RES
  
  static struct {
      ID3D12RootSignature* root;
@@ -757,7 +767,7 @@ index 5fea5915..1b57b351 100644
  
  static int d3d12_fsr_possible(void) { return !s_fsr.failed; }
  
-@@ -22718,8 +22991,12 @@ static void d3d12_fsr_release_all(void)
+@@ -22718,8 +22992,12 @@ static void d3d12_fsr_release_all(void)
      if (s_fsr.mid) { s_fsr.mid->lpVtbl->Release(s_fsr.mid); s_fsr.mid = NULL; }
      s_fsr.mid_w = s_fsr.mid_h = 0;
      s_fsr.mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -770,7 +780,7 @@ index 5fea5915..1b57b351 100644
                           (IUnknown**)&s_fsr.srv, (IUnknown**)&s_fsr.rtv};
      for (u32 i = 0; i < sizeof(objs) / sizeof(objs[0]); i++)
          if (*objs[i]) { (*objs[i])->lpVtbl->Release(*objs[i]); *objs[i] = NULL; }
-@@ -22731,7 +23008,8 @@ static ID3D12Resource* d3d12_fsr_texture(u32 w, u32 h, D3D12_RESOURCE_STATES sta
+@@ -22731,7 +23009,8 @@ static ID3D12Resource* d3d12_fsr_texture(u32 w, u32 h, D3D12_RESOURCE_STATES sta
      D3D12_RESOURCE_DESC td = {0};
      td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
      td.Width = w; td.Height = h; td.DepthOrArraySize = 1; td.MipLevels = 1;
@@ -780,7 +790,7 @@ index 5fea5915..1b57b351 100644
      td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
      ID3D12Resource* r = NULL;
      if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE,
-@@ -22789,7 +23067,7 @@ static ID3D12PipelineState* d3d12_fsr_pso(ID3DBlob* vs, ID3DBlob* ps)
+@@ -22789,7 +23068,7 @@ static ID3D12PipelineState* d3d12_fsr_pso(ID3DBlob* vs, ID3DBlob* ps)
      pd.SampleMask = UINT_MAX;
      pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
      pd.NumRenderTargets = 1;
@@ -789,7 +799,7 @@ index 5fea5915..1b57b351 100644
      pd.DSVFormat = DXGI_FORMAT_UNKNOWN;
      pd.SampleDesc.Count = 1;
      ID3D12PipelineState* pso = NULL;
-@@ -22801,7 +23079,7 @@ static ID3D12PipelineState* d3d12_fsr_pso(ID3DBlob* vs, ID3DBlob* ps)
+@@ -22801,7 +23080,7 @@ static ID3D12PipelineState* d3d12_fsr_pso(ID3DBlob* vs, ID3DBlob* ps)
  
  static int d3d12_fsr_ensure(void)
  {
@@ -798,7 +808,7 @@ index 5fea5915..1b57b351 100644
      if (s_fsr.failed) return 0;
      s_fsr.failed = 1;   /* cleared once everything below exists */
  
-@@ -22837,28 +23115,28 @@ static int d3d12_fsr_ensure(void)
+@@ -22837,28 +23116,28 @@ static int d3d12_fsr_ensure(void)
      const size_t n_post = sizeof(tj_fsr1_post_hlsl) - 1, total = n_pre + n_a + n_mid + n_fsr + n_post;
      char* src = ok ? (char*)malloc(total) : NULL;
      ok = src != NULL;
@@ -834,7 +844,7 @@ index 5fea5915..1b57b351 100644
          hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
          ok = SUCCEEDED(s_d3d.device->lpVtbl->CreateDescriptorHeap(
                   s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_fsr.srv));
-@@ -22886,6 +23164,9 @@ static int d3d12_fsr_targets(u32 w, u32 h)
+@@ -22886,6 +23165,9 @@ static int d3d12_fsr_targets(u32 w, u32 h)
      if (s_fsr.mid) { s_fsr.mid->lpVtbl->Release(s_fsr.mid); s_fsr.mid = NULL; }
      s_fsr.mid_w = s_fsr.mid_h = 0;
      s_fsr.mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -844,7 +854,7 @@ index 5fea5915..1b57b351 100644
      s_fsr.mid = d3d12_fsr_texture(w, h, s_fsr.mid_st);
      if (!s_fsr.mid) return 0;
      D3D12_CPU_DESCRIPTOR_HANDLE rtv;
-@@ -22928,8 +23209,8 @@ static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RE
+@@ -22928,8 +23210,8 @@ static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RE
      D3D12_GPU_DESCRIPTOR_HANDLE gpu0 = {0}, gpu1 = {0};
      s_fsr.srv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fsr.srv, &cpu0);
      s_fsr.srv->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_fsr.srv, &gpu0);
@@ -855,7 +865,7 @@ index 5fea5915..1b57b351 100644
      cpu1 = cpu0; cpu1.ptr += s_d3d.srv_inc;
      gpu1 = gpu0; gpu1.ptr += s_d3d.srv_inc;
  
-@@ -22948,7 +23229,7 @@ static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RE
+@@ -22948,7 +23230,7 @@ static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RE
              fprintf(stderr, "[tj-fsr1] mid target %ux%u unavailable: FXAA / fallback\n", pvw, pvh);
              return 0;
          }
@@ -864,7 +874,7 @@ index 5fea5915..1b57b351 100644
      }
  
      /* Pass 1: EASU into mid (when RCAS follows) or back buffer (sharpness 0),
-@@ -23040,6 +23321,147 @@ static int d3d12_fsr_blit_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12
+@@ -23040,6 +23322,147 @@ static int d3d12_fsr_blit_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12
  {
      return d3d12_fsr_common(fi, ds, bb, bb_state, out_w, out_h, 1);
  }
@@ -1012,7 +1022,7 @@ index 5fea5915..1b57b351 100644
  #else
  static int d3d12_fsr_possible(void) { return 0; }
  static int d3d12_fsr_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RESOURCE_STATES* bb_state,
-@@ -23085,6 +23507,19 @@ static int tj_sharp_set(int i)
+@@ -23085,6 +23508,19 @@ static int tj_sharp_set(int i)
      InterlockedExchange(&s_tj_fsr_sharpness, pct);
      return tj_option_save("sharpness", pct);
  }
@@ -1032,7 +1042,7 @@ index 5fea5915..1b57b351 100644
  #endif
  static int tj_prompts_set(int on) { cellPad_prompts_set(on); return tj_option_save("key_prompts", on != 0); }
  static int tj_rumble_set(int on) { cellPad_rumble_set(on); return tj_option_save("vibration", on != 0); }
-@@ -23123,6 +23558,14 @@ static void d3d12_options_register(void)
+@@ -23123,6 +23559,14 @@ static void d3d12_options_register(void)
  #ifdef TJ_FSR1
      const int sh = tj_option_load("sharpness", 50);
      s_tj_fsr_sharpness = sh < 0 ? 0 : sh > 100 ? 100 : sh;
@@ -1047,7 +1057,7 @@ index 5fea5915..1b57b351 100644
  #endif
      if (!getenv("TJ_PROMPTS")) cellPad_prompts_set(tj_option_load("key_prompts", 1));  /* env wins (tests) */
      cellPad_rumble_set(tj_option_load("vibration", 1));
-@@ -23137,6 +23580,10 @@ static void d3d12_options_register(void)
+@@ -23137,6 +23581,10 @@ static void d3d12_options_register(void)
  #ifdef TJ_FSR1
      cellPad_overlay_register_option("Sharpening", "FSR 1 sharpness (RCAS). Used when Smoothing is FSR 1.",
                                      s_tj_volume_values, 5, tj_sharp_get, tj_sharp_set);
@@ -1058,7 +1068,7 @@ index 5fea5915..1b57b351 100644
  #endif
      static const char* const prompt_values[] = {"PS3", "Auto"};
      cellPad_overlay_register_option("Button prompts",
-@@ -25012,9 +25459,9 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+@@ -25012,9 +25460,9 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
                          off_rt_target_origin(dr, dr->rt_off, dr->rt_local,
                                               &clear_x, &clear_y);
                          u32 cw = cur_display >= 0 ? s_d3d.display_surface[cur_display].w :
@@ -1070,7 +1080,87 @@ index 5fea5915..1b57b351 100644
                          if (cur_display >= 0 || cur_rt < 0) clear_x = clear_y = 0;
                          DXGI_FORMAT cf = cur_rt >= 0 ? s_d3d.off_rt[cur_rt].dxgi :
                                                        DXGI_FORMAT_R8G8B8A8_UNORM;
-@@ -26015,6 +26462,10 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+@@ -25861,27 +26309,32 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+           work_selected_copied = 1;
+           work_selected_updated = selected_completed;
+           tj_compose_capture_copy_after_replay();
+-          display_surface_transition(ds, D3D12_RESOURCE_STATE_COPY_SOURCE);
+-          D3D12_RESOURCE_BARRIER b = {0}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+-          b.Transition.pResource = s_d3d.render_targets[fi];
+-          b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+-          b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+-          b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+-          d3d12_owned_barriers(1, &b);
+-          D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
+-          dst.pResource = s_d3d.render_targets[fi]; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+-          src.pResource = s->res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+-          if (s_d3d.scale > 1 || s_d3d.out_scaled) {
+-              /* Bounded raw copy (the post-process pass below resamples the
+-               * whole display surface over the backbuffer). */
+-              const u32 copy_w = s->w * rs_factor(s->scale) < backbuffer_w
+-                  ? s->w * rs_factor(s->scale) : backbuffer_w;
+-              const u32 copy_h = s->h * rs_factor(s->scale) < backbuffer_h
+-                  ? s->h * rs_factor(s->scale) : backbuffer_h;
+-              D3D12_BOX box = {0, 0, 0, copy_w, copy_h, 1};
+-              d3d12_owned_copy_texture(&dst, 0, 0, 0, &src, &box);
+-          } else {
+-              d3d12_owned_copy_texture(&dst, 0, 0, 0, &src, NULL);
++          const int bb_fmt_mismatch = s_d3d.backbuffer_fmt &&
++              s_d3d.backbuffer_fmt != DXGI_FORMAT_R8G8B8A8_UNORM;
++          if (!bb_fmt_mismatch) {
++              display_surface_transition(ds, D3D12_RESOURCE_STATE_COPY_SOURCE);
++              D3D12_RESOURCE_BARRIER b = {0}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++              b.Transition.pResource = s_d3d.render_targets[fi];
++              b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
++              b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
++              b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++              d3d12_owned_barriers(1, &b);
++              D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
++              dst.pResource = s_d3d.render_targets[fi]; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++              src.pResource = s->res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++              if (s_d3d.scale > 1 || s_d3d.out_scaled) {
++                  /* Bounded raw copy (the post-process pass below resamples the
++                   * whole display surface over the backbuffer). */
++                  const u32 copy_w = s->w * rs_factor(s->scale) < backbuffer_w
++                      ? s->w * rs_factor(s->scale) : backbuffer_w;
++                  const u32 copy_h = s->h * rs_factor(s->scale) < backbuffer_h
++                      ? s->h * rs_factor(s->scale) : backbuffer_h;
++                  D3D12_BOX box = {0, 0, 0, copy_w, copy_h, 1};
++                  d3d12_owned_copy_texture(&dst, 0, 0, 0, &src, &box);
++              } else {
++                  d3d12_owned_copy_texture(&dst, 0, 0, 0, &src, NULL);
++              }
++              present_backbuffer_state = D3D12_RESOURCE_STATE_COPY_DEST;
+           }
+           /* The selected surface, not an earlier raster/copy destination, is
+            * the image just copied into the final backbuffer. A FIFO exact
+@@ -25891,7 +26344,6 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+               final_completed_valid = 1;
+           }
+           s->fifo_dirty = 0;
+-          present_backbuffer_state = D3D12_RESOURCE_STATE_COPY_DEST;
+           aa_source_ds = ds;
+       }
+       /* display_history_commit copies from this selected swapchain image.
+@@ -25910,7 +26362,8 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+      * copy reads the swap chain (COPY_SOURCE), the scaled one reads the
+      * selected display surface and leaves the backbuffer where it was. */
+     const D3D12_RESOURCE_STATES backbuffer_after_history =
+-        history_committed && s_d3d.scale <= 1 && !s_d3d.out_scaled
++        history_committed && s_d3d.scale <= 1 && !s_d3d.out_scaled &&
++        !(s_d3d.backbuffer_fmt && s_d3d.backbuffer_fmt != DXGI_FORMAT_R8G8B8A8_UNORM)
+             ? D3D12_RESOURCE_STATE_COPY_SOURCE : present_backbuffer_state;
+ #ifdef PS3RECOMP_PROMPT_ART
+     /* Button prompts: latch the bindings signature once per final present
+@@ -26011,10 +26464,17 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+         /* Back buffer size != internal render size with Smoothing Off (or when
+          * the chosen filter could not run): resample the whole frame with Catmull-Rom bicubic
+          * instead of showing only the corner of the raw copy. */
+-        if (!post_drawn && s_d3d.out_scaled && aa_source_ds >= 0 &&
++        if (!post_drawn &&
++            (s_d3d.out_scaled ||
++             (s_d3d.backbuffer_fmt && s_d3d.backbuffer_fmt != DXGI_FORMAT_R8G8B8A8_UNORM)) &&
++            aa_source_ds >= 0 &&
              !s_d3d.prefix_owner_active && s_d3d.display_surface[aa_source_ds].res)
              d3d12_fsr_blit_draw(fi, aa_source_ds, &barrier, &before_present,
                                  backbuffer_w, backbuffer_h);
