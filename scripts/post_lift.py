@@ -361,6 +361,33 @@ def patch_font_queue_file(path):
     return hit
 
 
+# Player movement speed multiplier (F3 Cheat menu -> src/tj_cheats.cpp).
+# func_0006A4EC is the per-character movement update (same address in US/EU/AS).
+# At loc_0006A660 all speed-selection branches converge with the chosen move
+# speed in fpr[30], which the very next lines turn into dir * speed * dt and pass
+# through collision before updating position. Scaling fpr[30] here scales the
+# player's displacement on the PPU thread itself (no external write races, no
+# wall clipping, NPCs untouched).
+MOVE_SPEED_MARK = "tj-move-speed-mult"
+MOVE_SPEED_SITE = (
+    "0006A4EC", b"loc_0006A660:", False,
+    MOVE_SPEED_MARK, (
+        "        { extern float tj_move_speed_mult(uint32_t);",
+        "          ctx->fpr[30] = ppu_fp_single(ctx->fpr[30] * tj_move_speed_mult((uint32_t)ctx->gpr[30])); }",
+    ))
+
+
+def patch_move_speed_file(path):
+    """Insert the move-speed multiplier hook in func_0006A4EC at loc_0006A660."""
+    with open(path, "rb") as src:
+        original = src.read()
+    data, hit = patch_hook_site(original, *MOVE_SPEED_SITE)
+    if data != original:
+        with open(path, "wb") as dst:
+            dst.write(data)
+    return hit
+
+
 def patch_file(path):
     with open(path, "r", encoding="utf-8", errors="surrogateescape") as src:
         lines = src.readlines()
@@ -823,16 +850,22 @@ def main():
                         help="insert only the PC key-prompt text hook (func_00198590)")
     parser.add_argument("--font-queue-only", action="store_true",
                         help="insert only the text-worker requeue check (func_001C0540)")
+    parser.add_argument("--move-speed-only", action="store_true",
+                        help="insert only the F3 move-speed multiplier hook (func_0006A4EC)")
     args = parser.parse_args()
     if sum((args.vector_minmax_be_only, args.vector_compare_record_only,
             args.geometry_producer_trace_only, args.loader_result_trace_only,
             args.mlaa_skip_only,
-            args.prompts_only, args.font_queue_only)) > 1:
+            args.prompts_only, args.font_queue_only, args.move_speed_only)) > 1:
         parser.error("select only one targeted repair")
     files = sorted(glob.glob(RECOMP_GLOB))
     if not files:
         print("post_lift: no generated PPU sources -- run the lifter first", file=sys.stderr)
         return 1
+    if args.move_speed_only:
+        found = sum(patch_move_speed_file(path) for path in files)
+        print("post_lift: move-speed %d/1 sites" % found)
+        return 0 if found == 1 else 1
     if args.font_queue_only:
         found = sum(patch_font_queue_file(path) for path in files)
         print("post_lift: font-requeue %d/1 sites" % found)
@@ -883,11 +916,13 @@ def main():
             done.add(PROMPT_TEXT_MARK)
         if patch_font_queue_file(path):
             done.add(FONT_QUEUE_MARK)
+        if patch_move_speed_file(path):
+            done.add(MOVE_SPEED_MARK)
     want = set(CRT_SKIPS) | set(HEAP_PATCHES) | set(VRFIZ_PATCHES) | set(GEOMETRY_PRODUCER_SITES) | {TASK_WAKE_ADDR, TASK_SIGNAL_ADDR, COMPLETION_WAIT_ADDR, SCENE_STATE_ADDR,
         FADE_STATE_ADDR, NO_MEDIA_COMPLETE_ADDR, TITLE_STATE_ADDR,
         "achievements-scene-presence",
         TITLE_GATE_SCENE_KEY, TITLE_GATE_INPUT_KEY, MLAA_SKIP_ADDR,
-        PROMPT_TEXT_MARK, FONT_QUEUE_MARK}
+        PROMPT_TEXT_MARK, FONT_QUEUE_MARK, MOVE_SPEED_MARK}
     if MAIN_MENU_GATE_BRANCH is not None:
         want.add(MAIN_MENU_GATE_KEY)
     print("post_lift: %d/%d patches; vector-minmax-be %d patches" %

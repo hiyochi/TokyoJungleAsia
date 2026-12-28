@@ -359,6 +359,7 @@ add_subdirectory(third_party/recomp-achievements/sdk "${CMAKE_BINARY_DIR}/recomp
 add_executable(tokyojungle
     src/main.cpp
     src/tj_achievements.cpp        # PS3 native trophies -> Recomp Achievements bridge
+    src/tj_cheats.cpp              # F3 Cheat menu backend (session-only toggles)
     src/tj_rsx_reference.cpp
     src/stubs.cpp
     src/dispatch_glue.cpp

@@ -1,0 +1,368 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -860,13 +860,19 @@
+  * file only lists them and calls their get/set callbacks (the host owns the
+  * values and their file). With no registered option the page does not exist:
+  * F1 and LB/RB do nothing.
++ *
++ * Third page: Cheats (F3, or LB/RB cycling from the other pages). The game
++ * registers session-only cheats with cellPad_overlay_register_cheat (host
++ * code in src/tj_cheats.cpp); state lives in the host, never in saves.
+  * -----------------------------------------------------------------------*/
+ #pragma comment(lib, "gdi32.lib")
+ 
+ #define PAD_OVL_COL_PAD 3              /* columns 0-2 keys, 3 controller */
+ #define PAD_OVL_PAGE_CONTROLS 0
+ #define PAD_OVL_PAGE_OPTIONS  1
++#define PAD_OVL_PAGE_CHEATS   2
+ #define PAD_OVL_MAX_OPTIONS   8
++#define PAD_OVL_MAX_CHEATS    12
+ 
+ typedef struct PadOvlOption {
+     const char* label;
+@@ -882,12 +888,20 @@
+ static int s_ovl_page, s_ovl_opt_row;
+ static int s_ovl_opt_armed = -1;       /* action row waiting for its second press */
+ 
++static PadOvlOption s_cht_opts[PAD_OVL_MAX_CHEATS];
++static volatile LONG s_cht_opt_count;
++static int s_cht_row, s_cht_armed = -1;
++static char s_cht_status[160];
++
+ void cellPad_overlay_toggle(void);
+ void cellPad_overlay_key(int vk, long lp);
+ void cellPad_overlay_page_key(int page);
+ int  cellPad_overlay_register_option(const char* label, const char* help,
+                                      const char* const* values, int count,
+                                      int (*get)(void), int (*set)(int));
++int  cellPad_overlay_register_cheat(const char* label, const char* help,
++                                    const char* const* values, int count,
++                                    int (*get)(void), int (*set)(int));
+ 
+ static volatile LONG s_ovl_open;
+ static volatile LONG s_ovl_hold;       /* per-port mask: neutral until that port's buttons are released */
+@@ -971,8 +985,23 @@
+         {"All game sound: music, effects and movies.", "所有游戏声音：音乐、音效和过场影片。"},
+         {"Goes straight to the title screen when the game starts.", "启动游戏时跳过片头，直接进入标题画面。"},
+         {"Closes the game. Anything not saved yet is lost.", "关闭游戏（未保存的进度会丢失）。"},
++        /* Cheats page labels and help (from src/tj_cheats.cpp). */
++        {"Infinite Health", "无限生命"},
++        {"Never Hungry", "永不饥饿"},
++        {"Infinite Stamina", "无限体力"},
++        {"Move Speed", "移动速度"},
++        {"Strong Attack", "强力攻击"},
++        {"Zero Toxicity", "零毒性"},
++        {"Refill Health & Food", "立即补满生命与饱食"},
++        {"Restores health to maximum whenever it drops.", "生命下降时立即恢复至最大值。"},
++        {"Hunger stops draining and the stomach gauge is kept full.", "饥饿不再加深，饱食度自动保持满格。"},
++        {"Stamina never runs out.", "冲刺与闪避的体力不会耗尽。"},
++        {"Player running speed multiplier (1x to 2x).", "角色移动速度倍率（1x 至 2x）。"},
++        {"Attacks deal massive damage (game Strong Mode).", "攻击造成极高伤害（游戏内置强力模式）。"},
++        {"Keeps the toxicity meter at 0.", "毒性值始终保持为 0。"},
++        {"Instantly refills health and hunger to full once.", "立即将当前生命和饱食度一次性回满。"},
+         /* Values and prompts. */
+-        {"Off", "关闭"}, {"On", "开启"}, {"Auto", "自动"}, {"Quit", "退出"},
++        {"Off", "关闭"}, {"On", "开启"}, {"Auto", "自动"}, {"Quit", "退出"}, {"Refill", "补满"},
+         {"Vivid", "鲜艳"}, {"Crisp", "通透"}, {"Custom", "自定义"},
+         {"Press again", "再次确认"}, {"None", "无"},
+         {"left stick", "左摇杆"}, {"right stick", "右摇杆"},
+@@ -1171,6 +1200,44 @@
+     return (int)n;
+ }
+ 
++/* Cheats page entries (F3). Same callback contract as options, but kept in a
++ * separate list so cheats never crowd or mix into the F1 Options page. */
++int cellPad_overlay_register_cheat(const char* label, const char* help,
++                                   const char* const* values, int count,
++                                   int (*get)(void), int (*set)(int))
++{
++    const LONG n = s_cht_opt_count;
++    if (!label || !values || count < 1 || !get || !set || n >= PAD_OVL_MAX_CHEATS) {
++        fprintf(stderr, "[cellPad] cheat '%s' not registered\n", label ? label : "(null)");
++        return -1;
++    }
++    for (int i = 0; i < count; i++)
++        if (!values[i]) return -1;
++    PadOvlOption o = {label, help, values, count, get, set};
++    s_cht_opts[n] = o;
++    InterlockedExchange(&s_cht_opt_count, n + 1);
++    pad_ovl_changed();
++    return (int)n;
++}
++
++static int pad_ovl_has_page(int page)
++{
++    if (page == PAD_OVL_PAGE_CONTROLS) return 1;
++    if (page == PAD_OVL_PAGE_OPTIONS) return s_ovl_opt_count > 0;
++    if (page == PAD_OVL_PAGE_CHEATS) return s_cht_opt_count > 0;
++    return 0;
++}
++
++/* Next (dir > 0) or previous (dir < 0) available page, wrapping around. */
++static int pad_ovl_step_page(int page, int dir)
++{
++    for (int i = 0; i < 3; i++) {
++        page = (page + dir + 3) % 3;
++        if (pad_ovl_has_page(page)) return page;
++    }
++    return PAD_OVL_PAGE_CONTROLS;
++}
++
+ static void pad_ovl_open_at(int col)
+ {
+     pad_state_lock();
+@@ -1192,10 +1259,16 @@
+  * capture is cancelled first. */
+ static void pad_ovl_show_page(int page)
+ {
++    if (!pad_ovl_has_page(page)) return;
+     if (page == PAD_OVL_PAGE_CONTROLS && !s_ovl_open) { pad_ovl_open_at(0); return; }
+     s_ovl_capture = 0;
+     s_ovl_reset_armed = 0;
+     s_ovl_page = page;
++    if (page == PAD_OVL_PAGE_CHEATS) {
++        s_cht_status[0] = 0;
++        s_cht_armed = -1;
++        if (s_cht_row >= (int)s_cht_opt_count) s_cht_row = 0;
++    }
+     if (page == PAD_OVL_PAGE_OPTIONS) {
+         s_ovl_opt_status[0] = 0;
+         s_ovl_opt_armed = -1;
+@@ -1219,13 +1292,13 @@
+     pad_ovl_changed();
+ }
+ 
+-/* F2 (page 0, Controls) / F1 (page 1, Options) from the window procedure: opens that page,
+- * switches to it from the other page, or closes it when it is showing.
+- * F2 while waiting for a key still only cancels the wait. */
++/* F2 (page 0, Controls) / F1 (page 1, Options) / F3 (page 2, Cheats) from the window
++ * procedure: opens that page, switches to it from another page, or closes it when
++ * it is already showing. F2/F3 while waiting for a key only cancel the wait. */
+ void cellPad_overlay_page_key(int page)
+ {
+-    if (page && !s_ovl_opt_count) return;   /* no Options page without options */
+-    page = page ? PAD_OVL_PAGE_OPTIONS : PAD_OVL_PAGE_CONTROLS;
++    if (page < 0 || page > 2 || !pad_ovl_has_page(page)) return;
++    page = page == 1 ? PAD_OVL_PAGE_OPTIONS : (page == 2 ? PAD_OVL_PAGE_CHEATS : PAD_OVL_PAGE_CONTROLS);
+     if (!s_ovl_open) { pad_ovl_show_page(page); return; }
+     if (s_ovl_capture) {
+         cellPad_overlay_key(VK_ESCAPE, 0);
+@@ -1291,6 +1364,61 @@
+     pad_ovl_changed();
+ }
+ 
++static void pad_ovl_cheat_step(int index, int dir)
++{
++    if (index < 0 || index >= (int)s_cht_opt_count) return;
++    const PadOvlOption* o = &s_cht_opts[index];
++    const int zh = pad_ovl_lang_zh();
++    if (o->count == 1) {   /* action row: second press runs it */
++        if (s_cht_armed != index) {
++            s_cht_armed = index;
++            snprintf(s_cht_status, sizeof(s_cht_status),
++                     zh ? "%s：请再按一次确认" : "%s: press again to confirm.", pad_ovl_tr(o->label));
++            return;
++        }
++        s_cht_armed = -1;
++        const int ok = o->set(0);
++        snprintf(s_cht_status, sizeof(s_cht_status),
++                 zh ? (ok < 0 ? "%s：当前不可用（未进入游戏？）" : "%s：已执行")
++                    : (ok < 0 ? "%s: not available here" : "%s: done"), pad_ovl_tr(o->label));
++        return;
++    }
++    int cur = o->get();
++    if (cur < 0 || cur >= o->count) cur = 0;
++    const int next = (cur + dir + o->count) % o->count;
++    const int ok = o->set(next);
++    int now = o->get();
++    if (now < 0 || now >= o->count) now = 0;
++    snprintf(s_cht_status, sizeof(s_cht_status), zh ? "%s：%s%s" : "%s: %s%s",
++             pad_ovl_tr(o->label), pad_ovl_tr(o->values[now]),
++             ok < 0 ? (zh ? "（不可用）" : " (unavailable)") : "");
++}
++
++static void pad_ovl_cheats_key(int vk, long lp)
++{
++    const int repeat = (lp & (1L << 30)) != 0;
++    const int n = (int)s_cht_opt_count;
++    if ((vk == VK_UP || vk == VK_DOWN) && s_cht_armed >= 0) {
++        s_cht_armed = -1;
++        s_cht_status[0] = 0;
++    }
++    switch (vk) {
++    case VK_UP:    if (n) s_cht_row = (s_cht_row + n - 1) % n; break;
++    case VK_DOWN:  if (n) s_cht_row = (s_cht_row + 1) % n; break;
++    case VK_LEFT: case VK_RIGHT: case VK_RETURN: case VK_SPACE:
++        if (repeat) return;
++        pad_ovl_cheat_step(s_cht_row, vk == VK_LEFT ? -1 : 1);
++        break;
++    case VK_ESCAPE:
++        if (repeat) return;
++        cellPad_overlay_toggle();
++        return;
++    default:
++        return;
++    }
++    pad_ovl_changed();
++}
++
+ void cellPad_overlay_toggle(void)
+ {
+     if (!s_ovl_open) { pad_ovl_open_at(0); return; }
+@@ -1326,6 +1454,7 @@
+ {
+     if (!s_ovl_open) return;
+     if (s_ovl_page == PAD_OVL_PAGE_OPTIONS) { pad_ovl_options_key(vk, lp); return; }
++    if (s_ovl_page == PAD_OVL_PAGE_CHEATS) { pad_ovl_cheats_key(vk, lp); return; }
+     const int repeat = (lp & (1L << 30)) != 0;
+     if (vk == VK_SHIFT)   vk = (int)MapVirtualKeyA((UINT)((lp >> 16) & 0xFF), MAPVK_VSC_TO_VK_EX);
+     if (vk == VK_CONTROL) vk = (lp & (1L << 24)) ? VK_RCONTROL : VK_LCONTROL;
+@@ -1335,7 +1464,7 @@
+         if (vk == VK_ESCAPE) {
+             s_ovl_capture = 0;
+             snprintf(s_ovl_status, sizeof(s_ovl_status), pad_ovl_lang_zh() ? "已取消。" : "Cancelled.");
+-        } else if (s_ovl_col < PAD_OVL_COL_PAD && vk != VK_F1 && vk != VK_F2 && pad_vk_name(vk)) {
++        } else if (s_ovl_col < PAD_OVL_COL_PAD && vk != VK_F1 && vk != VK_F2 && vk != VK_F3 && pad_vk_name(vk)) {
+             pad_ovl_set_key(s_ovl_row, s_ovl_col, vk);
+             s_ovl_capture = 0;
+             snprintf(s_ovl_status, sizeof(s_ovl_status), pad_ovl_lang_zh() ? "%s 已设为 %s" : "%s set to %s.",
+@@ -1437,11 +1566,13 @@
+     }
+     if (!combo) s_ovl_combo_down = 0;
+     if (!s_ovl_open || s_ovl_combo_down) return;
+-    if (s_ovl_page == PAD_OVL_PAGE_OPTIONS) {
+-        if (pressed_any & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
+-            pad_ovl_show_page(PAD_OVL_PAGE_CONTROLS);
+-            return;
+-        }
++    if (s_ovl_page != PAD_OVL_PAGE_CONTROLS &&
++        (pressed_any & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))) {
++        const int dir = (pressed_any & XINPUT_GAMEPAD_LEFT_SHOULDER) ? -1 : 1;
++        pad_ovl_show_page(pad_ovl_step_page(s_ovl_page, dir));
++        return;
++    }
++    if (s_ovl_page == PAD_OVL_PAGE_OPTIONS || s_ovl_page == PAD_OVL_PAGE_CHEATS) {
+         if (pressed_any & XINPUT_GAMEPAD_DPAD_UP)    cellPad_overlay_key(VK_UP, 0);
+         if (pressed_any & XINPUT_GAMEPAD_DPAD_DOWN)  cellPad_overlay_key(VK_DOWN, 0);
+         if (pressed_any & XINPUT_GAMEPAD_DPAD_LEFT)  cellPad_overlay_key(VK_LEFT, 0);
+@@ -1450,9 +1581,10 @@
+         if (pressed_any & XINPUT_GAMEPAD_B)          cellPad_overlay_toggle();
+         return;
+     }
+-    if (!s_ovl_capture && s_ovl_opt_count &&
++    if (!s_ovl_capture &&
+         (pressed_any & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))) {
+-        pad_ovl_show_page(PAD_OVL_PAGE_OPTIONS);
++        const int dir = (pressed_any & XINPUT_GAMEPAD_LEFT_SHOULDER) ? -1 : 1;
++        pad_ovl_show_page(pad_ovl_step_page(s_ovl_page, dir));
+         return;
+     }
+     if (s_ovl_capture) {
+@@ -1503,6 +1635,7 @@
+ 
+ static void pad_ovl_draw_controls(HDC dc, int w, int h, HFONT f_title, HFONT f_head, HFONT f_row, HFONT f_small);
+ static void pad_ovl_draw_options(HDC dc, int w, int h, HFONT f_title, HFONT f_head, HFONT f_row, HFONT f_small);
++static void pad_ovl_draw_cheats(HDC dc, int w, int h, HFONT f_title, HFONT f_head, HFONT f_row, HFONT f_small);
+ 
+ /* Draws the screen into a BGRA image (w x h, pitch bytes per row) when its
+  * content changed. Returns 1 if the image was rewritten. */
+@@ -1541,6 +1674,8 @@
+     SetBkMode(dc, TRANSPARENT);
+     if (s_ovl_page == PAD_OVL_PAGE_OPTIONS)
+         pad_ovl_draw_options(dc, (int)w, (int)h, f_title, f_head, f_row, f_small);
++    else if (s_ovl_page == PAD_OVL_PAGE_CHEATS)
++        pad_ovl_draw_cheats(dc, (int)w, (int)h, f_title, f_head, f_row, f_small);
+     else
+         pad_ovl_draw_controls(dc, (int)w, (int)h, f_title, f_head, f_row, f_small);
+     GdiFlush();
+@@ -1690,6 +1825,53 @@
+         pad_ovl_text(dc, f_small, accent, 32, foot_y + 22, w - 64, 22, s_ovl_opt_status, DT_LEFT);
+ }
+ 
++static void pad_ovl_draw_cheats(HDC dc, int w, int h, HFONT f_title, HFONT f_head, HFONT f_row, HFONT f_small)
++{
++    const COLORREF fg = s_ovl_fg, dim = s_ovl_dim, accent = s_ovl_accent;
++    const int zh = pad_ovl_lang_zh();
++    pad_ovl_text(dc, f_title, accent, 32, 14, 420, 44, zh ? "作弊菜单" : "CHEATS", DT_LEFT);
++    pad_ovl_text(dc, f_small, dim, w - 532, 8, 500, 26,
++                 zh ? (s_ps_pad ? "F3 / Esc / ○：关闭    L1 / R1：切换页面"
++                                : "F3 / Esc / B：关闭    LB / RB：切换页面")
++                    : (s_ps_pad ? "F3 / Esc / Circle: close    L1 / R1: pages"
++                                : "F3 / Esc / B: close    LB / RB: pages"), DT_RIGHT);
++    pad_ovl_text(dc, f_small, dim, w - 532, 32, 500, 22,
++                 zh ? "仅本次游戏有效（退出重置）；请先按 Start 暂停" : "Session only (reset on exit). Pause first", DT_RIGHT);
++    pad_ovl_text(dc, f_small, dim, 32, 64, w - 64, 24,
++                 zh ? "作弊仅本次游戏有效，退出后自动关闭；开启期间请谨慎存档（F1 选项 / F2 按键）"
++                    : "Cheats last only until the game closes and are never saved. F1 Options / F2 Controls.", DT_LEFT);
++    pad_ovl_text(dc, f_head, dim, 32, 96, 500, 24, pad_ovl_tr("Option"), DT_LEFT);
++    pad_ovl_text(dc, f_head, dim, 760, 96, 200, 24, pad_ovl_tr("Setting"), DT_LEFT);
++    const int n = (int)s_cht_opt_count;
++    if (!n) {
++        pad_ovl_text(dc, f_row, dim, 32, 132, w - 64, 24,
++                     zh ? "没有可用作弊项。" : "No cheats registered.", DT_LEFT);
++    }
++    const int row_y0 = 130, row_h = 58;
++    for (int i = 0; i < n; i++) {
++        const PadOvlOption* o = &s_cht_opts[i];
++        const int y = row_y0 + i * row_h;
++        if (i == s_cht_row) pad_ovl_box(dc, 24, y - 2, w - 48, row_h - 4, RGB(30, 33, 40), RGB(30, 33, 40));
++        pad_ovl_text(dc, f_head, fg, 32, y, 700, 24, pad_ovl_tr(o->label), DT_LEFT);
++        if (o->help) pad_ovl_text(dc, f_small, dim, 32, y + 26, 700, 20, pad_ovl_tr(o->help), DT_LEFT);
++        int cur = o->get();
++        if (cur < 0 || cur >= o->count) cur = 0;
++        char cell[64];
++        snprintf(cell, sizeof(cell), i == s_cht_row && o->count == 1 ? "[%s]" : "< %s >",
++                 zh ? pad_ovl_tr(o->values[cur]) : o->values[cur]);
++        if (i == s_cht_row) pad_ovl_box(dc, 754, y + 10, 200, row_h - 20, RGB(52, 46, 24), accent);
++        pad_ovl_text(dc, f_row, i == s_cht_row ? accent : fg, 760, y + 10, 188, row_h - 20, cell, DT_CENTER);
++    }
++    const int foot_y = h - 72;
++    pad_ovl_text(dc, f_small, dim, 32, foot_y - 20, w - 64, 22,
++                 zh ? (s_ps_pad ? "上下 / 十字键：选择    左右 / Enter / ×：修改    F3 / Esc / ○：关闭"
++                                : "上下 / 十字键：选择    左右 / Enter / A：修改    F3 / Esc / B：关闭")
++                    : (s_ps_pad ? "Up / Down / D-pad: select    Left / Right / Enter / Circle: change    F3 / Esc / Circle: close"
++                                : "Up / Down / D-pad: select    Left / Right / Enter / A: change    F3 / Esc / B: close"), DT_LEFT);
++    if (s_cht_status[0])
++        pad_ovl_text(dc, f_small, accent, 32, foot_y + 4, w - 64, 22, s_cht_status, DT_LEFT);
++}
++
+ static void pad_poll_keyboard(void)
+ {
+     PadHostState* pad = &s_host_state[0];
+@@ -1902,6 +2084,13 @@
+ int  cellPad_overlay_register_option(const char* label, const char* help,
+                                      const char* const* values, int count,
+                                      int (*get)(void), int (*set)(int))
++{
++    (void)label; (void)help; (void)values; (void)count; (void)get; (void)set;
++    return -1;
++}
++int  cellPad_overlay_register_cheat(const char* label, const char* help,
++                                    const char* const* values, int count,
++                                    int (*get)(void), int (*set)(int))
+ {
+     (void)label; (void)help; (void)values; (void)count; (void)get; (void)set;
+     return -1;
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4756,12 +4756,13 @@
+ 
+ static LRESULT CALLBACK d3d12_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+ {
+-    /* F1 opens/closes the Options screen and F2 the Controls screen (the
+-     * other key switches page); while it is open, keys (and mouse buttons
+-     * while it waits for a binding) go to it instead of DefWindowProc. */
+-    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (wp == VK_F1 || wp == VK_F2)) {
++    /* F1 opens/closes the Options screen, F2 the Controls screen and F3 the
++     * Cheat screen (pressing another F-key switches page); while the overlay
++     * is open, keys (and mouse buttons while it waits for a binding) go to it
++     * instead of DefWindowProc. */
++    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (wp == VK_F1 || wp == VK_F2 || wp == VK_F3)) {
+         if (!(lp & (1L << 30)))
+-            cellPad_overlay_page_key(wp == VK_F1 ? 1 : 0);   /* F2 while waiting for a key: cancel */
++            cellPad_overlay_page_key(wp == VK_F1 ? 1 : (wp == VK_F3 ? 2 : 0));
+         return 0;
+     }
+     if (cellPad_overlay_is_open()) {

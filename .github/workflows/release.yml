@@ -176,6 +176,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Recomp Achievements bridge tests failed" }
           python -m unittest discover -s tests -p test_hq_enhancements.py -v
           if ($LASTEXITCODE -ne 0) { throw "HQ enhancement tests failed" }
+          python -m unittest discover -s tests -p test_cheat_menu.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Cheat menu tests failed" }
 
       - name: Make release zip (scripts/make_release.ps1)
         shell: pwsh

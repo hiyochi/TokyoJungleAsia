@@ -281,6 +281,17 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 
 **F1** 打开游戏内选项菜单：帧率计数器、抗锯齿与超分（Off/FXAA/SMAA/FSR 1）、锐度（FSR 1 锐度）、按键提示图标、手柄振动、主音量、跳过片头动画和退出到桌面；**F2** 打开按键设置页（共 24 项动作的中英文动作名与改键）。修改立即生效并记入 `launcher.ini`。
 
+**F3** 打开独立的**作弊菜单（Cheat）**页（与 F1/F2 共用覆盖层，中英双语，F3 打开/切换/再按关闭，手柄可用 LB/RB 翻页、十字键选择、A/左右键修改；F3 不会被绑定为游戏按键）。菜单打开期间同样屏蔽游戏输入，但游戏本身不暂停（请先用 Start 暂停）。选项：
+- **无限生命**：生命低于上限时自动补回最大生命（不会降低临时增益后的更高生命）。
+- **永不饥饿**：开启游戏内置 `NeverSubFood` 开关并自动补满饱食/胃容量。
+- **无限体力**：开启游戏内置 `NeverStaminaOut` 开关，体力不耗尽。
+- **移动速度**（`1x` 到 `2x`，`0.1x` 步进共 11 档）：通过 `post_lift.py` 注入在角色移动更新函数（`func_0006A4EC`）速度合成点（`loc_0006A660`）的帧内钩子，只缩放玩家结构体位移公式里的速度标量，走原有碰撞检测（不穿墙），不影响 NPC、全局时钟或音频。
+- **强力攻击**：开启游戏内置 `StrongMode` 开关（攻击基础伤害提升至约 10 万）。
+- **零毒性**：将毒性值（Toxicity）保持在 `0`。
+- **立即补满生命与饱食**（动作项，连按两次确认执行）：即使不开启上面的开关，也可立即把当前生命与饱食回满一次。
+
+所有作弊**仅在本次运行内有效、默认全部关闭**，不写 `launcher.ini` 也不写存档配置，退出游戏自动失效；开启期间请谨慎存档（作弊可能导致生存年份类奖杯更容易获得）。后端位于 `src/tj_cheats.cpp`（生命/饱食/毒性通过每 15 ms 的 `vm_read/write` 维护，移速倍率由帧内 `tj_move_speed_mult` 钩子按玩家指针判定返回；跨美/欧/亚区通过固定 TOC 槽解析全局变量并做范围校验），界面补丁为 `tj-cheat-menu.patch`，测试见 `tests/test_cheat_menu.py`。
+
 **游戏内菜单支持中文 / 英文双语**：默认跟随启动器的 `[launcher] ui_lang`（`zh`/`en`/`auto`）和 Windows 系统语言（简体中文 Windows 自动显示简体中文，其他系统默认英文）；也可在 `launcher.ini` 里设 `ui_lang=zh` 或 `ui_lang=en`，或设置环境变量 `TJ_OVERLAY_LANG=zh` / `TJ_OVERLAY_LANG=en` 单独指定游戏内菜单语言（优先级 `TJ_OVERLAY_LANG` > `TJ_UI_LANG` > `ui_lang` > 系统语言）。中文模式使用微软雅黑 + UTF-16 绘制，英文模式保持原有 `Segoe UI` 外观不变。
 
 ### Recomp Achievements（实验性）
@@ -439,6 +450,7 @@ EBOOT.BIN ──RPCS3 + 你的 .rap（亚版光盘不需要 .rap）──► EBO
 - **通用后渲染重采样通道（本 Fork）**：`patches/ps3recomp/tj-output-resample.patch`（第 19 个补丁）扩展了输出尺寸解析（环境变量 `TJ_OUTPUT_RES` 与 ini `[video] output_res` 等优先级链）、任意目标尺寸下的窗口工作区自适应、开启重采样时对内部 3x（4K）限制的解除，并把默认重采样滤波从双线性升级为 Catmull-Rom 双三次（在 `third_party/fsr1/tj_fsr1_wrap.h` 的 `blit_ps`）。启动器新增 `目标输出分辨率（重采样）` 选择器（`[video] output_res`）。测试见 `tests/test_output_resample.py`。
 - **超宽 21:9 输出与比例保持黑边（本 Fork）**：`patches/ps3recomp/tj-ultrawide-output.patch`（第 20 个补丁）在重采样通道里加入内画幅视口计算 `d3d12_present_inner_viewport` 与 `output_aspect`（`fit` 默认保持比例、黑边清黑 `d3d12_present_clear_bb_bars`；`stretch` 铺满），FSR 1 的 EASU/RCAS 通过未用常量槽传画幅原点偏移，SMAA pass 3 与 FXAA 改视口/裁剪矩形到内画幅，四种滤波全部支持超宽输出。启动器预设新增 `2560 × 1080 (21:9)` 与 `3440 × 1440 (21:9)`。测试见 `tests/test_ultrawide_output.py`（几何计算与全补丁干净应用）及实机像素测量（`docs/TESTING.md`）。
 - **实验性 Hor+ 视野扩展**。第 21 个补丁 `patches/ps3recomp/tj-horplus.patch` 和 `scripts/tj_lift_spu.py` 让主场景顶点着色器与 SPU 几何剔除共用同一水平缩放比例，呈现时恢复物体比例。手动升级时需重新生成 SPU 代码并编译。`tests/test_horplus.py` 检查补丁顺序、缩放比例、绘制分类和剔除范围。
+- **独立 F3 作弊菜单（本 Fork）**：第 24 个补丁 `patches/ps3recomp/tj-cheat-menu.patch`（在第 23 个补丁 `tj-flipgov-region.patch` 修正亚版 flip governor 地址之后应用）为覆盖层新增第三页 `PAD_OVL_PAGE_CHEATS` 与 `cellPad_overlay_register_cheat` 接口（独立列表，不占用 F1 选项），WndProc 处理 `VK_F3`，支持 LB/RB 循环翻页、F3 防误绑定和中英文绘制；作弊数值逻辑在 `src/tj_cheats.cpp`。
 - **可选高画质渲染增强（本 Fork）**：第 22 个补丁 `patches/ps3recomp/tj-hq-enhancements.patch`（配合 `third_party/fsr1/tj_fsr1_wrap.h` 的 `postfx_ps`）新增强制各向异性过滤、负 Mipmap LOD Bias、`SMAA_PRESET_ULTRA`、独立 RCAS 锐化与色彩调校（F1 新增 **额外锐化** / **色彩调校**）、阴影贴图放大、安全离屏 RT 放大、10-bit 交换链（自动回退 `RGBA8`）以及运行时 DDS 纹理哈希导出/替换。测试见 `tests/test_hq_enhancements.py`。
 
 </details>
@@ -474,6 +486,8 @@ git apply ../tokyojungle/patches/ps3recomp/tj-output-resample.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-ultrawide-output.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-horplus.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-hq-enhancements.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-flipgov-region.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-cheat-menu.patch
 cd ../tokyojungle
 pip install -r requirements.txt
 cp /path/to/EBOOT.ELF /path/to/PARAM.SFO input/

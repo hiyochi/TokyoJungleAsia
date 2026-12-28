@@ -533,7 +533,7 @@ $Patches = @('ps3recomp-tokyojungle-2026-10-17.patch', 'tj-build-fixes.patch', '
              'tj-pad-sony.patch', 'tj-xbox-prompts.patch', 'tj-skip-intro.patch', 'tj-asia.patch',
              'tj-ce-imports.patch', 'tj-fsr1.patch', 'tj-overlay-zh.patch', 'tj-output-resample.patch',
              'tj-ultrawide-output.patch', 'tj-horplus.patch', 'tj-hq-enhancements.patch',
-             'tj-flipgov-region.patch')
+             'tj-flipgov-region.patch', 'tj-cheat-menu.patch')
 $PatchStamp = ($Patches | ForEach-Object {
     (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Repo "patches\ps3recomp\$_")).Hash
 }) -join ' '
