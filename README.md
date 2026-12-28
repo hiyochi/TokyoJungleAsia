@@ -259,7 +259,8 @@ opens a window before the game, with your copy's own `PIC1.PNG` art on top:
 | **Skip the intro** | Goes straight to the title screen, without the logos and the title animation. Also in the game's Options (**F1**). |
 | **Start the game directly next time** | Skips the window. Hold **Shift** while opening it to see the window again. |
 | **AMD FSR 1 upscaling to the screen (one-click shortcut)** | Shortcut that sets the Output resolution target to `Monitor native`, switches to full screen and sets Smoothing to `FSR 1` (`fsr=1`, `output_res=monitor`). Turning it off restores `Same as internal render` and `SMAA`. To pick a specific output size independently, use the **Output resolution** selector above and choose the filter in F1. |
-| **Saves** · **Logs** | **Saves** opens the saves folder (`engine\savedata`); **Logs** opens the launcher's built-in live log viewer on `logs\stdout.log` (switch tabs for `build.log` / `stderr.log`, or **Open folder** to open `logs\` in Explorer). |
+| **Saves** · **Logs** | **Saves** opens the saves folder (`engine\savedata`); **Logs** opens the launcher's built-in live log viewer on `logs\stdout.log` (switch tabs for `build.log` / `stderr.log` / `dlc.log`, or **Open folder** to open `logs\` in Explorer). |
+| **DLC** | Adds your own DLC `.pkg` packages (several at once) without touching the game folder or recompiling. See [DLC](#dlc). |
 | **Updates** | Checks GitHub Releases for a newer official version; when one is available it becomes **Update now** and self-upgrades the standalone release bundle after verification (see [Updates](#play-it)). |
 
 Enter plays, Esc quits, Tab moves between the buttons.
@@ -273,6 +274,29 @@ for the change to apply. RecompLauncher's own setup UI still uses `recomplaunche
 Command line (handy for Steam shortcuts): `-play` uses the saved choice, `-2k` forces 2560×1440,
 `-4k` forces 3840×2160 full screen (on a 4K monitor), `-fullscreen` forces full screen, and
 `--check-update` opens the launcher window and checks for release updates immediately.
+
+### DLC
+
+The DLC button on the settings screen (in the **Saves / Logs** row) takes one or more `.pkg` files.
+Each `.pkg` needs **its own license `.rap` next to it**, named after the DLC's content ID inside the
+package (`UP9000-...` for North American DLC, `EP9000-...` for European DLC, `HP9000-NPHA80203_...` for
+Asian DLC). If you play on RPCS3, the `.rap` is in RPCS3's `dev_hdd0\home\00000001\exdata` folder.
+
+The launcher decrypts each package's `dlcNNNN.edat` with RPCS3 into `engine\dlc` (or
+`<RECOMPLAUNCHER_DATA>\engine\dlc` under RecompLauncher's `recompdata` data directory) and the runtime
+(`tj-edat-file.patch`, `TJ_DLC_DIR`) checks that folder first and falls back to the game folder for
+anything not imported there. Your game folder isn't changed and importing DLC never recompiles the
+game; to remove a DLC, delete its file from that folder. Upstream tested one DLC (North American Homo
+Erectus) in the European game; all 21 DLC file names and decrypted headers are checked by the importer.
+
+- **First time after updating from a pre-DLC build:** `TJ_DLC_DIR` lives in the patched ps3recomp runtime,
+  so run `TokyoJungle.exe --rebuild` once to rebuild the game engine with it (later DLC additions need no rebuild).
+- **From RecompLauncher:** Play keeps straight-to-game (`-play`). Once the game is built, **hold Shift while
+  starting the game from RecompLauncher** to open the settings window and use the **DLC** button.
+- **Logs and RPCS3 downloads:** progress and errors are written to `dlc.log` (`logs\dlc.log` in data mode,
+  next to `TokyoJungle.exe` otherwise), visible in **Logs -> dlc.log**. DLC import skips base-game input
+  checks and Git updates; under RecompLauncher it uses only the portable RPCS3 in `.build\rpcs3` unless you
+  have explicitly allowed downloading RPCS3.
 
 ### Resolution and smoothing
 

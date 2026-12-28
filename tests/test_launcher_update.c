@@ -430,10 +430,13 @@ static int test_recomp_launcher_ownership(const wchar_t* work) {
     CHECK(p1 != NULL);
     layout(p1);
     CHECK(GetDlgItem(p1, ID_UPDATE) == NULL);
-    CHECK(GetDlgItem(p1, ID_SAVES) && GetDlgItem(p1, ID_QUIT) && GetDlgItem(p1, ID_PLAY));
-    RECT cr;
-    GetWindowRect(GetDlgItem(p1, ID_SAVES), &cr); CHECK(cr.right - cr.left == 92);
-    GetWindowRect(GetDlgItem(p1, ID_LOGS), &cr); CHECK(cr.right - cr.left == 92);
+    CHECK(GetDlgItem(p1, ID_SAVES) && GetDlgItem(p1, ID_LOGS) && GetDlgItem(p1, ID_DLC) &&
+          GetDlgItem(p1, ID_QUIT) && GetDlgItem(p1, ID_PLAY));
+    RECT cr, cr_next;
+    GetWindowRect(GetDlgItem(p1, ID_SAVES), &cr); CHECK(cr.right - cr.left == 82);
+    GetWindowRect(GetDlgItem(p1, ID_LOGS), &cr); CHECK(cr.right - cr.left == 82);
+    GetWindowRect(GetDlgItem(p1, ID_DLC), &cr); CHECK(cr.right - cr.left == 68);
+    GetWindowRect(GetDlgItem(p1, ID_QUIT), &cr_next); CHECK(cr.right <= cr_next.left);
     GetWindowRect(GetDlgItem(p1, ID_QUIT), &cr); CHECK(cr.right - cr.left == 92);
     GetWindowRect(GetDlgItem(p1, ID_PLAY), &cr); CHECK(cr.right - cr.left == 140);
     update_refresh_ui(p1);   /* safe with missing ID_UPDATE */
@@ -450,7 +453,12 @@ static int test_recomp_launcher_ownership(const wchar_t* work) {
     CHECK(p2 != NULL);
     layout(p2);
     CHECK(GetDlgItem(p2, ID_UPDATE) != NULL);
-    GetWindowRect(GetDlgItem(p2, ID_SAVES), &cr); CHECK(cr.right - cr.left == 64);
+    CHECK(GetDlgItem(p2, ID_DLC) != NULL);
+    GetWindowRect(GetDlgItem(p2, ID_SAVES), &cr); CHECK(cr.right - cr.left == 54);
+    GetWindowRect(GetDlgItem(p2, ID_LOGS), &cr); CHECK(cr.right - cr.left == 54);
+    GetWindowRect(GetDlgItem(p2, ID_DLC), &cr); CHECK(cr.right - cr.left == 46);
+    GetWindowRect(GetDlgItem(p2, ID_UPDATE), &cr); CHECK(cr.right - cr.left == 88);
+    GetWindowRect(GetDlgItem(p2, ID_QUIT), &cr_next); CHECK(cr.right <= cr_next.left);
     DestroyWindow(p2);
 
     g_setup = 1; g_update_owner_kind = 1;

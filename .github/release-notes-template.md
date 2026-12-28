@@ -40,6 +40,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "E:\game\Tokyo Jungle\app\so
 
 - **画质增强**：点击启动器主界面右侧的 **画质增强…**（`Quality…`）按钮按需开启，或直接编辑 `launcher.ini`。所有新增参数默认关闭/中性，不影响默认画质与性能；游戏内按 **F1** 可实时调节 **额外锐化** 与 **色彩调校**。
 - **超宽屏与 Hor+**：超宽屏默认保持 16:9 比例并两侧留黑边（`fit`）。选择宽于 16:9 的目标输出分辨率后，勾选「Hor+ 视野扩展（实验性）」并点击「开始游戏」保存（或设置 `[video] horplus=1`）即可扩大水平视野。部分 HUD 仍居中显示，预渲染动画可能拉伸。
+- **DLC 导入与移动目录修复（同步上游 v0.3.4 / v0.3.5）**：设置窗口底部新增 **DLC** 按钮，可导入你自己的 `.pkg`（每个包旁需放同名 content ID 对应的 `.rap`），解密结果放在 `engine\dlc`（RecompLauncher 数据模式下为 `<data>\engine\dlc`），不改原游戏目录、追加 DLC 不重编译。从本版之前的旧构建升级后，请先运行一次 `TokyoJungle.exe --rebuild` 让运行时带上 `TJ_DLC_DIR` 支持。RecompLauncher 下按住 **Shift** 启动已构建的游戏可打开本窗口使用 DLC 按钮；导入日志在 **Logs -> dlc.log** 查看。另外，移动或重命名整个游戏文件夹后 CMake 缓存目录失配已会自动清理重建。
 
 ## SHA-256
 

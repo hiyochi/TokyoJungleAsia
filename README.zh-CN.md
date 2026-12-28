@@ -212,7 +212,8 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 | **Skip the intro（跳过开场）** | 直接进入标题画面，跳过 logo 和片头动画；游戏内 **F1** 菜单也有此项。 |
 | **Start the game directly next time（下次直接启动游戏）** | 跳过启动器窗口。启动时按住 **Shift** 可再次显示该窗口。 |
 | **AMD FSR 1 upscaling to the screen（FSR 1 超分一键快捷开关）** | 一键快捷方式：开启后把目标输出设为 `显示器原生分辨率`、切到全屏并把平滑设为 `FSR 1`（保存 `fsr=1`、`output_res=monitor`）；关闭后把目标输出恢复为 `跟随内部渲染`、平滑恢复 `SMAA`。如果你想独立指定任意输出尺寸（例如内部 720p 超到 1440p，或内部 1440p 缩到 1080p），直接用上面的 **目标输出分辨率（重采样）** 选择器即可，之后按 F1 自由选滤波方式。 |
-| **Saves** · **Logs** | **Saves（存档）** 打开存档目录（`engine\savedata`）；**Logs（日志）** 在启动器内置日志界面直接查看上次运行日志（默认 `logs\stdout.log`，可切换 `build.log` / `stderr.log` 标签，也可点“打开目录”用资源管理器打开 `logs\`）。 |
+| **Saves** · **Logs** | **Saves（存档）** 打开存档目录（`engine\savedata`）；**Logs（日志）** 在启动器内置日志界面直接查看日志（默认 `logs\stdout.log`，可切换 `build.log` / `stderr.log` / `dlc.log` 标签，也可点“打开目录”用资源管理器打开日志目录）。 |
+| **DLC** | 导入你自己的 DLC `.pkg` 内容包（可多选），不修改游戏目录、不重新编译游戏。详见下方 [DLC](#dlc)。 |
 | **Updates（检查更新 / 立即升级）** | 检查 GitHub 是否有更新的正式版；有新版本时变为绿色 **立即升级**，经 SHA-256 校验后一键自升级独立 Release 包（见上文“更新版本”）。 |
 
 窗口内按 Enter 开始游戏，Esc 退出，Tab 切换按钮焦点。
@@ -220,6 +221,16 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 **启动器界面语言（中文 / 英文）**：简体中文版 Windows 上默认显示简体中文界面（如 `开始游戏`、`构建游戏`、`游戏 ISO 或目录`），其他语言 Windows 上默认显示英文界面（`Play`、`Build the game`、`Game ISO or folder`）。这与游戏内的 **Language**（文本显示语言）相互独立。想手动切换启动器界面语言，在 `launcher.ini` 的 `[launcher]` 段加 `ui_lang=zh`（中文）或 `ui_lang=en`（英文），默认是 `ui_lang=auto`（跟随系统）；也可临时设置环境变量 `TJ_UI_LANG=zh` 或 `TJ_UI_LANG=en`（优先级高于 `launcher.ini`）。修改后重开启动器生效。RecompLauncher 自身的安装界面文字仍由 `recomplauncher.json` 决定（英文），不受此项影响。
 
 命令行参数（方便做 Steam 快捷方式）：`-play` 按已保存设置直接启动，`-2k` 强制 2560×1440，`-4k` 强制 3840×2160 全屏（需 4K 显示器），`-fullscreen` 强制全屏，`--check-update` 强制打开启动器窗口并立即检查版本更新。
+
+### DLC
+
+设置窗口底部（Saves / Logs 同一行）的 **DLC** 按钮可一次选择多个 `.pkg` 包。每个 `.pkg` 旁边都必须有它**对应的 `.rap` 授权文件**，文件名由包内 content ID 决定（美版 DLC 为 `UP9000-...`，欧版为 `EP9000-...`，亚版为 `HP9000-NPHA80203_...`）。如果玩过 RPCS3，授权文件在 RPCS3 的 `dev_hdd0\home\00000001\exdata` 目录里。
+
+启动器用 RPCS3 解出包内的 `dlcNNNN.edat`，写入 `engine\dlc`（RecompLauncher 的 `recompdata` 数据模式下为 `<RECOMPLAUNCHER_DATA>\engine\dlc`）；运行时（`tj-edat-file.patch` 的 `TJ_DLC_DIR`）优先从这里读取，没有导入的文件仍回退读取原游戏目录。原游戏目录不会被修改，追加 DLC 也不会触发重编译；想去掉某个 DLC，删掉该目录下对应文件即可。上游实测过把北美 Homo Erectus DLC 放进欧版游戏，导入器对全部 21 个 DLC 文件名和解密后文件头做校验。
+
+- **从旧版首次升级后**：`TJ_DLC_DIR` 位于打过补丁的 ps3recomp 运行时里，请先运行一次 `TokyoJungle.exe --rebuild` 重编译游戏引擎（之后再加 DLC 就不用重编译了）。
+- **通过 RecompLauncher 启动时**：点 Play 仍然直接进游戏（`-play`）。游戏已构建好的前提下，**从 RecompLauncher 启动游戏时按住 Shift**，即可打开本启动器的设置窗口并点击 **DLC** 按钮。
+- **日志与 RPCS3 下载**：导入过程写入 `dlc.log`（数据模式下在 `logs\dlc.log`，独立模式在 `TokyoJungle.exe` 旁），可在 **Logs -> dlc.log** 标签实时查看。DLC 导入会跳过主游戏目录/授权检查与 Git 更新；在 RecompLauncher 环境下只使用 `.build\rpcs3` 里的便携 RPCS3，除非你已明确授权下载 RPCS3。
 
 ### 分辨率、重采样通道与抗锯齿
 

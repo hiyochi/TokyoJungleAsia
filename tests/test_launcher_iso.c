@@ -309,6 +309,75 @@ int main(int argc, char** argv) {
         init_ui_language();
     }
 
+    /* DLC integration: bottom-row layout has no overlaps, log path and command line honour DataRoot. */
+    {
+        const int old_dpi = g_dpi, old_owner = g_update_owner_kind, old_setup = g_setup;
+        const int old_mode = g_data_mode, old_dl = g_allow_rpcs3_dl, old_log_src = g_log_source;
+        wchar_t old_data[MAXP];
+        wcsncpy(old_data, g_data, MAXP - 1); old_data[MAXP - 1] = 0;
+        g_dpi = 96; g_setup = 0;
+        for (int kind = 0; kind <= 1; kind++) {
+            g_update_owner_kind = kind;
+            HWND host = CreateWindowExW(0, L"STATIC", L"t", WS_OVERLAPPED, 0, 0,
+                                        S(WIN_W), S(1200), NULL, NULL, GetModuleHandleW(NULL), NULL);
+            if (!host || !layout(host)) { printf("FAIL layout failed for owner kind %d\n", kind); return 1; }
+            RECT rs, rl, rd, rq, rp, ru;
+            GetWindowRect(GetDlgItem(host, ID_SAVES), &rs);
+            GetWindowRect(GetDlgItem(host, ID_LOGS), &rl);
+            GetWindowRect(GetDlgItem(host, ID_DLC), &rd);
+            GetWindowRect(GetDlgItem(host, ID_QUIT), &rq);
+            GetWindowRect(GetDlgItem(host, ID_PLAY), &rp);
+            int ok = rs.right <= rl.left && rl.right <= rd.left && rd.right <= rq.left &&
+                     rq.right <= rp.left && rp.right - rs.left <= S(WIN_W - 2 * MARGIN);
+            if (kind == 0) {
+                GetWindowRect(GetDlgItem(host, ID_UPDATE), &ru);
+                ok = ok && rd.right <= ru.left && ru.right <= rq.left;
+            }
+            DestroyWindow(host);
+            if (!ok) { printf("FAIL bottom-row button overlap for owner kind %d\n", kind); return 1; }
+        }
+        g_update_owner_kind = old_owner; g_setup = old_setup; g_dpi = old_dpi;
+
+        if (wcscmp(btn_name(ID_LOG_TAB_DLC), L"dlc.log")) {
+            printf("FAIL ID_LOG_TAB_DLC label\n"); return 1;
+        }
+        wcscpy(g_base, L"C:\\dlc_base");
+        wcscpy(g_data, L"D:\\dlc_data");
+        g_data_mode = 1; g_log_source = 3;
+        log_target_path(p);
+        if (_wcsicmp(p, L"D:\\dlc_data\\logs\\dlc.log")) {
+            printf("FAIL data-mode dlc.log path: %ls\n", p); return 1;
+        }
+        g_data_mode = 0;
+        log_target_path(p);
+        if (_wcsicmp(p, L"C:\\dlc_base\\dlc.log")) {
+            printf("FAIL non-data dlc.log path: %ls\n", p); return 1;
+        }
+
+        set_base(root);
+        join_rel(root, L"dlc_rl_data", g_data);
+        g_data_mode = 1; g_allow_rpcs3_dl = 0; g_rebuild = 1; g_dlc_running = 1;
+        wcscpy(g_dlc, L"C:\\pkgs\\a.pkg|D:\\my pkgs\\b.pkg");
+        wchar_t cmdbuf[12 * MAXP];
+        if (!build_command(cmdbuf, sizeof cmdbuf / sizeof cmdbuf[0], L"C:\\some game")) {
+            printf("FAIL build_command for DLC failed\n"); return 1;
+        }
+        if (!wcsstr(cmdbuf, L"-Dlc \"C:\\pkgs\\a.pkg|D:\\my pkgs\\b.pkg\"") ||
+            wcsstr(cmdbuf, L" -Game ") || wcsstr(cmdbuf, L" -Rebuild") ||
+            !wcsstr(cmdbuf, L" -DataDir \"") || wcsstr(cmdbuf, L"-AllowRpcs3Download")) {
+            printf("FAIL DLC command line wiring: %ls\n", cmdbuf); return 1;
+        }
+        g_allow_rpcs3_dl = 1;
+        build_command(cmdbuf, sizeof cmdbuf / sizeof cmdbuf[0], L"C:\\some game");
+        if (!wcsstr(cmdbuf, L"-AllowRpcs3Download")) {
+            printf("FAIL explicit RPCS3 consent not forwarded\n"); return 1;
+        }
+        g_dlc_running = 0; g_dlc[0] = 0; g_rebuild = 0; g_log_source = old_log_src;
+        g_allow_rpcs3_dl = old_dl; g_data_mode = old_mode;
+        wcsncpy(g_data, old_data, MAXP - 1); g_data[MAXP - 1] = 0;
+        set_base(root);
+    }
+
     printf("OK launcher iso tests passed\n");
     return 0;
 }

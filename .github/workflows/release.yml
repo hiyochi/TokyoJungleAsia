@@ -153,7 +153,7 @@ jobs:
           "PS3RECOMP_SRC=$rc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "PS3RECOMP_DIR=$rc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Test launcher (.iso support, self-update, manifest and compiled C harness)
+      - name: Test launcher (.iso support, DLC import, self-update, manifest and compiled C harness)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -162,6 +162,11 @@ jobs:
           # (also warms ZIG_GLOBAL_CACHE_DIR with console mingw CRT before the verify build).
           python -m unittest discover -s tests -p test_launcher_iso.py -v
           if ($LASTEXITCODE -ne 0) { throw "launcher ISO tests failed" }
+          $env:PYTHONPATH = $env:PY_PACKAGES_DIR   # pycryptodome for synthetic PS3 package parsing
+          python -m unittest discover -s tests -p test_import_dlc.py -v
+          $dlcRc = $LASTEXITCODE
+          Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+          if ($dlcRc -ne 0) { throw "DLC import tests failed" }
           python -m unittest discover -s tests -p test_horplus.py -v
           if ($LASTEXITCODE -ne 0) { throw "Hor+ tests failed" }
           python -m unittest discover -s tests -p test_launcher_update.py -v

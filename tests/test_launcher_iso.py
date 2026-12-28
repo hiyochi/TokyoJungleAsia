@@ -129,6 +129,12 @@ class LauncherSourceWiringTest(unittest.TestCase):
         self.assertIn("if (is_iso_file(dir)) {   /* next to the image", c)
         # -Game <path> reaches tj_build_all.ps1, which accepts .iso via -Game and -Bundled.
         self.assertIn("if ($Game) { $a += @('-Game', $Game) }", c)
+        # DLC button / Shift override of -play / TJ_DLC_DIR wiring (manifest start.args uses -play).
+        self.assertIn("(!arg_play || shift)", c)
+        self.assertIn('SetEnvironmentVariableW(L"TJ_DLC_DIR"', c)
+        self.assertIn("if ($Dlc) { $a += @('-Dlc', $Dlc) }", c)
+        self.assertIn("static void dlc_start(HWND hwnd)", c)
+        self.assertIn("ID_LOG_TAB_DLC", c)
         ps1 = (ROOT / "scripts" / "tj_build_all.ps1").read_text(encoding="utf-8")
         self.assertIn("$item.Extension -ieq '.iso'", ps1)
         self.assertIn("if ($Bundled)", ps1)

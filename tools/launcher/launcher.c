@@ -81,10 +81,10 @@
 #define MAXP 1024
 
 enum { ID_RES_720 = 101, ID_RES_2K, ID_RES_4K, ID_WINDOWED, ID_FULLSCREEN, ID_LANG, ID_FPS,
-       ID_INTRO, ID_SKIP, ID_FSR, ID_HORPLUS, ID_OUT_RES, ID_SAVES, ID_LOGS, ID_QUIT, ID_PLAY,
+       ID_INTRO, ID_SKIP, ID_FSR, ID_HORPLUS, ID_OUT_RES, ID_SAVES, ID_LOGS, ID_DLC, ID_QUIT, ID_PLAY,
        ID_FOLDER, ID_RAP, ID_BUILD, ID_BUILDLOG,   /* the setup screen */
        /* built-in live log view (replaces opening build.log in an external editor) */
-       ID_LOG_BACK, ID_LOG_TAB_BUILD, ID_LOG_TAB_STDOUT, ID_LOG_TAB_STDERR,
+       ID_LOG_BACK, ID_LOG_TAB_BUILD, ID_LOG_TAB_STDOUT, ID_LOG_TAB_STDERR, ID_LOG_TAB_DLC,
        ID_LOG_LATEST, ID_LOG_FOLDER, ID_LOG_EDIT, ID_LOG_INFO,
        ID_UPDATE,
        ID_HQ,
@@ -173,12 +173,16 @@ static int g_building, g_build_ok, g_build_failed;
 static double g_build_frac;
 static wchar_t g_build_step[256], g_build_error[512];
 static ULONGLONG g_build_start;
+/* DLC import on the settings screen (reuses build_start / WM_BUILD_* with an explicit flag). */
+static wchar_t g_dlc[8 * MAXP];      /* picked DLC .pkg paths, '|' between them */
+static wchar_t g_dlc_result[1024], g_dlc_error[1024];
+static int g_dlc_running, g_dlc_cancelled;
 #define WM_BUILD_PROGRESS (WM_APP + 1)  /* wp: fraction x 1000, lp: malloc'd wide text */
 #define WM_BUILD_DONE     (WM_APP + 2)  /* wp: the build's exit code */
 
 /* Built-in live log view state (shared by draw_button, settings_proc and log helpers). */
 static int g_log_view;               /* 1: log view controls are shown */
-static int g_log_source;             /* 0: build.log, 1: logs\stdout.log, 2: logs\stderr.log */
+static int g_log_source;             /* 0: build.log, 1: stdout.log, 2: stderr.log, 3: dlc.log */
 static HWND g_log_edit;
 static unsigned long long g_log_off; /* file bytes consumed so far */
 static unsigned char g_log_carry[8]; /* incomplete trailing UTF-8 sequence bytes */
@@ -235,14 +239,15 @@ static const wchar_t* g_arg_game_opt; /* --game from the command line, kept for 
  * script with the zip's tools\ (-Bundled). Otherwise: Git, this launcher's version of the
  * project in .build\tokyojungle, then its build script. Written to .build\setup.ps1 and run. */
 static const char k_setup_ps1[] =
-    "param([string]$Root, [string]$Game = '', [string]$Commit = '', [switch]$Rebuild, [string]$Rap = '', [string]$DataDir = '', [switch]$AllowRpcs3Download)\r\n"
+    "param([string]$Root, [string]$Game = '', [string]$Commit = '', [switch]$Rebuild, [string]$Rap = '', [string]$DataDir = '', [string]$Dlc = '', [switch]$AllowRpcs3Download)\r\n"
     "$ErrorActionPreference = 'Continue'\r\n"
     "$utf8NoBom = New-Object System.Text.UTF8Encoding($false)\r\n"
     "[Console]::OutputEncoding = $utf8NoBom\r\n"
     "$OutputEncoding = $utf8NoBom\r\n"
     "$dataRoot = if ($DataDir) { $DataDir } elseif ($env:RECOMPLAUNCHER_DATA) { $env:RECOMPLAUNCHER_DATA } else { $Root }\r\n"
     "$src = Join-Path $dataRoot '.build\\tokyojungle'\r\n"
-    "$log = if ($DataDir -or $env:RECOMPLAUNCHER_DATA) { Join-Path (Join-Path $dataRoot 'logs') 'build.log' } else { Join-Path $dataRoot 'build.log' }\r\n"
+    "$logName = if ($Dlc) { 'dlc.log' } else { 'build.log' }\r\n"
+    "$log = if ($DataDir -or $env:RECOMPLAUNCHER_DATA) { Join-Path (Join-Path $dataRoot 'logs') $logName } else { Join-Path $dataRoot $logName }\r\n"
     "New-Item -ItemType Directory -Force -Path (Split-Path -Parent $log) | Out-Null\r\n"
     "# The release zip brings the project and the tools (source\\, tools\\): no Git, no downloads.\r\n"
     "$bundled = Join-Path $Root 'source\\tokyojungle\\scripts\\tj_build_all.ps1'\r\n"
@@ -250,9 +255,19 @@ static const char k_setup_ps1[] =
     "    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $bundled, '-Root', $Root, '-Progress', '-Bundled')\r\n"
     "    if ($DataDir) { $a += @('-DataDir', $DataDir) }\r\n"
     "    if ($AllowRpcs3Download) { $a += '-AllowRpcs3Download' }\r\n"
+    "    if ($Dlc) { $a += @('-Dlc', $Dlc) }\r\n"
     "    if ($Game) { $a += @('-Game', $Game) }\r\n"
     "    if ($Rap) { $a += @('-Rap', $Rap) }\r\n"
     "    if ($Rebuild) { $a += '-Rebuild' }\r\n"
+    "    & powershell.exe @a\r\n"
+    "    exit $LASTEXITCODE\r\n"
+    "}\r\n"
+    "# DLC from a source checkout uses this checkout's script directly: no git fetch/checkout needed.\r\n"
+    "$localBuild = Join-Path $Root 'scripts\\tj_build_all.ps1'\r\n"
+    "if ($Dlc -and (Test-Path -LiteralPath $localBuild)) {\r\n"
+    "    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $localBuild, '-Root', $Root, '-Progress', '-Dlc', $Dlc)\r\n"
+    "    if ($DataDir) { $a += @('-DataDir', $DataDir) }\r\n"
+    "    if ($AllowRpcs3Download) { $a += '-AllowRpcs3Download' }\r\n"
     "    & powershell.exe @a\r\n"
     "    exit $LASTEXITCODE\r\n"
     "}\r\n"
@@ -301,6 +316,7 @@ static const char k_setup_ps1[] =
     "       '-Root', $Root, '-Progress')\r\n"
     "if ($DataDir) { $a += @('-DataDir', $DataDir) }\r\n"
     "if ($AllowRpcs3Download) { $a += '-AllowRpcs3Download' }\r\n"
+    "if ($Dlc) { $a += @('-Dlc', $Dlc) }\r\n"
     "if ($Game) { $a += @('-Game', $Game) }\r\n"
     "if ($Rap) { $a += @('-Rap', $Rap) }\r\n"
     "if ($Rebuild) { $a += '-Rebuild' }\r\n"
@@ -2028,6 +2044,8 @@ typedef enum {
     S_HQ_SMAA_ULTRA, S_HQ_BB10, S_HQ_TEX_REP, S_HQ_TEX_DUMP,
     S_HQ_RESET, S_HQ_OK, S_HQ_DEFAULT, S_HQ_AUTO,
     S_HQ_GRADE_OFF, S_HQ_GRADE_VIVID, S_HQ_GRADE_CRISP, S_HQ_GRADE_CUSTOM,
+    S_BTN_DLC, S_DLG_PKG_TITLE, S_FILTER_PKG, S_STOP_DLC_Q, S_DLC_TITLE,
+    S_FMT_DLC_FAIL_LOG, S_DLC_FAILED_FALLBACK, S_FMT_DLC_ERR_CODE, S_DLC_ONCE,
     S_COUNT
 } StrId;
 
@@ -2107,7 +2125,13 @@ static const wchar_t* const g_str_en[S_COUNT] = {
     L"EXTRA SHARPNESS (RCAS)", L"COLOR GRADE",
     L"SMAA Ultra preset", L"10-bit swap chain", L"Custom DDS textures", L"Dump textures (DDS)",
     L"Reset defaults", L"OK", L"Game default", L"Auto",
-    L"Off", L"Vivid", L"Crisp", L"Custom"
+    L"Off", L"Vivid", L"Crisp", L"Custom",
+    L"DLC",
+    L"Your Tokyo Jungle DLC (.pkg), each with its license (.rap) next to it",
+    L"PS3 package (*.pkg)", L"Stop adding the DLC?", L"DLC import",
+    L"%ls\n\nDetails: dlc.log (Logs -> dlc.log tab).",
+    L"The DLC could not be added.", L"Adding the DLC failed (exit code %lu).",
+    L"\n\nYou only need to do this once."
 };
 
 static const wchar_t* const g_str_zh[S_COUNT] = {
@@ -2185,7 +2209,13 @@ static const wchar_t* const g_str_zh[S_COUNT] = {
     L"额外锐化 (RCAS)", L"色彩调校",
     L"SMAA Ultra 预设", L"10-bit 交换链（减色带）", L"自定义 DDS 材质替换", L"导出纹理（DDS）",
     L"恢复默认", L"确定", L"游戏默认", L"自动",
-    L"关闭", L"鲜艳", L"通透", L"自定义"
+    L"关闭", L"鲜艳", L"通透", L"自定义",
+    L"DLC",
+    L"选择东京丛林 DLC 包（.pkg），每个旁边需有对应的 .rap 授权文件",
+    L"PS3 内容包 (*.pkg)", L"确定要停止添加 DLC 吗？", L"DLC 导入",
+    L"%ls\n\n详情见 dlc.log（“日志”窗口中的 dlc.log 标签）。",
+    L"未能添加 DLC。", L"添加 DLC 失败（退出码 %lu）。",
+    L"\n\n只需导入一次即可，无需重复添加。"
 };
 _Static_assert(sizeof(g_str_en) / sizeof(g_str_en[0]) == S_COUNT, "en string table size");
 _Static_assert(sizeof(g_str_zh) / sizeof(g_str_zh[0]) == S_COUNT, "zh string table size");
@@ -2319,6 +2349,7 @@ static const wchar_t* btn_name(int id) {
     case ID_OUT_RES:    return out_res_display_name();
     case ID_SAVES:      return ui_str(S_BTN_SAVES);
     case ID_LOGS:       return ui_str(S_BTN_LOGS);
+    case ID_DLC:        return ui_str(S_BTN_DLC);
     case ID_QUIT:       return ui_str(S_BTN_QUIT);
     case ID_PLAY:       return ui_str(S_BTN_PLAY);
     case ID_FOLDER:     return ui_str(S_BTN_GAME);
@@ -2329,6 +2360,7 @@ static const wchar_t* btn_name(int id) {
     case ID_LOG_TAB_BUILD:  return L"build.log";
     case ID_LOG_TAB_STDOUT: return L"stdout.log";
     case ID_LOG_TAB_STDERR: return L"stderr.log";
+    case ID_LOG_TAB_DLC:    return L"dlc.log";
     case ID_LOG_LATEST:     return ui_str(S_LOG_LATEST);
     case ID_LOG_FOLDER:     return ui_str(S_LOG_FOLDER);
     case ID_UPDATE:         return g_upd_checking ? ui_str(S_BTN_UPDATE_CHECKING)
@@ -2705,7 +2737,7 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
         DrawTextW(mem, text, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_PATH_ELLIPSIS);
     } else {
         const int off = (d->itemState & ODS_DISABLED) != 0;
-        const int log_tab_on = g_log_view && id >= ID_LOG_TAB_BUILD && id <= ID_LOG_TAB_STDERR &&
+        const int log_tab_on = g_log_view && id >= ID_LOG_TAB_BUILD && id <= ID_LOG_TAB_DLC &&
                                g_log_source == id - ID_LOG_TAB_BUILD;
         const int accent = !off && (id == ID_PLAY || id == ID_BUILD || log_tab_on || is_on(id) ||
                                     (id == ID_UPDATE && g_upd_available));
@@ -3141,40 +3173,76 @@ static void setup_refresh(HWND hwnd) {
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
-/* Windows' own picker: mode 1 = a folder, mode 2 = a .iso image, mode 0 = a .rap file. */
-static int pick_path(HWND owner, int mode, wchar_t* out) {
+/* Windows' own picker: mode 1 = a folder, mode 2 = a .iso image, mode 0 = a .rap file,
+ * mode 3 = DLC .pkg packages (several allowed, '|' between them). */
+static int pick_path(HWND owner, int mode, wchar_t* out, size_t cap) {
     const int folder = mode == 1;
     IFileOpenDialog* dlg = NULL;
     int ok = 0;
+    if (!cap) return 0;
+    out[0] = 0;
     if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
                                 &IID_IFileOpenDialog, (void**)&dlg)))
         return 0;
     FILEOPENDIALOGOPTIONS opts = 0;
     IFileOpenDialog_GetOptions(dlg, &opts);
-    IFileOpenDialog_SetOptions(dlg, opts | FOS_FORCEFILESYSTEM | (folder ? FOS_PICKFOLDERS : 0));
+    IFileOpenDialog_SetOptions(dlg, opts | FOS_FORCEFILESYSTEM |
+                                   (folder ? FOS_PICKFOLDERS : 0) |
+                                   (mode == 3 ? FOS_ALLOWMULTISELECT : 0));
+    COMDLG_FILTERSPEC type;
+    type.pszName = L""; type.pszSpec = L"";
     if (mode == 1) {
         IFileOpenDialog_SetTitle(dlg, ui_str(S_DLG_FOLDER_TITLE));
     } else if (mode == 2) {
-        COMDLG_FILTERSPEC types[] = { { ui_str(S_FILTER_ISO), L"*.iso" } };
-        IFileOpenDialog_SetFileTypes(dlg, 1, types);
+        type.pszName = ui_str(S_FILTER_ISO); type.pszSpec = L"*.iso";
+        IFileOpenDialog_SetFileTypes(dlg, 1, &type);
         IFileOpenDialog_SetTitle(dlg, ui_str(S_DLG_ISO_TITLE));
+    } else if (mode == 3) {
+        type.pszName = ui_str(S_FILTER_PKG); type.pszSpec = L"*.pkg";
+        IFileOpenDialog_SetFileTypes(dlg, 1, &type);
+        IFileOpenDialog_SetTitle(dlg, ui_str(S_DLG_PKG_TITLE));
     } else {
-        COMDLG_FILTERSPEC types[] = { { ui_str(S_FILTER_RAP), L"*.rap" } };
-        IFileOpenDialog_SetFileTypes(dlg, 1, types);
+        type.pszName = ui_str(S_FILTER_RAP); type.pszSpec = L"*.rap";
+        IFileOpenDialog_SetFileTypes(dlg, 1, &type);
         IFileOpenDialog_SetTitle(dlg, ui_str(S_DLG_RAP_TITLE));
     }
-    IShellItem* item = NULL;
-    PWSTR path = NULL;
-    if (SUCCEEDED(IFileOpenDialog_Show(dlg, owner)) &&
-        SUCCEEDED(IFileOpenDialog_GetResult(dlg, &item)) &&
-        SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path)) && path) {
-        wcsncpy(out, path, MAXP - 1);
-        out[MAXP - 1] = 0;
-        strip_trailing_slashes(out);
-        ok = 1;
+    if (SUCCEEDED(IFileOpenDialog_Show(dlg, owner))) {
+        if (mode == 3) {
+            IShellItemArray* items = NULL;
+            if (SUCCEEDED(IFileOpenDialog_GetResults(dlg, &items)) && items) {
+                DWORD count = 0;
+                IShellItemArray_GetCount(items, &count);
+                for (DWORD i = 0; i < count; i++) {
+                    IShellItem* item = NULL;
+                    PWSTR path = NULL;
+                    if (SUCCEEDED(IShellItemArray_GetItemAt(items, i, &item)) && item &&
+                        SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path)) && path) {
+                        const size_t used = wcslen(out), need = wcslen(path);
+                        if (used + (used ? 1 : 0) + need < cap) {
+                            if (used) wcscat(out, L"|");
+                            wcscat(out, path);
+                            ok = 1;
+                        }
+                    }
+                    if (path) CoTaskMemFree(path);
+                    if (item) IShellItem_Release(item);
+                }
+                IShellItemArray_Release(items);
+            }
+        } else {
+            IShellItem* item = NULL;
+            PWSTR path = NULL;
+            if (SUCCEEDED(IFileOpenDialog_GetResult(dlg, &item)) && item &&
+                SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path)) && path) {
+                wcsncpy(out, path, cap - 1);
+                out[cap - 1] = 0;
+                strip_trailing_slashes(out);
+                ok = 1;
+            }
+            if (path) CoTaskMemFree(path);
+            if (item) IShellItem_Release(item);
+        }
     }
-    if (path) CoTaskMemFree(path);
-    if (item) IShellItem_Release(item);
     IFileOpenDialog_Release(dlg);
     return ok;
 }
@@ -3194,18 +3262,20 @@ static int build_command(wchar_t* cmd, size_t n, const wchar_t* game) {
     const BOOL ok = WriteFile(f, k_setup_ps1, sizeof k_setup_ps1 - 1, &w, NULL) && w == sizeof k_setup_ps1 - 1;
     CloseHandle(f);
     if (!ok) return 0;
-    const int g = game && game[0];
+    const int g = game && game[0] && !g_dlc_running;
     const wchar_t* rap = g_rap[0] ? g_rap : g_arg_rap;
-    const int r = rap && rap[0];
+    const int r = rap && rap[0] && !g_dlc_running;
     const int d = g_data_mode && g_data[0];
+    const int hd = g_dlc_running && g_dlc[0];
     swprintf(cmd, n,
-             L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Root \"%ls\"%ls%ls%ls%hs%hs%ls%ls%ls%ls%ls%ls%ls%ls",
+             L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Root \"%ls\"%ls%ls%ls%hs%hs%ls%ls%ls%ls%ls%ls%ls%ls%ls%ls%ls",
              script, g_base,
              g ? L" -Game \"" : L"", g ? game : L"", g ? L"\"" : L"",
              g_commit[0] ? " -Commit " : "", g_commit,
-             g_rebuild ? L" -Rebuild" : L"",
+             g_rebuild && !g_dlc_running ? L" -Rebuild" : L"",
              r ? L" -Rap \"" : L"", r ? rap : L"", r ? L"\"" : L"",
              d ? L" -DataDir \"" : L"", d ? g_data : L"", d ? L"\"" : L"",
+             hd ? L" -Dlc \"" : L"", hd ? g_dlc : L"", hd ? L"\"" : L"",
              g_allow_rpcs3_dl ? L" -AllowRpcs3Download" : L"");
     return 1;
 }
@@ -3244,11 +3314,11 @@ static DWORD WINAPI build_reader(LPVOID arg) {
     return 0;
 }
 
-/* Starts the build on g_game without a window, in a job that closing g_build_job ends
- * (the build starts PowerShell, Git, compilers, RPCS3...). */
+/* Starts the build on g_game (or DLC import when g_dlc_running) without a window, in a job
+ * that closing g_build_job ends (the build starts PowerShell, Git, compilers, RPCS3...). */
 static int build_start(HWND hwnd) {
-    wchar_t cmd[4 * MAXP];
-    if (!build_command(cmd, 4 * MAXP, g_game)) {
+    wchar_t cmd[12 * MAXP];
+    if (!build_command(cmd, sizeof cmd / sizeof cmd[0], g_game)) {
         swprintf(g_build_error, 512, L"%ls", ui_str(S_ERR_SETUP_PS1));
         g_build_failed = 1;
         return 0;
@@ -3302,9 +3372,10 @@ static int build_start(HWND hwnd) {
 /* Quit while building: ask, then end the build and everything it started. */
 static int stop_build_ok(HWND hwnd) {
     if (!g_building) return 1;
-    if (MessageBoxW(hwnd, ui_str(S_STOP_BUILD_Q),
+    if (MessageBoxW(hwnd, ui_str(g_dlc_running ? S_STOP_DLC_Q : S_STOP_BUILD_Q),
                     L"Tokyo Jungle", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
         return 0;
+    if (g_dlc_running) g_dlc_cancelled = 1;
     if (g_build_job) { CloseHandle(g_build_job); g_build_job = NULL; }
     g_building = 0;
     return 1;
@@ -3382,8 +3453,8 @@ static int log_should_follow(int first_visible, int total_lines, int visible_lin
 static void log_target_path(wchar_t* out) {
     wchar_t ldir[MAXP];
     join(ldir, data_dir(), L"logs");
-    if (g_log_source == 0) {
-        join(out, g_data_mode ? ldir : g_base, L"build.log");
+    if (g_log_source == 0 || g_log_source == 3) {
+        join(out, g_data_mode ? ldir : g_base, g_log_source == 0 ? L"build.log" : L"dlc.log");
     } else {
         join(out, ldir, g_log_source == 1 ? L"stdout.log" : L"stderr.log");
     }
@@ -3405,7 +3476,8 @@ static void log_layout(HWND hwnd) {
     const int m = S(MARGIN), bh = S(TOGGLE_H), gap = S(8);
     int x = m, y = S(50);
     static const struct { int id, w; } left_btns[] = {
-        { ID_LOG_BACK, 80 }, { ID_LOG_TAB_BUILD, 116 }, { ID_LOG_TAB_STDOUT, 118 }, { ID_LOG_TAB_STDERR, 118 }
+        { ID_LOG_BACK, 80 }, { ID_LOG_TAB_BUILD, 112 }, { ID_LOG_TAB_STDOUT, 112 },
+        { ID_LOG_TAB_STDERR, 112 }, { ID_LOG_TAB_DLC, 92 }
     };
     for (size_t i = 0; i < sizeof left_btns / sizeof left_btns[0]; i++) {
         MoveWindow(GetDlgItem(hwnd, left_btns[i].id), x, y, S(left_btns[i].w), bh, TRUE);
@@ -4298,18 +4370,69 @@ static int layout(HWND hwnd) {
     g_y_update_info = S(y);
     y += 22 + 12;
     if (g_update_owner_kind == 1) {
-        /* RecompLauncher owns updates: original four-button row, no Updates button. */
-        add(hwnd, ID_SAVES, MARGIN, y, 92, BUTTON_H);
-        add(hwnd, ID_LOGS, MARGIN + 92 + GAP, y, 92, BUTTON_H);
+        /* RecompLauncher owns updates: Saves / Logs / DLC on the left, Quit / Play on the right. */
+        int bx = MARGIN;
+        add(hwnd, ID_SAVES, bx, y, 82, BUTTON_H); bx += 82 + GAP;
+        add(hwnd, ID_LOGS, bx, y, 82, BUTTON_H); bx += 82 + GAP;
+        add(hwnd, ID_DLC, bx, y, 68, BUTTON_H);
         add(hwnd, ID_QUIT, WIN_W - MARGIN - 140 - GAP - 92, y, 92, BUTTON_H);
     } else {
-        add(hwnd, ID_SAVES, MARGIN, y, 64, BUTTON_H);
-        add(hwnd, ID_LOGS, MARGIN + 64 + 8, y, 64, BUTTON_H);
-        add(hwnd, ID_UPDATE, MARGIN + 64 + 8 + 64 + 8, y, 120, BUTTON_H);
+        int bx = MARGIN;
+        add(hwnd, ID_SAVES, bx, y, 54, BUTTON_H); bx += 54 + 8;
+        add(hwnd, ID_LOGS, bx, y, 54, BUTTON_H); bx += 54 + 8;
+        add(hwnd, ID_DLC, bx, y, 46, BUTTON_H); bx += 46 + 8;
+        add(hwnd, ID_UPDATE, bx, y, 88, BUTTON_H);
         add(hwnd, ID_QUIT, WIN_W - MARGIN - 140 - GAP - 80, y, 80, BUTTON_H);
     }
     add(hwnd, ID_PLAY, WIN_W - MARGIN - 140, y, 140, BUTTON_H);
     return y + BUTTON_H + MARGIN;
+}
+
+/* DLC button on the settings screen: disables other controls while packages are imported. */
+static void dlc_refresh(HWND hwnd) {
+    for (int id = ID_RES_720; id < ID_LAST; id++) {
+        if (id == ID_QUIT || id == IDCANCEL || (id >= ID_LOG_BACK && id <= ID_LOG_INFO)) continue;
+        HWND c = GetDlgItem(hwnd, id);
+        if (c) EnableWindow(c, !g_dlc_running);
+    }
+    update_refresh_ui(hwnd);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void dlc_done(HWND hwnd, int ok, int cancelled) {
+    wchar_t text[1600];
+    g_dlc[0] = 0;
+    g_dlc_running = 0;
+    g_dlc_cancelled = 0;
+    dlc_refresh(hwnd);
+    SetWindowTextW(hwnd, L"Tokyo Jungle");
+    if (cancelled) { SetFocus(GetDlgItem(hwnd, ID_PLAY)); return; }
+    if (ok) {
+        swprintf(text, 1600, L"%ls%ls", g_dlc_result[0] ? g_dlc_result : ui_str(S_BTN_DLC),
+                 ui_str(S_DLC_ONCE));
+        MessageBoxW(hwnd, text, ui_str(S_DLC_TITLE), MB_OK | MB_ICONINFORMATION);
+    } else {
+        swprintf(text, 1600, ui_str(S_FMT_DLC_FAIL_LOG),
+                 g_dlc_error[0] ? g_dlc_error : ui_str(S_DLC_FAILED_FALLBACK));
+        MessageBoxW(hwnd, text, ui_str(S_DLC_TITLE), MB_OK | MB_ICONWARNING);
+    }
+    SetFocus(GetDlgItem(hwnd, ID_PLAY));
+}
+
+static void dlc_start(HWND hwnd) {
+    if (g_dlc_running || g_building || g_upd_checking || g_upd_wnd) return;
+    if (!pick_path(hwnd, 3, g_dlc, sizeof g_dlc / sizeof g_dlc[0])) return;
+    g_dlc_result[0] = g_dlc_error[0] = g_build_error[0] = 0;
+    g_dlc_cancelled = 0;
+    g_dlc_running = 1;
+    if (build_start(hwnd)) {
+        dlc_refresh(hwnd);
+        SetWindowTextW(hwnd, ui_str(S_DLC_TITLE));
+        return;
+    }
+    g_dlc_running = 0;
+    dlc_refresh(hwnd);
+    MessageBoxW(hwnd, g_build_error, ui_str(S_DLC_TITLE), MB_OK | MB_ICONWARNING);
 }
 
 static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -4330,6 +4453,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SetFocus(GetDlgItem(hwnd, can_build() ? ID_BUILD : ID_FOLDER));
         } else {
             refresh_choices(hwnd);
+            dlc_refresh(hwnd);
             SetFocus(GetDlgItem(hwnd, ID_PLAY));
         }
         update_refresh_ui(hwnd);
@@ -4355,6 +4479,19 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_BUILD_PROGRESS: {
         wchar_t* text = (wchar_t*)lp;
         if (wp <= 1000) g_build_frac = wp / 1000.0;
+        if (text && g_dlc_running) {
+            const int failed = !wcsncmp(text, L"ERROR:", 6);
+            const wchar_t* e = failed ? text + 6 : text;
+            while (*e == L' ') e++;
+            if (failed) {
+                wcsncpy(g_dlc_error, e, 1023); g_dlc_error[1023] = 0;
+            } else {
+                wcsncpy(g_dlc_result, e, 1023); g_dlc_result[1023] = 0;
+                SetWindowTextW(hwnd, e);
+            }
+            free(text);
+            return 0;
+        }
         if (text) {
             if (!wcsncmp(text, L"ERROR:", 6)) {
                 const wchar_t* e = text + 6;
@@ -4372,6 +4509,11 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(hwnd, 1);
         g_building = 0;
         if (g_build_job) { CloseHandle(g_build_job); g_build_job = NULL; }
+        if (g_dlc_running) {
+            const int was_cancelled = g_dlc_cancelled;
+            dlc_done(hwnd, wp == 0, was_cancelled);
+            return 0;
+        }
         if (wp == 0) {             /* built: the settings screen comes next */
             g_build_ok = 1;
             DestroyWindow(hwnd);
@@ -4424,10 +4566,11 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             case ID_LOG_TAB_BUILD:
             case ID_LOG_TAB_STDOUT:
             case ID_LOG_TAB_STDERR:
+            case ID_LOG_TAB_DLC:
                 if (g_log_source != id - ID_LOG_TAB_BUILD) {
                     g_log_source = id - ID_LOG_TAB_BUILD;
                     log_view_load_fresh(hwnd);
-                    for (int t = ID_LOG_TAB_BUILD; t <= ID_LOG_TAB_STDERR; t++)
+                    for (int t = ID_LOG_TAB_BUILD; t <= ID_LOG_TAB_DLC; t++)
                         InvalidateRect(GetDlgItem(hwnd, t), NULL, FALSE);
                 }
                 return 0;
@@ -4440,7 +4583,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             case ID_LOG_FOLDER: {
                 wchar_t dir[MAXP];
-                if (g_log_source == 0 && !g_data_mode) wcscpy(dir, g_base);
+                if ((g_log_source == 0 || g_log_source == 3) && !g_data_mode) wcscpy(dir, g_base);
                 else join(dir, data_dir(), L"logs");
                 open_folder(dir);
                 return 0;
@@ -4448,6 +4591,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             default: return 0;      /* ignore Edit notifications and hidden buttons (incl. Enter) */
             }
         }
+        if (g_dlc_running && id != ID_QUIT && id != IDCANCEL) return 0;
         switch (id) {
         case ID_RES_720:    g_settings.scale = 1; break;
         case ID_RES_2K:     g_settings.scale = 2; break;
@@ -4499,6 +4643,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case ID_INTRO:      g_settings.skip_intro = !g_settings.skip_intro; break;
         case ID_SAVES:      open_folder(g_saves); break;
         case ID_LOGS:       log_view_enter(hwnd, 1); break;
+        case ID_DLC:        dlc_start(hwnd); return 0;
         case ID_FOLDER: {
             if (g_building) return 0;
             HWND btn = GetDlgItem(hwnd, ID_FOLDER);
@@ -4513,8 +4658,8 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 : 0;
             if (menu) DestroyMenu(menu);
             wchar_t path[MAXP];
-            if ((choice == 1 && pick_path(hwnd, 2, path)) ||
-                (choice == 2 && pick_path(hwnd, 1, path))) {
+            if ((choice == 1 && pick_path(hwnd, 2, path, MAXP)) ||
+                (choice == 2 && pick_path(hwnd, 1, path, MAXP))) {
                 wcsncpy(g_game, path, MAXP - 1);
                 g_game[MAXP - 1] = 0;
                 strip_trailing_slashes(g_game);
@@ -4529,7 +4674,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case ID_RAP: {
             wchar_t path[MAXP], dst[MAXP], dir[MAXP];
-            if (!g_building && g_release && pick_path(hwnd, 0, path)) {
+            if (!g_building && g_release && pick_path(hwnd, 0, path, MAXP)) {
                 const wchar_t* name = wcsrchr(path, L'\\');
                 wcsncpy(dir, g_game, MAXP - 1);
                 dir[MAXP - 1] = 0;
@@ -4555,6 +4700,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else start_update_check(hwnd, 1);
             return 0;
         case IDOK:                 /* Enter: Build on the setup screen, else Play */
+            if (g_building) return 0;
             if (g_setup) {
                 SendMessageW(hwnd, WM_COMMAND, ID_BUILD, 0);
                 return 0;
@@ -4563,6 +4709,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             DestroyWindow(hwnd);
             return 0;
         case ID_PLAY:
+            if (g_building) return 0;
             g_play = 1;
             DestroyWindow(hwnd);
             return 0;
@@ -4902,8 +5049,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     join(g_art, game, L"PIC1.PNG");
     find_languages(game);
 
+    /* Shift overrides -play (RecompLauncher's start.args): the settings window is where the DLC
+     * button lives. Without Shift, -play keeps its Full Support straight-to-game behaviour. */
     if (g_force_update_check ||
-        (!arg_play && !arg_2k && !arg_4k && !arg_full && (!g_settings.skip || shift))) {
+        (!arg_2k && !arg_4k && !arg_full && (!arg_play || shift) && (!g_settings.skip || shift))) {
         if (!show_settings(inst)) return 0;   /* includes exit after self-update restart */
         save_settings();
     }
@@ -4941,6 +5090,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     wchar_t edat[MAXP];
     join(edat, engine, L"tj.edat");
     SetEnvironmentVariableW(L"TJ_EDAT_FILE", exists(edat) ? edat : NULL);
+    /* Decrypted DLC added with the launcher's DLC button (<DataRoot>\engine\dlc); tj-edat-file.patch
+     * looks here first and falls back to the game folder for DLC files not imported here. */
+    {
+        wchar_t dlc_dir[MAXP];
+        join(dlc_dir, engine, L"dlc");
+        SetEnvironmentVariableW(L"TJ_DLC_DIR", dlc_dir);
+    }
     {
         wchar_t eb[8];
         GetPrivateProfileStringW(L"game", L"enter_button", L"0", eb, 8, g_ini);

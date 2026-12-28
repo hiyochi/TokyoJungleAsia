@@ -60,7 +60,9 @@ Main areas (137 files):
 - **SPURS / SPU** (`libs/spurs`, `runtime/spu`): job chains, job guards, workload dispatch, reusable job contexts and the reservation and main-write gates.
 - **System** (`libs/system`, `runtime/syscalls`, `runtime/ppu`):
   - save data, with an in-flight guard so a window close never cuts a save;
-  - EDAT (klicensee) reads for the title's own `tj.edat`;
+  - EDAT (klicensee) reads for the title's own `tj.edat`, plus `TJ_DLC_DIR` (11th patch, `tj-edat-file.patch`):
+    decrypted DLC `.edat` files imported by the launcher's DLC button are looked up in `TJ_DLC_DIR` first
+    (`/USRDIR/data/dlc/<file>`), falling back to the game folder when that file isn't there;
   - fonts, PAMF movies, pad input, and cached hot-path environment lookups;
   - audio: larger shared-mode buffer and MMCSS priority against crackle on alt-tab.
 - **Tests**: native unit tests under `libs/video/tests`, `runtime/*/tests` and `tests/`.
