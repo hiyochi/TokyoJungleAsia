@@ -1,0 +1,1461 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index ccf0ce55..9638eb1b 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -947,6 +947,8 @@ static const char* pad_ovl_tr(const char* en)
+         {"FPS counter", "帧率计数器"},
+         {"Smoothing", "抗锯齿与超分"},
+         {"Sharpening", "锐度（FSR 1）"},
++        {"Extra sharp", "额外锐化"},
++        {"Color grade", "色彩调校"},
+         {"Button prompts", "按键提示图标"},
+         {"Vibration", "手柄振动"},
+         {"Volume", "主音量"},
+@@ -959,6 +961,10 @@ static const char* pad_ovl_tr(const char* en)
+          "柔化锯齿边缘，SMAA 保留细节优于 FXAA。"},
+         {"FSR 1 sharpness (RCAS). Used when Smoothing is FSR 1.",
+          "FSR 1 的 RCAS 锐化强度（仅在超分选 FSR 1 时生效）。"},
++        {"Standalone RCAS sharpening for SMAA, FXAA or Off.",
++         "在 SMAA、FXAA 或关闭超分时叠加独立 RCAS 锐化。"},
++        {"Post-FX color & contrast preset (Vivid/Crisp/Custom).",
++         "后处理色彩与对比度预设（鲜艳 / 通透 / 自定义）。"},
+         {"Auto: your keys, or Xbox buttons with an Xbox controller. PS3: the original buttons.",
+          "自动：显示你的键盘键或 Xbox 键位；PS3：原版按键图标。"},
+         {"Controller rumble.", "手柄震动反馈。"},
+@@ -967,6 +973,7 @@ static const char* pad_ovl_tr(const char* en)
+         {"Closes the game. Anything not saved yet is lost.", "关闭游戏（未保存的进度会丢失）。"},
+         /* Values and prompts. */
+         {"Off", "关闭"}, {"On", "开启"}, {"Auto", "自动"}, {"Quit", "退出"},
++        {"Vivid", "鲜艳"}, {"Crisp", "通透"}, {"Custom", "自定义"},
+         {"Press again", "再次确认"}, {"None", "无"},
+         {"left stick", "左摇杆"}, {"right stick", "右摇杆"},
+         {"press a key...", "请按按键..."}, {"press a button...", "请按手柄键..."},
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 5fea5915..1b57b351 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -19,6 +19,7 @@
+ #include "rsx_d3d12_backend.h"
+ #include "rsx_d3d12_clear.h"
+ #include "rsx_d3d12_depth_sample.h"
++#include "rsx_tex_override.h"
+ #include "rsx_primitives.h"
+ #include "rsx_scaled_blit.h"
+ #include "rsx_stream_hash.h"
+@@ -337,6 +338,8 @@ typedef struct {
+     ID3D12Resource*       sample;      /* ordered copy for read/write alias */
+     ID3D12Resource*       up;          /* init-upload staging (kept alive) */
+     u32                   off, w, h;   /* raw RSX offset + physical backing dims */
++    u32                   guest_w, guest_h; /* unscaled backing dims */
++    u8                    scale;       /* TJ_OFFRT_SCALE factor (1 when unscaled) */
+     u8                    local;       /* context-DMA location: 1 local, 0 main */
+     u32                   logical_w, logical_h; /* clip size before packed placement */
+     u32                   raw_pitch;   /* SET_SURFACE_COLOR_PITCH bytes */
+@@ -541,6 +544,7 @@ typedef struct {
+     int cube;
+     u32 dimension, dxgi;
+     u8 has_border;            /* source porch identity: format bit 3 is inverted */
++    u8 replaced;              /* 1 when backed by an external DDS replacement */
+     u64 source_hash;            /* hash of the logical guest source bytes */
+     VPTexSnapshot* source_snapshot; /* owned immutable uploaded-content identity */
+     int used;                   /* referenced this frame */
+@@ -670,6 +674,7 @@ typedef struct {
+     u32  internal_w, internal_h;
+     u32  out_w, out_h;
+     u32  out_scaled;
++    DXGI_FORMAT backbuffer_fmt;        /* DXGI_FORMAT_R8G8B8A8_UNORM or R10G10B10A2_UNORM */
+ 
+     /* D3D12 core */
+     ID3D12Device*              device;
+@@ -5266,7 +5271,8 @@ static int d3d12_render_scale_demote(void)
+         }
+     }
+     HRESULT hr = s_d3d.swap_chain->lpVtbl->ResizeBuffers(
+-        s_d3d.swap_chain, s_d3d.swap_buffer_count, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
++        s_d3d.swap_chain, s_d3d.swap_buffer_count, w, h,
++        s_d3d.backbuffer_fmt ? s_d3d.backbuffer_fmt : DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+     if (FAILED(hr)) {
+         printf("[D3D12] ERROR: [tj-scale] swap chain resize to %ux%u failed (0x%08lX)\n",
+                w, h, hr);
+@@ -5522,11 +5528,23 @@ static int init_d3d12(u32 width, u32 height)
+         return -1;
+     }
+ 
+-    /* Create swap chain */
++    /* Create swap chain (opt-in 10-bit R10G10B10A2_UNORM with RGBA8 fallback). */
++    int want_10bit = 0;
++    {
++        const char* ev = getenv("TJ_BACKBUFFER_10BIT");
++        if (ev && *ev) want_10bit = atoi(ev) != 0;
++        else {
++            char ini[MAX_PATH];
++            DWORD n = GetEnvironmentVariableA("TJ_OPTIONS_FILE", ini, (DWORD)sizeof(ini));
++            if (n > 0 && n < (DWORD)sizeof(ini))
++                want_10bit = GetPrivateProfileIntA("video", "backbuffer_10bit", 0, ini) != 0;
++        }
++    }
++    s_d3d.backbuffer_fmt = want_10bit ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+     DXGI_SWAP_CHAIN_DESC1 sc_desc = {0};
+     sc_desc.Width = width;
+     sc_desc.Height = height;
+-    sc_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++    sc_desc.Format = s_d3d.backbuffer_fmt;
+     sc_desc.SampleDesc.Count = 1;
+     sc_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+     sc_desc.BufferCount = s_d3d.swap_buffer_count;
+@@ -5536,6 +5554,17 @@ static int init_d3d12(u32 width, u32 height)
+     hr = factory->lpVtbl->CreateSwapChainForHwnd(
+         factory, (IUnknown*)s_d3d.cmd_queue,
+         s_d3d.hwnd, &sc_desc, NULL, NULL, &swap_chain1);
++    if (FAILED(hr) && want_10bit) {
++        fprintf(stderr, "[tj-hq] 10-bit swap chain unavailable (0x%08lX); falling back to RGBA8\n", (unsigned long)hr);
++        s_d3d.backbuffer_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
++        sc_desc.Format = s_d3d.backbuffer_fmt;
++        hr = factory->lpVtbl->CreateSwapChainForHwnd(
++            factory, (IUnknown*)s_d3d.cmd_queue,
++            s_d3d.hwnd, &sc_desc, NULL, NULL, &swap_chain1);
++    }
++    if (want_10bit && SUCCEEDED(hr) && s_d3d.backbuffer_fmt == DXGI_FORMAT_R10G10B10A2_UNORM) {
++        fprintf(stderr, "[tj-hq] 10-bit swap chain active (R10G10B10A2_UNORM)\n");
++    }
+     if (FAILED(hr)) {
+         printf("[D3D12] ERROR: CreateSwapChainForHwnd failed (0x%08lX)\n", hr);
+         factory->lpVtbl->Release(factory);
+@@ -6006,7 +6035,7 @@ static int init_d3d12(u32 width, u32 height)
+                 pd.SampleMask = UINT_MAX;
+                 pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+                 pd.NumRenderTargets = 1;
+-                pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
++                pd.RTVFormats[0] = s_d3d.backbuffer_fmt ? s_d3d.backbuffer_fmt : DXGI_FORMAT_R8G8B8A8_UNORM;
+                 pd.DSVFormat = DXGI_FORMAT_UNKNOWN;
+                 pd.SampleDesc.Count = 1;
+                 hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
+@@ -11516,18 +11545,125 @@ static void d3d12_present_clear_bb_bars(u32 fi, D3D12_RESOURCE_BARRIER* bb, D3D1
+     cl->lpVtbl->ClearRenderTargetView(cl, rtv, black, 0, NULL);
+ }
+ 
++/* ---------------------------------------------------------------------------
++ * HQ Enhancement knobs (tj-hq-enhancements.patch). All opt-in; default values
++ * preserve the legacy rendering output byte-for-byte.
++ * -----------------------------------------------------------------------*/
++static int tj_hq_ini_int(const char* section, const char* key, int defval)
++{
++    char file[MAX_PATH];
++    DWORD n = GetEnvironmentVariableA("TJ_OPTIONS_FILE", file, (DWORD)sizeof(file));
++    return (n > 0 && n < (DWORD)sizeof(file)) ? GetPrivateProfileIntA(section, key, defval, file) : defval;
++}
++
++static u32 tj_hq_aniso_max(void)
++{
++    static int cached = -1;
++    if (cached >= 0) return (u32)cached;
++    int v = 0;
++    const char* ev = getenv("TJ_ANISO");
++    if (ev && *ev) v = atoi(ev);
++    else v = tj_hq_ini_int("video", "aniso", 0);
++    if (v <= 1) v = 0;
++    else if (v > 16) v = 16;
++    cached = v;
++    if (v > 0) fprintf(stderr, "[tj-hq] forced anisotropic filtering: %dx\n", v);
++    return (u32)cached;
++}
++
++static float tj_hq_lod_bias_delta(void)
++{
++    static int inited = 0;
++    static float cached = 0.0f;
++    if (inited) return cached;
++    inited = 1;
++    const char* ev = getenv("TJ_LOD_BIAS");
++    char buf[32] = {0};
++    if (!ev || !*ev) {
++        char file[MAX_PATH];
++        DWORD n = GetEnvironmentVariableA("TJ_OPTIONS_FILE", file, (DWORD)sizeof(file));
++        if (n > 0 && n < (DWORD)sizeof(file))
++            GetPrivateProfileStringA("video", "lod_bias", "", buf, (DWORD)sizeof(buf), file);
++        ev = buf;
++    }
++    if (ev && *ev) {
++        if (!_stricmp(ev, "auto")) {
++            u32 sc = s_d3d.scale > 1 ? s_d3d.scale : 1u;
++            cached = sc > 1 ? -0.5f * log2f((float)sc) : 0.0f;
++        } else {
++            cached = (float)atof(ev);
++        }
++        if (cached < -2.0f) cached = -2.0f;
++        if (cached > 2.0f) cached = 2.0f;
++        if (cached != 0.0f) fprintf(stderr, "[tj-hq] mip LOD bias delta: %.3f\n", (double)cached);
++    }
++    return cached;
++}
++
++static u32 tj_hq_shadow_scale(void)
++{
++    static int cached = -1;
++    if (cached >= 0) return (u32)cached;
++    int v = 1;
++    const char* ev = getenv("TJ_SHADOW_SCALE");
++    if (ev && *ev) v = atoi(ev);
++    else v = tj_hq_ini_int("video", "shadow_scale", 1);
++    if (v < 1) v = 1;
++    else if (v > 4) v = 4;
++    else if (v == 3) v = 2; /* keep power-of-two shadow scaling */
++    cached = v;
++    if (v > 1) fprintf(stderr, "[tj-hq] shadow map scale: %dx\n", v);
++    return (u32)cached;
++}
++
++static u32 tj_hq_offrt_scale(void)
++{
++    static int cached = -1;
++    if (cached >= 0) return (u32)cached;
++    int v = 1;
++    const char* ev = getenv("TJ_OFFRT_SCALE");
++    if (ev && *ev) v = atoi(ev);
++    else v = tj_hq_ini_int("video", "offrt_scale", 1);
++    if (v < 1) v = 1;
++    else if (v > 3) v = 3;
++    cached = v;
++    if (v > 1) fprintf(stderr, "[tj-hq] safe offscreen RT scale: %dx\n", v);
++    return (u32)cached;
++}
++
++static int tj_hq_smaa_ultra(void)
++{
++    const char* ev = getenv("TJ_SMAA_ULTRA");
++    if (ev && *ev) return atoi(ev) != 0;
++    const char* p = getenv("TJ_SMAA_PRESET");
++    if (p && *p) return _stricmp(p, "ultra") == 0;
++    return tj_hq_ini_int("game", "smaa_ultra", 0) != 0;
++}
++
+ /* Main-zeta rule from canonical identity only, never from one draw's clip or
+  * viewport: LOCAL depth whose pitch is a registered display's pitch and whose
+- * pitch-derived width is that display's width (Tokyo Jungle 0x740000). The
+- * shadow zeta and other pitches stay 1x. */
++ * pitch-derived width is that display's width (Tokyo Jungle 0x740000).
++ * Opt-in TJ_SHADOW_SCALE scales the 1024x1024 shadow zeta (pitch 4096 D24S8
++ * or 2048 D16) independently of TJ_RENDER_SCALE. */
+ static u8 rs_zeta_identity_scale(u8 local, u32 pitch, u8 format)
+ {
+     const u32 bpp = format == 1 ? 2u : 4u;
+-    if (s_d3d.scale <= 1 || !local || !pitch || pitch % bpp) return 1;
+-    for (u32 i = 0; i < CELL_GCM_MAX_DISPLAY_BUFFER_NUM; ++i) {
+-        const CellGcmDisplayInfo* d = cellGcmGetDisplayInfo(i);
+-        if (d && d->pitch == pitch && d->width == pitch / bpp && d->height)
+-            return rs_display_geometry_scale(d->width, d->height);
++    if (!local || !pitch || pitch % bpp) return 1;
++    if (s_d3d.scale > 1) {
++        for (u32 i = 0; i < CELL_GCM_MAX_DISPLAY_BUFFER_NUM; ++i) {
++            const CellGcmDisplayInfo* d = cellGcmGetDisplayInfo(i);
++            if (d && d->pitch == pitch && d->width == pitch / bpp && d->height)
++                return rs_display_geometry_scale(d->width, d->height);
++        }
++    }
++    const u32 sh_sc = tj_hq_shadow_scale();
++    if (sh_sc > 1 && ((format != 1 && pitch == 4096u) || (format == 1 && pitch == 2048u))) {
++        int is_disp = 0;
++        for (u32 i = 0; i < CELL_GCM_MAX_DISPLAY_BUFFER_NUM; ++i) {
++            const CellGcmDisplayInfo* d = cellGcmGetDisplayInfo(i);
++            if (d && d->pitch == pitch) { is_disp = 1; break; }
++        }
++        if (!is_disp) return (u8)sh_sc;
+     }
+     return 1;
+ }
+@@ -11550,17 +11686,25 @@ static u32 rs_record_color_writes(const D3D12DrawRecord* dr)
+  * a 1x OffRT. MRT B/C/D always resolve to 1x OffRTs in this slice. */
+ static u8 rs_record_color_scale(const D3D12DrawRecord* dr)
+ {
+-    if (s_d3d.scale <= 1) return 1;
+-    if (dr->rt_is_display) return rs_display_raw_scale(dr->rt_display_raw);
+-    if (!rt_identity_is_offscreen(dr->rt_off, dr->rt_local)) return rs_backbuffer_scale();
++    if (s_d3d.scale <= 1 && tj_hq_offrt_scale() <= 1) return 1;
++    if (dr->rt_is_display) return s_d3d.scale > 1 ? rs_display_raw_scale(dr->rt_display_raw) : 1;
++    if (!rt_identity_is_offscreen(dr->rt_off, dr->rt_local))
++        return s_d3d.scale > 1 ? rs_backbuffer_scale() : 1;
++    if (tj_hq_offrt_scale() > 1) {
++        for (int i = 0; i < MAX_OFF_RTS; ++i) {
++            if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == dr->rt_off &&
++                s_d3d.off_rt[i].local == dr->rt_local)
++                return rs_factor(s_d3d.off_rt[i].scale);
++        }
++    }
+     return 1;
+ }
+ 
+-/* Colour scale when the record writes colour, else its zeta's scale. A
+- * depth-only shadow pass bound beside a display therefore stays 1x. */
++/* Colour scale when the record writes colour, else its zeta's scale. */
+ static u8 rs_record_raster_scale(const D3D12DrawRecord* dr)
+ {
+-    if (s_d3d.scale <= 1 || !dr) return 1;
++    if (!dr || (s_d3d.scale <= 1 && tj_hq_shadow_scale() <= 1 && tj_hq_offrt_scale() <= 1))
++        return 1;
+     const u32 writes = rs_record_color_writes(dr);
+     if (writes & 1u) return rs_record_color_scale(dr);
+     if (writes) return 1;                   /* only 1x MRT B/C/D write */
+@@ -11572,11 +11716,12 @@ static u8 rs_record_raster_scale(const D3D12DrawRecord* dr)
+ /* Replay twins over the resources actually bound. */
+ static u32 rs_bound_color_scale(int cur_rt, int cur_display, int cur_scratch)
+ {
+-    if (s_d3d.scale <= 1) return 1;
++    if (s_d3d.scale <= 1 && tj_hq_offrt_scale() <= 1) return 1;
+     if (cur_display >= 0 && cur_display < MAX_DISPLAY_SURFACES)
+         return rs_factor(s_d3d.display_surface[cur_display].scale);
+-    if (cur_scratch || cur_rt >= 0) return 1;
+-    return rs_backbuffer_scale();
++    if (cur_scratch) return 1;
++    if (cur_rt >= 0) return rs_factor(s_d3d.off_rt[cur_rt].scale);
++    return s_d3d.scale > 1 ? rs_backbuffer_scale() : 1;
+ }
+ 
+ static u32 rs_bound_depth_scale(u8 cur_depth)
+@@ -11588,7 +11733,8 @@ static u32 rs_bound_depth_scale(u8 cur_depth)
+ static u32 rs_bound_raster_scale(const D3D12DrawRecord* dr, int color_count,
+                                  u32 color_scale, u8 cur_depth)
+ {
+-    if (s_d3d.scale <= 1) return 1;
++    if (s_d3d.scale <= 1 && tj_hq_shadow_scale() <= 1 && tj_hq_offrt_scale() <= 1)
++        return 1;
+     const u32 depth_scale = rs_bound_depth_scale(cur_depth);
+     if (color_count) {
+         const u32 writes = rs_record_color_writes(dr);
+@@ -12626,6 +12772,18 @@ static void rsx_sampler_desc(u32 address, u32 control0, u32 filter,
+     if (bias & 0x1000) bias -= 0x2000;
+     out->MipLODBias = (float)bias / 256.0f;
+     out->MaxAnisotropy = anisotropy[(control0 >> 4) & 7u];
++    /* tj-hq-enhancements: opt-in forced anisotropic filtering and LOD bias
++     * for non-comparison linear fragment samplers (vertex samplers reset both). */
++    if (!comparison && min_linear && mag_linear) {
++        const u32 want_aniso = tj_hq_aniso_max();
++        if (want_aniso > out->MaxAnisotropy) out->MaxAnisotropy = want_aniso;
++        const float lod_delta = tj_hq_lod_bias_delta();
++        if (lod_delta != 0.0f) {
++            out->MipLODBias += lod_delta;
++            if (out->MipLODBias < -15.9f) out->MipLODBias = -15.9f;
++            if (out->MipLODBias > 15.9f) out->MipLODBias = 15.9f;
++        }
++    }
+     if (out->MaxAnisotropy > 1)
+         out->Filter = comparison ? D3D12_FILTER_COMPARISON_ANISOTROPIC
+                                  : D3D12_FILTER_ANISOTROPIC;
+@@ -16921,15 +17079,26 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 depth,
+             churn_old_sameoff_snapshot, source_snapshot, blkrow, blkrows,
+             src_pitch, total_source_span);
+     D3D12_RESOURCE_DESC td = {0};
++    /* tj-hq-enhancements: optional external DDS texture replacement (2D single-face). */
++    TjDdsImage tj_rep;
++    int tj_is_rep = 0;
++    u32 res_w = w, res_h = h, res_mips = mip_count;
++    DXGI_FORMAT res_dxfmt = dxfmt;
++    if (!is_3d && !cube && dimension == 2u && !has_border &&
++        tj_tex_ov_load_dds(source_hash, &tj_rep)) {
++        tj_is_rep = 1;
++        res_w = tj_rep.w; res_h = tj_rep.h;
++        res_mips = tj_rep.mips; res_dxfmt = tj_rep.dxgi;
++    }
+     td.Dimension = dimension == 1u ? D3D12_RESOURCE_DIMENSION_TEXTURE1D :
+                    is_3d ? D3D12_RESOURCE_DIMENSION_TEXTURE3D :
+                            D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+-    td.Width = w; td.Height = h;
++    td.Width = res_w; td.Height = res_h;
+     td.DepthOrArraySize = (UINT16)(is_3d ? depth : face_count);
+-    td.MipLevels = (UINT16)mip_count;
+-    td.Format = dxfmt; td.SampleDesc.Count = 1;
++    td.MipLevels = (UINT16)res_mips;
++    td.Format = res_dxfmt; td.SampleDesc.Count = 1;
+     td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+-    const u32 subresource_count = is_3d ? mip_count : mip_count * face_count;
++    const u32 subresource_count = is_3d ? res_mips : res_mips * face_count;
+     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[16 * 6];
+     UINT footprint_rows[16 * 6];
+     UINT64 footprint_row_bytes[16 * 6];
+@@ -16941,18 +17110,27 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 depth,
+     if (s_tj_gcm2d_backend_perf_sample)
+         tj_gcm2d_backend_perf_subphase_end(
+             &s_tj_gcm2d_backend_perf_sample->texture_footprint_ticks, texture_stage_mark);
+-    if (!upload_bytes) return -1;
++    if (!upload_bytes) { if (tj_is_rep) tj_tex_ov_free_dds(&tj_rep); return -1; }
+     u32 pitch = footprints[0].Footprint.RowPitch;
+     int fresh = 0;
+     texture_stage_mark = tj_gcm2d_backend_perf_subphase_begin();
+ 
+-    if (t->res && (t->w != w || t->h != h || t->depth != depth ||
++    int res_mismatch = 0;
++    if (t->res && (t->replaced != (u8)tj_is_rep || tj_is_rep)) {
++        D3D12_RESOURCE_DESC old_d;
++        t->res->lpVtbl->GetDesc(t->res, &old_d);
++        if (old_d.Width != res_w || old_d.Height != res_h ||
++            old_d.MipLevels != res_mips || old_d.Format != res_dxfmt)
++            res_mismatch = 1;
++    }
++    if (t->res && (res_mismatch || t->w != w || t->h != h || t->depth != depth ||
+                    t->fmt != fmt || t->mips != mip_count || t->cube != cube ||
+                    t->dimension != dimension || t->dxgi != (u32)dxfmt ||
+                    t->has_border != has_border)) {
+         t->res->lpVtbl->Release(t->res); t->res = NULL;
+         if (t->up) { t->up->lpVtbl->Release(t->up); t->up = NULL; }
+         t->source_hash = 0;
++        t->replaced = 0;
+         vp_texture_cache_set_source(t, NULL);
+     }
+     if (!t->res) {
+@@ -16960,8 +17138,10 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 depth,
+         if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(
+                 s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
+                 D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+-                &IID_ID3D12Resource, (void**)&t->res)))
++                &IID_ID3D12Resource, (void**)&t->res))) {
++            if (tj_is_rep) tj_tex_ov_free_dds(&tj_rep);
+             return -1;
++        }
+         D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+         D3D12_RESOURCE_DESC bd = {0};
+         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+@@ -16971,7 +17151,9 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 depth,
+                 s_d3d.device, &hu, D3D12_HEAP_FLAG_NONE, &bd,
+                 D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
+                 &IID_ID3D12Resource, (void**)&t->up))) {
+-            t->res->lpVtbl->Release(t->res); t->res = NULL; return -1;
++            t->res->lpVtbl->Release(t->res); t->res = NULL;
++            if (tj_is_rep) tj_tex_ov_free_dds(&tj_rep);
++            return -1;
+         }
+         fresh = 1;
+     }
+@@ -16983,6 +17165,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 depth,
+         t->has_border == has_border &&
+         t->source_hash == source_hash &&
+         t->source_snapshot == source_snapshot) {
++        if (tj_is_rep) tj_tex_ov_free_dds(&tj_rep);
+         if (d3d12_prefix_owner_texture_capture((u32)slot) != 0) return -1;
+         t->used = 1;
+         vp_tex_cache_trace(1);
+@@ -17002,9 +17185,39 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 depth,
+     }
+     texture_stage_mark = tj_gcm2d_backend_perf_subphase_begin();
+     void* mapped = NULL; D3D12_RANGE nr = {0,0};
+-    if (d3d12_prefix_owner_object_mutable(t->up) != 0) return -1;
+-    if (FAILED(t->up->lpVtbl->Map(t->up, 0, &nr, &mapped)) || !mapped) return -1;
++    if (d3d12_prefix_owner_object_mutable(t->up) != 0) {
++        if (tj_is_rep) tj_tex_ov_free_dds(&tj_rep);
++        return -1;
++    }
++    if (FAILED(t->up->lpVtbl->Map(t->up, 0, &nr, &mapped)) || !mapped) {
++        if (tj_is_rep) tj_tex_ov_free_dds(&tj_rep);
++        return -1;
++    }
+     vp_tex_cache_trace(0);
++    if (tj_is_rep) {
++        for (u32 m = 0; m < res_mips; ++m) {
++            const u8* sptr = tj_rep.buf + tj_rep.offset[m];
++            u8* dptr = (u8*)mapped + footprints[m].Offset;
++            u32 dp = footprints[m].Footprint.RowPitch;
++            u32 rb = tj_rep.row_bytes[m];
++            for (u32 y = 0; y < tj_rep.rows[m]; ++y) {
++                const u8* srow = sptr + (size_t)y * rb;
++                u8* drow = dptr + (size_t)y * dp;
++                if (tj_rep.swap_rb && res_dxfmt == DXGI_FORMAT_R8G8B8A8_UNORM) {
++                    for (u32 x = 0; x < rb; x += 4u) {
++                        drow[x + 0] = srow[x + 2];
++                        drow[x + 1] = srow[x + 1];
++                        drow[x + 2] = srow[x + 0];
++                        drow[x + 3] = srow[x + 3];
++                    }
++                } else {
++                    memcpy(drow, srow, rb);
++                }
++            }
++        }
++        tj_tex_ov_free_dds(&tj_rep);
++        goto texture_levels_ready;
++    }
+     if (is_3d) {
+         u64 guest_off = 0;
+         u32 level_w = w, level_h = h, level_d = depth;
+@@ -17288,6 +17501,8 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 depth,
+         }
+     } }
+ texture_base_ready:
++    if (!is_3d && !cube && dimension == 2u && !has_border)
++        tj_tex_ov_dump_dds(source_hash, w, h, fmt, dxfmt, (const u8*)mapped, pitch);
+     /* Remaining mip levels follow the base level in guest memory. Linear
+      * textures retain the programmed pitch at every level; actual Morton
+      * levels use their logical row size. */
+@@ -17371,29 +17586,29 @@ texture_levels_ready:
+     }
+     /* SRV at heap slot VP_TEX_SRV_BASE+slot. */
+     D3D12_SHADER_RESOURCE_VIEW_DESC sv = {0};
+-    sv.Format = dxfmt;
++    sv.Format = res_dxfmt;
+     /* RSX B8 presents the byte in RGB and constant one in alpha. DXGI R8's
+      * native (R,0,0,1) view is remapped by the shared RSX crossbar. */
+-    sv.Shader4ComponentMapping = rsx_remap_to_d3d(0xAAE4u, basef);
++    sv.Shader4ComponentMapping = rsx_remap_to_d3d(0xAAE4u, tj_is_rep ? 0x85u : basef);
+     if (cube) {
+         sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+         sv.TextureCube.MostDetailedMip = 0;
+-        sv.TextureCube.MipLevels = mip_count;
++        sv.TextureCube.MipLevels = res_mips;
+         sv.TextureCube.ResourceMinLODClamp = 0.0f;
+     } else if (dimension == 1u) {
+         sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
+         sv.Texture1D.MostDetailedMip = 0;
+-        sv.Texture1D.MipLevels = mip_count;
++        sv.Texture1D.MipLevels = res_mips;
+         sv.Texture1D.ResourceMinLODClamp = 0.0f;
+     } else if (is_3d) {
+         sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+         sv.Texture3D.MostDetailedMip = 0;
+-        sv.Texture3D.MipLevels = mip_count;
++        sv.Texture3D.MipLevels = res_mips;
+         sv.Texture3D.ResourceMinLODClamp = 0.0f;
+     } else {
+         sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+         sv.Texture2D.MostDetailedMip = 0;
+-        sv.Texture2D.MipLevels = mip_count;
++        sv.Texture2D.MipLevels = res_mips;
+         sv.Texture2D.ResourceMinLODClamp = 0.0f;
+     }
+     D3D12_CPU_DESCRIPTOR_HANDLE sh;
+@@ -17408,6 +17623,7 @@ texture_levels_ready:
+     t->dimension = dimension;
+     t->dxgi = (u32)dxfmt;
+     t->has_border = (u8)has_border;
++    t->replaced = (u8)tj_is_rep;
+     t->source_hash = source_hash;
+     vp_texture_cache_set_source(t, source_snapshot);
+     if (lookup_fast) source_snapshot->tex_cache_slot_plus1 = (u16)(slot + 1);
+@@ -18370,6 +18586,12 @@ static u8 depth_surface_get(const D3D12DrawRecord* dr)
+     ds->scale = (u8)scale;
+     ds->valid = 1;
+     ds->sample_dirty = 1;
++    if (scale > 1 && tj_hq_shadow_scale() > 1 &&
++        ((dr->zeta_format != 1 && dr->zeta_pitch == 4096u) ||
++         (dr->zeta_format == 1 && dr->zeta_pitch == 2048u))) {
++        fprintf(stderr, "[tj-hq] shadow zeta raw=%08X scaled x%u -> %ux%u\n",
++                dr->zeta_raw, scale, w * scale, h * scale);
++    }
+     D3D12_DEPTH_STENCIL_VIEW_DESC vd = {0};
+     vd.Format = dsvfmt;
+     vd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+@@ -18551,6 +18773,17 @@ static int off_rt_get(u32 off, u8 local, u32 logical_w, u32 logical_h,
+     u32 physical_w = usable_pitch / bpp;
+     if (physical_w < required_w) physical_w = required_w;
+     u32 physical_h = required_h > logical_h ? required_h : logical_h;
++    u8 want_scale = 1;
++    {
++        const u32 cfg_sc = tj_hq_offrt_scale();
++        if (cfg_sc > 1 && logical_w >= 320u && logical_h >= 180u &&
++            (want_fmt == DXGI_FORMAT_R8G8B8A8_UNORM ||
++             want_fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) &&
++            (u64)physical_w * cfg_sc <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
++            (u64)physical_h * cfg_sc <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
++            want_scale = (u8)cfg_sc;
++        }
++    }
+     int slot = off_rt_find(off, local);
+     if (slot >= 0) {
+         OffRT* r = &s_d3d.off_rt[slot];
+@@ -18559,7 +18792,9 @@ static int off_rt_get(u32 off, u8 local, u32 logical_w, u32 logical_h,
+          * must represent the largest view.  Shrinking/recreating it for each
+          * draw releases resources already referenced by this command list and
+          * produces a GPU page fault when the queued CopyTextureRegion runs. */
+-        if (r->w >= physical_w && r->h >= physical_h &&
++        const u32 cur_gw = r->guest_w ? r->guest_w : r->w;
++        const u32 cur_gh = r->guest_h ? r->guest_h : r->h;
++        if (cur_gw >= physical_w && cur_gh >= physical_h &&
+             r->dxgi == (u32)want_fmt && r->rsx_fmt == (u8)(rsx_fmt & 0x1Fu)) {
+             if (r->logical_w < logical_w) r->logical_w = logical_w;
+             if (r->logical_h < logical_h) r->logical_h = logical_h;
+@@ -18567,6 +18802,7 @@ static int off_rt_get(u32 off, u8 local, u32 logical_w, u32 logical_h,
+             r->used = 1;
+             return slot;
+         }
++        if (r->scale > 1) want_scale = r->scale;
+         /* A real grow/format change can only release the previous resource
+          * after earlier submitted frames are finished. */
+         if (wait_for_gpu_checked_at(RSX_COMPLETION_RESOURCE_RELEASE) != 0) {
+@@ -18596,10 +18832,12 @@ static int off_rt_get(u32 off, u8 local, u32 logical_w, u32 logical_h,
+         }
+     }
+     OffRT* r = &s_d3d.off_rt[slot];
++    const u32 host_w = physical_w * (u32)want_scale;
++    const u32 host_h = physical_h * (u32)want_scale;
+     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+     D3D12_RESOURCE_DESC td = {0};
+     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+-    td.Width = physical_w; td.Height = physical_h; td.DepthOrArraySize = 1; td.MipLevels = 1;
++    td.Width = host_w; td.Height = host_h; td.DepthOrArraySize = 1; td.MipLevels = 1;
+     td.Format = want_fmt; td.SampleDesc.Count = 1;
+     td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+     td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+@@ -18610,7 +18848,9 @@ static int off_rt_get(u32 off, u8 local, u32 logical_w, u32 logical_h,
+             D3D12_RESOURCE_STATE_COPY_DEST, &cv,
+             &IID_ID3D12Resource, (void**)&r->res)))
+         return -1;
+-    r->off = off; r->w = physical_w; r->h = physical_h;
++    r->off = off; r->w = host_w; r->h = host_h;
++    r->guest_w = physical_w; r->guest_h = physical_h;
++    r->scale = want_scale;
+     r->local = local;
+     r->logical_w = logical_w; r->logical_h = logical_h;
+     r->raw_pitch = usable_pitch;
+@@ -18626,10 +18866,10 @@ static int off_rt_get(u32 off, u8 local, u32 logical_w, u32 logical_h,
+      * big-endian and tightly packed. */
+     {
+         extern uint8_t* vm_base;
+-        u32 pitch = (physical_w * bpp + 255) & ~255u;
++        u32 pitch = (host_w * bpp + 255) & ~255u;
+         u32 src;
+         int src_resolved = cellGcmResolveLocatedChecked(local, off, &src);
+-        if (vm_base && src_resolved) {
++        if (vm_base && src_resolved && want_scale == 1) {
+             extern u32 ppu_vm_size;
+             u32 source_w = usable_pitch / bpp;
+             u32 source_h = logical_h;
+@@ -18643,7 +18883,7 @@ static int off_rt_get(u32 off, u8 local, u32 logical_w, u32 logical_h,
+             D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+             D3D12_RESOURCE_DESC bd = {0};
+             bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+-            bd.Width = (u64)pitch * physical_h; bd.Height = 1; bd.DepthOrArraySize = 1;
++            bd.Width = (u64)pitch * host_h; bd.Height = 1; bd.DepthOrArraySize = 1;
+             bd.MipLevels = 1; bd.SampleDesc.Count = 1;
+             bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+             if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(
+@@ -18657,7 +18897,7 @@ static int off_rt_get(u32 off, u8 local, u32 logical_w, u32 logical_h,
+                     /* A clip origin can make the backing wider than its raw
+                      * row stride. Clear padding first; never read past one
+                      * guest row while initializing the larger D3D texture. */
+-                    memset(mp, 0, (size_t)((u64)pitch * physical_h));
++                    memset(mp, 0, (size_t)((u64)pitch * host_h));
+                     for (u32 y = 0; y < source_h; y++) {
+                         const u8* srow = sp + (u64)y * usable_pitch;
+                         u8* drow = (u8*)mp + (u64)y * pitch;
+@@ -18670,8 +18910,8 @@ static int off_rt_get(u32 off, u8 local, u32 logical_w, u32 logical_h,
+                     csrc.pResource = r->up;
+                     csrc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                     csrc.PlacedFootprint.Footprint.Format   = want_fmt;
+-                    csrc.PlacedFootprint.Footprint.Width    = physical_w;
+-                    csrc.PlacedFootprint.Footprint.Height   = physical_h;
++                    csrc.PlacedFootprint.Footprint.Width    = host_w;
++                    csrc.PlacedFootprint.Footprint.Height   = host_h;
+                     csrc.PlacedFootprint.Footprint.Depth    = 1;
+                     csrc.PlacedFootprint.Footprint.RowPitch = pitch;
+                     d3d12_owned_copy_texture(&cdst, 0, 0, 0, &csrc, NULL);
+@@ -18681,6 +18921,9 @@ static int off_rt_get(u32 off, u8 local, u32 logical_w, u32 logical_h,
+             } else {
+                 return -1;
+             }
++        } else if (want_scale > 1) {
++            fprintf(stderr, "[tj-hq] offscreen RT off=0x%X scaled x%u -> %ux%u (fmt=%u)\n",
++                    off, want_scale, host_w, host_h, (unsigned)want_fmt);
+         }
+         {
+             D3D12_RESOURCE_BARRIER b = {0};
+@@ -18976,6 +19219,7 @@ static int off_rt_find_packed_view(u32 raw, u8 local, u32 w, u32 h, u32 tex_fmt,
+     for (int i = 0; i < MAX_OFF_RTS; i++) {
+         const OffRT* r = &s_d3d.off_rt[i];
+         if (!r->res || !r->local || raw <= r->off || !r->raw_pitch ||
++            r->scale > 1 ||
+             r->dxgi != (u32)tex_dxgi ||
+             r->raw_pitch % tex_bpp)
+             continue;
+@@ -22002,7 +22246,7 @@ static ID3D12PipelineState* d3d12_overlay_pso(const char* source, size_t source_
+         pd.SampleMask = UINT_MAX;
+         pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+         pd.NumRenderTargets = 1;
+-        pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
++        pd.RTVFormats[0] = s_d3d.backbuffer_fmt ? s_d3d.backbuffer_fmt : DXGI_FORMAT_R8G8B8A8_UNORM;
+         pd.DSVFormat = DXGI_FORMAT_UNKNOWN;
+         pd.SampleDesc.Count = 1;
+         hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
+@@ -22395,7 +22639,7 @@ static int d3d12_smaa_ensure(void)
+     int ok = SUCCEEDED(hr);
+ 
+     /* SMAA.hlsl between our porting macros and our entry points. */
+-    static const char pre[] =
++    static const char pre_high[] =
+         "cbuffer M : register(b0) { float4 tj_rt_metrics; };\n"
+         "#define SMAA_RT_METRICS tj_rt_metrics\n"
+         "#define SMAA_PRESET_HIGH\n"
+@@ -22413,6 +22657,28 @@ static int d3d12_smaa_ensure(void)
+         "#define SMAA_FLATTEN [flatten]\n"
+         "#define SMAA_BRANCH [branch]\n"
+         "#line 1 \"SMAA.hlsl\"\n";
++    static const char pre_ultra[] =
++        "cbuffer M : register(b0) { float4 tj_rt_metrics; };\n"
++        "#define SMAA_RT_METRICS tj_rt_metrics\n"
++        "#define SMAA_PRESET_ULTRA\n"
++        "#define SMAA_CUSTOM_SL\n"
++        "SamplerState LinearSampler : register(s0);\n"
++        "SamplerState PointSampler : register(s1);\n"
++        "#define SMAATexture2D(tex) Texture2D tex\n"
++        "#define SMAATexturePass2D(tex) tex\n"
++        "#define SMAASampleLevelZero(tex, coord) tex.SampleLevel(LinearSampler, coord, 0)\n"
++        "#define SMAASampleLevelZeroPoint(tex, coord) tex.SampleLevel(PointSampler, coord, 0)\n"
++        "#define SMAASampleLevelZeroOffset(tex, coord, offset) tex.SampleLevel(LinearSampler, coord, 0, offset)\n"
++        "#define SMAASample(tex, coord) tex.Sample(LinearSampler, coord)\n"
++        "#define SMAASamplePoint(tex, coord) tex.Sample(PointSampler, coord)\n"
++        "#define SMAASampleOffset(tex, coord, offset) tex.Sample(LinearSampler, coord, offset)\n"
++        "#define SMAA_FLATTEN [flatten]\n"
++        "#define SMAA_BRANCH [branch]\n"
++        "#line 1 \"SMAA.hlsl\"\n";
++    const int use_ultra = tj_hq_smaa_ultra();
++    const char* pre = use_ultra ? pre_ultra : pre_high;
++    const size_t n_pre = use_ultra ? (sizeof pre_ultra - 1) : (sizeof pre_high - 1);
++    if (use_ultra) fprintf(stderr, "[tj-hq] SMAA preset: ULTRA\n");
+     static const char post[] =
+         "\n#line 1 \"tj_smaa\"\n"
+         "Texture2D tex0 : register(t0); Texture2D tex1 : register(t1); Texture2D tex2 : register(t2);\n"
+@@ -22429,7 +22695,7 @@ static int d3d12_smaa_ensure(void)
+         "struct TjB { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float4 o : TEXCOORD1; };\n"
+         "TjB blend_vs(uint id : SV_VertexID) { TjB v; v.uv = tj_tri(id, v.pos); SMAANeighborhoodBlendingVS(v.uv, v.o); return v; }\n"
+         "float4 blend_ps(TjB v) : SV_TARGET { return float4(SMAANeighborhoodBlendingPS(v.uv, v.o, tex0, tex1).rgb, 1); }\n";
+-    const size_t n_pre = sizeof pre - 1, n_smaa = sizeof tj_smaa_hlsl - 1, n_post = sizeof post - 1;
++    const size_t n_smaa = sizeof tj_smaa_hlsl - 1, n_post = sizeof post - 1;
+     char* src = ok ? (char*)malloc(n_pre + n_smaa + n_post) : NULL;
+     ok = src != NULL;
+     static const char* const entry[6] = {"edges_vs", "edges_ps", "weights_vs", "weights_ps", "blend_vs", "blend_ps"};
+@@ -22442,8 +22708,8 @@ static int d3d12_smaa_ensure(void)
+             ok = (blob[i] = d3d12_smaa_compile(src, n_pre + n_smaa + n_post, entry[i])) != NULL;
+     }
+     free(src);
+-    static const DXGI_FORMAT fmt[3] = {DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+-                                       DXGI_FORMAT_R8G8B8A8_UNORM};
++    const DXGI_FORMAT fmt[3] = {DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
++                                s_d3d.backbuffer_fmt ? s_d3d.backbuffer_fmt : DXGI_FORMAT_R8G8B8A8_UNORM};
+     for (int i = 0; ok && i < 3; i++)
+         ok = (s_smaa.pso[i] = d3d12_smaa_pso(blob[2 * i], blob[2 * i + 1], fmt[i])) != NULL;
+     for (int i = 0; i < 6; i++)
+@@ -22699,17 +22965,24 @@ static int d3d12_smaa_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RES
+ 
+ static struct {
+     ID3D12RootSignature* root;
+-    ID3D12PipelineState* pso[3];   /* 0 EASU, 1 RCAS, 2 linear resample */
+-    ID3D12Resource*      mid;      /* EASU output (out_w x out_h), shader-readable */
++    ID3D12PipelineState* pso[4];   /* 0 EASU, 1 RCAS, 2 bicubic blit, 3 postfx */
++    ID3D12Resource*      mid;      /* intermediate target (backbuffer_fmt), shader-readable */
+     D3D12_RESOURCE_STATES mid_st;
+     u32                  mid_w, mid_h;
+-    ID3D12DescriptorHeap* srv;     /* shader-visible: 2 per swap-chain image (src, mid) */
++    ID3D12Resource*      post_mid; /* separate copy target for postfx/RCAS (avoids mid resize clash) */
++    D3D12_RESOURCE_STATES post_mid_st;
++    u32                  post_mid_w, post_mid_h;
++    ID3D12DescriptorHeap* srv;     /* shader-visible: 3 per swap-chain image (src, mid, post_mid) */
+     ID3D12DescriptorHeap* rtv;     /* 1 CPU RTV for mid */
+     int                  failed;
+ } s_fsr;
+ 
+ static volatile LONG s_tj_fsr_sharpness = 50;   /* percent, 0..100 (ini: sharpness) */
++static volatile LONG s_tj_extra_sharp = 0;      /* percent, 0..100 (ini: post_sharp) */
++static volatile LONG s_tj_color_grade = 0;      /* 0 Off, 1 Vivid, 2 Crisp, 3 Custom (ini: color_grade) */
+ static int tj_sharp_get(void) { return ((int)s_tj_fsr_sharpness + 12) / 25; }
++static int tj_extra_sharp_get(void) { return ((int)s_tj_extra_sharp + 12) / 25; }
++static int tj_color_grade_get(void) { return (int)s_tj_color_grade; }
+ 
+ static int d3d12_fsr_possible(void) { return !s_fsr.failed; }
+ 
+@@ -22718,8 +22991,12 @@ static void d3d12_fsr_release_all(void)
+     if (s_fsr.mid) { s_fsr.mid->lpVtbl->Release(s_fsr.mid); s_fsr.mid = NULL; }
+     s_fsr.mid_w = s_fsr.mid_h = 0;
+     s_fsr.mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    if (s_fsr.post_mid) { s_fsr.post_mid->lpVtbl->Release(s_fsr.post_mid); s_fsr.post_mid = NULL; }
++    s_fsr.post_mid_w = s_fsr.post_mid_h = 0;
++    s_fsr.post_mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+     IUnknown** objs[] = {(IUnknown**)&s_fsr.root, (IUnknown**)&s_fsr.pso[0],
+                          (IUnknown**)&s_fsr.pso[1], (IUnknown**)&s_fsr.pso[2],
++                         (IUnknown**)&s_fsr.pso[3],
+                          (IUnknown**)&s_fsr.srv, (IUnknown**)&s_fsr.rtv};
+     for (u32 i = 0; i < sizeof(objs) / sizeof(objs[0]); i++)
+         if (*objs[i]) { (*objs[i])->lpVtbl->Release(*objs[i]); *objs[i] = NULL; }
+@@ -22731,7 +23008,8 @@ static ID3D12Resource* d3d12_fsr_texture(u32 w, u32 h, D3D12_RESOURCE_STATES sta
+     D3D12_RESOURCE_DESC td = {0};
+     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+     td.Width = w; td.Height = h; td.DepthOrArraySize = 1; td.MipLevels = 1;
+-    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
++    td.Format = s_d3d.backbuffer_fmt ? s_d3d.backbuffer_fmt : DXGI_FORMAT_R8G8B8A8_UNORM;
++    td.SampleDesc.Count = 1;
+     td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+     ID3D12Resource* r = NULL;
+     if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE,
+@@ -22789,7 +23067,7 @@ static ID3D12PipelineState* d3d12_fsr_pso(ID3DBlob* vs, ID3DBlob* ps)
+     pd.SampleMask = UINT_MAX;
+     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+     pd.NumRenderTargets = 1;
+-    pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
++    pd.RTVFormats[0] = s_d3d.backbuffer_fmt ? s_d3d.backbuffer_fmt : DXGI_FORMAT_R8G8B8A8_UNORM;
+     pd.DSVFormat = DXGI_FORMAT_UNKNOWN;
+     pd.SampleDesc.Count = 1;
+     ID3D12PipelineState* pso = NULL;
+@@ -22801,7 +23079,7 @@ static ID3D12PipelineState* d3d12_fsr_pso(ID3DBlob* vs, ID3DBlob* ps)
+ 
+ static int d3d12_fsr_ensure(void)
+ {
+-    if (s_fsr.pso[0] && s_fsr.pso[1] && s_fsr.pso[2]) return 1;
++    if (s_fsr.pso[0] && s_fsr.pso[1] && s_fsr.pso[2] && s_fsr.pso[3]) return 1;
+     if (s_fsr.failed) return 0;
+     s_fsr.failed = 1;   /* cleared once everything below exists */
+ 
+@@ -22837,28 +23115,28 @@ static int d3d12_fsr_ensure(void)
+     const size_t n_post = sizeof(tj_fsr1_post_hlsl) - 1, total = n_pre + n_a + n_mid + n_fsr + n_post;
+     char* src = ok ? (char*)malloc(total) : NULL;
+     ok = src != NULL;
+-    static const char* const entry[4] = {"fsr_vs", "easu_ps", "rcas_ps", "blit_ps"};
+-    static const char* const target[4] = {"vs_5_0", "ps_5_0", "ps_5_0", "ps_5_0"};
+-    ID3DBlob* blob[4] = {0};
++    static const char* const entry[5] = {"fsr_vs", "easu_ps", "rcas_ps", "blit_ps", "postfx_ps"};
++    static const char* const target[5] = {"vs_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0"};
++    ID3DBlob* blob[5] = {0};
+     if (ok) {
+         memcpy(src, tj_fsr1_pre_hlsl, n_pre);
+         memcpy(src + n_pre, tj_ffx_a_h, n_a);
+         memcpy(src + n_pre + n_a, tj_fsr1_mid_hlsl, n_mid);
+         memcpy(src + n_pre + n_a + n_mid, tj_ffx_fsr1_h, n_fsr);
+         memcpy(src + n_pre + n_a + n_mid + n_fsr, tj_fsr1_post_hlsl, n_post);
+-        for (int i = 0; ok && i < 4; i++)
++        for (int i = 0; ok && i < 5; i++)
+             ok = (blob[i] = d3d12_fsr_compile(src, total, entry[i], target[i])) != NULL;
+     }
+     free(src);
+-    for (int i = 0; ok && i < 3; i++)
++    for (int i = 0; ok && i < 4; i++)
+         ok = (s_fsr.pso[i] = d3d12_fsr_pso(blob[0], blob[i + 1])) != NULL;
+-    for (int i = 0; i < 4; i++)
++    for (int i = 0; i < 5; i++)
+         if (blob[i]) blob[i]->lpVtbl->Release(blob[i]);
+ 
+     if (ok) {
+         D3D12_DESCRIPTOR_HEAP_DESC hd = {0};
+         hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+-        hd.NumDescriptors = 2 * s_d3d.swap_buffer_count;
++        hd.NumDescriptors = 3 * s_d3d.swap_buffer_count;
+         hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+         ok = SUCCEEDED(s_d3d.device->lpVtbl->CreateDescriptorHeap(
+                  s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_fsr.srv));
+@@ -22886,6 +23164,9 @@ static int d3d12_fsr_targets(u32 w, u32 h)
+     if (s_fsr.mid) { s_fsr.mid->lpVtbl->Release(s_fsr.mid); s_fsr.mid = NULL; }
+     s_fsr.mid_w = s_fsr.mid_h = 0;
+     s_fsr.mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    if (s_fsr.post_mid) { s_fsr.post_mid->lpVtbl->Release(s_fsr.post_mid); s_fsr.post_mid = NULL; }
++    s_fsr.post_mid_w = s_fsr.post_mid_h = 0;
++    s_fsr.post_mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+     s_fsr.mid = d3d12_fsr_texture(w, h, s_fsr.mid_st);
+     if (!s_fsr.mid) return 0;
+     D3D12_CPU_DESCRIPTOR_HANDLE rtv;
+@@ -22928,8 +23209,8 @@ static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RE
+     D3D12_GPU_DESCRIPTOR_HANDLE gpu0 = {0}, gpu1 = {0};
+     s_fsr.srv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fsr.srv, &cpu0);
+     s_fsr.srv->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_fsr.srv, &gpu0);
+-    cpu0.ptr += (SIZE_T)fi * 2 * s_d3d.srv_inc;
+-    gpu0.ptr += (UINT64)fi * 2 * s_d3d.srv_inc;
++    cpu0.ptr += (SIZE_T)fi * 3 * s_d3d.srv_inc;
++    gpu0.ptr += (UINT64)fi * 3 * s_d3d.srv_inc;
+     cpu1 = cpu0; cpu1.ptr += s_d3d.srv_inc;
+     gpu1 = gpu0; gpu1.ptr += s_d3d.srv_inc;
+ 
+@@ -22948,7 +23229,7 @@ static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RE
+             fprintf(stderr, "[tj-fsr1] mid target %ux%u unavailable: FXAA / fallback\n", pvw, pvh);
+             return 0;
+         }
+-        d3d12_fsr_view(s_fsr.mid, DXGI_FORMAT_R8G8B8A8_UNORM, cpu1);
++        d3d12_fsr_view(s_fsr.mid, s_d3d.backbuffer_fmt ? s_d3d.backbuffer_fmt : DXGI_FORMAT_R8G8B8A8_UNORM, cpu1);
+     }
+ 
+     /* Pass 1: EASU into mid (when RCAS follows) or back buffer (sharpness 0),
+@@ -23040,6 +23321,147 @@ static int d3d12_fsr_blit_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12
+ {
+     return d3d12_fsr_common(fi, ds, bb, bb_state, out_w, out_h, 1);
+ }
++
++static float tj_hq_env_float(const char* env_name, const char* ini_key, float defval)
++{
++    const char* ev = getenv(env_name);
++    if (ev && *ev) return (float)atof(ev);
++    char file[MAX_PATH];
++    DWORD n = GetEnvironmentVariableA("TJ_OPTIONS_FILE", file, (DWORD)sizeof(file));
++    if (n > 0 && n < (DWORD)sizeof(file)) {
++        char buf[32] = {0};
++        GetPrivateProfileStringA("game", ini_key, "", buf, (DWORD)sizeof(buf), file);
++        if (buf[0]) return (float)atof(buf);
++    }
++    return defval;
++}
++
++static void tj_postfx_params(int grade, float* contrast, float* sat, float* gamma_v,
++                             float* vibrance, float* lift, float* gain)
++{
++    switch (grade) {
++    case 1: /* Vivid: lift PS3 grey haze, gentle vibrancy and contrast */
++        *contrast = 1.08f; *sat = 1.12f; *gamma_v = 0.96f;
++        *vibrance = 0.22f; *lift = 0.015f; *gain = 1.03f;
++        break;
++    case 2: /* Crisp: subtle punch without heavy saturation */
++        *contrast = 1.10f; *sat = 1.04f; *gamma_v = 0.98f;
++        *vibrance = 0.08f; *lift = 0.020f; *gain = 1.04f;
++        break;
++    case 3: /* Custom from env / ini */
++        *contrast = tj_hq_env_float("TJ_COLOR_CONTRAST", "color_contrast", 1.0f);
++        *sat      = tj_hq_env_float("TJ_COLOR_SAT",      "color_sat",      1.0f);
++        *gamma_v  = tj_hq_env_float("TJ_COLOR_GAMMA",    "color_gamma",    1.0f);
++        *vibrance = tj_hq_env_float("TJ_COLOR_VIBRANCE", "color_vibrance", 0.0f);
++        *lift     = tj_hq_env_float("TJ_COLOR_LIFT",     "color_lift",     0.0f);
++        *gain     = tj_hq_env_float("TJ_COLOR_GAIN",     "color_gain",     1.0f);
++        break;
++    default:
++        *contrast = 1.0f; *sat = 1.0f; *gamma_v = 1.0f;
++        *vibrance = 0.0f; *lift = 0.0f; *gain = 1.0f;
++        break;
++    }
++}
++
++static int d3d12_postfx_target(u32 w, u32 h)
++{
++    if (s_fsr.post_mid && s_fsr.post_mid_w == w && s_fsr.post_mid_h == h) return 1;
++    if (s_fsr.post_mid) { s_fsr.post_mid->lpVtbl->Release(s_fsr.post_mid); s_fsr.post_mid = NULL; }
++    s_fsr.post_mid_w = s_fsr.post_mid_h = 0;
++    s_fsr.post_mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    s_fsr.post_mid = d3d12_fsr_texture(w, h, s_fsr.post_mid_st);
++    if (!s_fsr.post_mid) return 0;
++    s_fsr.post_mid_w = w; s_fsr.post_mid_h = h;
++    return 1;
++}
++
++/* Optional in-place post-FX over the back buffer: standalone RCAS sharpening
++ * (when Smoothing != FSR 1) and/or color grading (any Smoothing mode). */
++static void d3d12_postfx_draw(u32 fi, int do_rcas, D3D12_RESOURCE_BARRIER* bb,
++                              D3D12_RESOURCE_STATES* bb_state, u32 out_w, u32 out_h)
++{
++    const int grade = (int)s_tj_color_grade;
++    const int sharp = do_rcas ? (int)s_tj_extra_sharp : 0;
++    if (grade == 0 && sharp <= 0) return;
++    if (!out_w || !out_h || !d3d12_fsr_ensure()) return;
++    if (!d3d12_postfx_target(out_w, out_h)) return;
++
++    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
++    ID3D12DescriptorHeap* heaps[] = {s_fsr.srv};
++    D3D12_CPU_DESCRIPTOR_HANDLE cpu2 = {0};
++    D3D12_GPU_DESCRIPTOR_HANDLE gpu2 = {0};
++    s_fsr.srv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fsr.srv, &cpu2);
++    s_fsr.srv->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_fsr.srv, &gpu2);
++    cpu2.ptr += ((SIZE_T)fi * 3 + 2) * s_d3d.srv_inc;
++    gpu2.ptr += ((UINT64)fi * 3 + 2) * s_d3d.srv_inc;
++    const DXGI_FORMAT fmt = s_d3d.backbuffer_fmt ? s_d3d.backbuffer_fmt : DXGI_FORMAT_R8G8B8A8_UNORM;
++    d3d12_fsr_view(s_fsr.post_mid, fmt, cpu2);
++
++    D3D12_VIEWPORT vp = {0, 0, (float)out_w, (float)out_h, 0.0f, 1.0f};
++    D3D12_RECT sc = {0, 0, (LONG)out_w, (LONG)out_h};
++    D3D12_CPU_DESCRIPTOR_HANDLE rtv;
++
++    for (int pass = 0; pass < 2; ++pass) {
++        const int is_rcas = (pass == 0);
++        if (is_rcas && sharp <= 0) continue;
++        if (!is_rcas && grade == 0) continue;
++
++        /* Copy current back buffer -> post_mid (same format and dimensions). */
++        if (*bb_state != D3D12_RESOURCE_STATE_COPY_SOURCE) {
++            bb->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++            bb->Transition.pResource = s_d3d.render_targets[fi];
++            bb->Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++            bb->Transition.StateBefore = *bb_state;
++            bb->Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
++            d3d12_owned_barriers(1, bb);
++            *bb_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
++        }
++        d3d12_fsr_transition(s_fsr.post_mid, s_fsr.post_mid_st, D3D12_RESOURCE_STATE_COPY_DEST);
++        s_fsr.post_mid_st = D3D12_RESOURCE_STATE_COPY_DEST;
++        D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
++        dst.pResource = s_fsr.post_mid; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++        src.pResource = s_d3d.render_targets[fi]; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++        d3d12_owned_copy_texture(&dst, 0, 0, 0, &src, NULL);
++
++        d3d12_fsr_transition(s_fsr.post_mid, D3D12_RESOURCE_STATE_COPY_DEST,
++                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++        s_fsr.post_mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++
++        d3d12_fsr_backbuffer_rt(fi, bb, bb_state, out_w, out_h, &rtv);
++        cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
++        cl->lpVtbl->RSSetViewports(cl, 1, &vp);
++        cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
++        d3d12_owned_root(s_fsr.root);
++        cl->lpVtbl->SetDescriptorHeaps(cl, 1, heaps);
++        cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gpu2);
++
++        if (is_rcas) {
++            d3d12_owned_pso(s_fsr.pso[1]);
++            uint32_t rc[8] = {0};
++            FsrRcasCon(rc, (float)(2.0 * (100 - sharp) / 100.0));
++            cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 8, rc, 0);
++        } else {
++            d3d12_owned_pso(s_fsr.pso[3]);
++            float contrast, sat, gamma_v, vibrance, lift, gain;
++            tj_postfx_params(grade, &contrast, &sat, &gamma_v, &vibrance, &lift, &gain);
++            uint32_t pc[8] = {0};
++            memcpy(&pc[0], &contrast, 4);
++            memcpy(&pc[1], &sat, 4);
++            memcpy(&pc[2], &gamma_v, 4);
++            memcpy(&pc[3], &vibrance, 4);
++            memcpy(&pc[4], &lift, 4);
++            memcpy(&pc[5], &gain, 4);
++            cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 8, pc, 0);
++        }
++        cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++        cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
++    }
++    static int postfx_logged;
++    if (!postfx_logged) {
++        postfx_logged = 1;
++        fprintf(stderr, "[tj-hq] first post-FX pass recorded (rcas=%d%% grade=%d)\n", sharp, grade);
++    }
++}
+ #else
+ static int d3d12_fsr_possible(void) { return 0; }
+ static int d3d12_fsr_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RESOURCE_STATES* bb_state,
+@@ -23085,6 +23507,19 @@ static int tj_sharp_set(int i)
+     InterlockedExchange(&s_tj_fsr_sharpness, pct);
+     return tj_option_save("sharpness", pct);
+ }
++static int tj_extra_sharp_set(int i)
++{
++    const int pct = i * 25;
++    InterlockedExchange(&s_tj_extra_sharp, pct);
++    return tj_option_save("post_sharp", pct);
++}
++static const char* const s_tj_grade_values[] = {"Off", "Vivid", "Crisp", "Custom"};
++static int tj_color_grade_set(int mode)
++{
++    if (mode < 0 || mode >= 4) return -1;
++    InterlockedExchange(&s_tj_color_grade, mode);
++    return tj_option_save("color_grade", mode);
++}
+ #endif
+ static int tj_prompts_set(int on) { cellPad_prompts_set(on); return tj_option_save("key_prompts", on != 0); }
+ static int tj_rumble_set(int on) { cellPad_rumble_set(on); return tj_option_save("vibration", on != 0); }
+@@ -23123,6 +23558,14 @@ static void d3d12_options_register(void)
+ #ifdef TJ_FSR1
+     const int sh = tj_option_load("sharpness", 50);
+     s_tj_fsr_sharpness = sh < 0 ? 0 : sh > 100 ? 100 : sh;
++    {
++        const char* ev_ps = getenv("TJ_POST_SHARP");
++        int psh = (ev_ps && *ev_ps) ? atoi(ev_ps) : tj_option_load("post_sharp", 0);
++        s_tj_extra_sharp = psh < 0 ? 0 : psh > 100 ? 100 : psh;
++        const char* ev_cg = getenv("TJ_COLOR_GRADE");
++        int cg = (ev_cg && *ev_cg) ? atoi(ev_cg) : tj_option_load("color_grade", 0);
++        s_tj_color_grade = (cg >= 0 && cg < 4) ? cg : 0;
++    }
+ #endif
+     if (!getenv("TJ_PROMPTS")) cellPad_prompts_set(tj_option_load("key_prompts", 1));  /* env wins (tests) */
+     cellPad_rumble_set(tj_option_load("vibration", 1));
+@@ -23137,6 +23580,10 @@ static void d3d12_options_register(void)
+ #ifdef TJ_FSR1
+     cellPad_overlay_register_option("Sharpening", "FSR 1 sharpness (RCAS). Used when Smoothing is FSR 1.",
+                                     s_tj_volume_values, 5, tj_sharp_get, tj_sharp_set);
++    cellPad_overlay_register_option("Extra sharp", "Standalone RCAS sharpening for SMAA, FXAA or Off.",
++                                    s_tj_volume_values, 5, tj_extra_sharp_get, tj_extra_sharp_set);
++    cellPad_overlay_register_option("Color grade", "Post-FX color & contrast preset (Vivid/Crisp/Custom).",
++                                    s_tj_grade_values, 4, tj_color_grade_get, tj_color_grade_set);
+ #endif
+     static const char* const prompt_values[] = {"PS3", "Auto"};
+     cellPad_overlay_register_option("Button prompts",
+@@ -25012,9 +25459,9 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+                         off_rt_target_origin(dr, dr->rt_off, dr->rt_local,
+                                              &clear_x, &clear_y);
+                         u32 cw = cur_display >= 0 ? s_d3d.display_surface[cur_display].w :
+-                                 cur_rt >= 0 ? s_d3d.off_rt[cur_rt].w : s_d3d.width;
++                                 cur_rt >= 0 ? (s_d3d.off_rt[cur_rt].guest_w ? s_d3d.off_rt[cur_rt].guest_w : s_d3d.off_rt[cur_rt].w) : s_d3d.width;
+                         u32 ch = cur_display >= 0 ? s_d3d.display_surface[cur_display].h :
+-                                 cur_rt >= 0 ? s_d3d.off_rt[cur_rt].h : s_d3d.height;
++                                 cur_rt >= 0 ? (s_d3d.off_rt[cur_rt].guest_h ? s_d3d.off_rt[cur_rt].guest_h : s_d3d.off_rt[cur_rt].h) : s_d3d.height;
+                         if (cur_display >= 0 || cur_rt < 0) clear_x = clear_y = 0;
+                         DXGI_FORMAT cf = cur_rt >= 0 ? s_d3d.off_rt[cur_rt].dxgi :
+                                                       DXGI_FORMAT_R8G8B8A8_UNORM;
+@@ -26015,6 +26462,10 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+             !s_d3d.prefix_owner_active && s_d3d.display_surface[aa_source_ds].res)
+             d3d12_fsr_blit_draw(fi, aa_source_ds, &barrier, &before_present,
+                                 backbuffer_w, backbuffer_h);
++        if (!s_d3d.prefix_owner_active && aa_source_ds >= 0 &&
++            s_d3d.display_surface[aa_source_ds].res)
++            d3d12_postfx_draw(fi, s_tj_aa_mode != 3, &barrier, &before_present,
++                              backbuffer_w, backbuffer_h);
+ #endif
+         /* FPS counter, then the in-game Controls/Options screen (F2/F1) over the final image. */
+         d3d12_fps_count();
+diff --git a/libs/video/rsx_tex_override.h b/libs/video/rsx_tex_override.h
+new file mode 100644
+index 00000000..11f81bc2
+--- /dev/null
++++ b/libs/video/rsx_tex_override.h
+@@ -0,0 +1,372 @@
++/* Runtime texture hash dump & DDS replacement loader (tj-hq-enhancements.patch).
++ * Enabled opt-in via:
++ *   TJ_TEX_REPLACE=1 (or [video] tex_replace=1 in TJ_OPTIONS_FILE)
++ *   TJ_TEX_DUMP=1    (or [video] tex_dump=1 in TJ_OPTIONS_FILE)
++ *   TJ_TEX_DIR=<dir> (or [video] tex_dir=<dir>; default "textures")
++ *
++ * Dump writes:    <dir>/dump/<hash16>_<w>x<h>_<rsxfmt>.dds
++ * Replace reads:  <dir>/replace/<hash16>.dds
++ * Supports DXT1 (BC1), DXT3 (BC2), DXT5 (BC3), RGBA8, BGRA8 (converted to RGBA8),
++ * and DX10 headers for BC1/BC2/BC3/BC7/RGBA8 with arbitrary upscaled dimensions
++ * and mip chains. Uses in-memory dedup/negative caches to avoid disk stalls. */
++#ifndef RSX_TEX_OVERRIDE_H
++#define RSX_TEX_OVERRIDE_H
++
++#ifdef _WIN32
++#include <windows.h>
++#include <dxgiformat.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define TJ_TEX_CACHE_CAP 4096u /* power of two */
++#define TJ_TEX_MAX_MIPS  16u
++#define TJ_TEX_DDS_MAGIC 0x20534444u /* "DDS " */
++#define TJ_TEX_FOURCC(a,b,c,d) \
++    ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
++
++typedef struct {
++    uint32_t dwSize;
++    uint32_t dwFlags;
++    uint32_t dwFourCC;
++    uint32_t dwRGBBitCount;
++    uint32_t dwRBitMask;
++    uint32_t dwGBitMask;
++    uint32_t dwBBitMask;
++    uint32_t dwABitMask;
++} TjDdsPixelFormat;
++
++typedef struct {
++    uint32_t         dwSize;
++    uint32_t         dwFlags;
++    uint32_t         dwHeight;
++    uint32_t         dwWidth;
++    uint32_t         dwPitchOrLinearSize;
++    uint32_t         dwDepth;
++    uint32_t         dwMipMapCount;
++    uint32_t         dwReserved1[11];
++    TjDdsPixelFormat ddspf;
++    uint32_t         dwCaps;
++    uint32_t         dwCaps2;
++    uint32_t         dwCaps3;
++    uint32_t         dwCaps4;
++    uint32_t         dwReserved2;
++} TjDdsHeader;
++
++typedef struct {
++    uint32_t dxgiFormat;
++    uint32_t resourceDimension;
++    uint32_t miscFlag;
++    uint32_t arraySize;
++    uint32_t miscFlags2;
++} TjDdsHeaderDx10;
++
++typedef struct {
++    int         inited;
++    int         replace_on;
++    int         dump_on;
++    char        dir[MAX_PATH];
++    uint64_t    miss_hash[TJ_TEX_CACHE_CAP];
++    uint64_t    dump_hash[TJ_TEX_CACHE_CAP];
++    uint32_t    loaded_count;
++    uint32_t    dumped_count;
++} TjTexOverrideState;
++
++static TjTexOverrideState s_tj_tex_ov;
++
++static void tj_tex_ov_init(void)
++{
++    if (s_tj_tex_ov.inited) return;
++    s_tj_tex_ov.inited = 1;
++
++    char file[MAX_PATH];
++    DWORD fn = GetEnvironmentVariableA("TJ_OPTIONS_FILE", file, (DWORD)sizeof(file));
++    int has_ini = (fn > 0 && fn < (DWORD)sizeof(file));
++
++    const char* ev_rep = getenv("TJ_TEX_REPLACE");
++    if (ev_rep && *ev_rep) s_tj_tex_ov.replace_on = atoi(ev_rep) != 0;
++    else if (has_ini) s_tj_tex_ov.replace_on = GetPrivateProfileIntA("video", "tex_replace", 0, file) != 0;
++
++    const char* ev_dmp = getenv("TJ_TEX_DUMP");
++    if (ev_dmp && *ev_dmp) s_tj_tex_ov.dump_on = atoi(ev_dmp) != 0;
++    else if (has_ini) s_tj_tex_ov.dump_on = GetPrivateProfileIntA("video", "tex_dump", 0, file) != 0;
++
++    const char* ev_dir = getenv("TJ_TEX_DIR");
++    if (ev_dir && *ev_dir) {
++        snprintf(s_tj_tex_ov.dir, sizeof(s_tj_tex_ov.dir), "%s", ev_dir);
++    } else if (has_ini) {
++        char buf[MAX_PATH] = {0};
++        GetPrivateProfileStringA("video", "tex_dir", "", buf, (DWORD)sizeof(buf), file);
++        if (buf[0]) snprintf(s_tj_tex_ov.dir, sizeof(s_tj_tex_ov.dir), "%s", buf);
++        else snprintf(s_tj_tex_ov.dir, sizeof(s_tj_tex_ov.dir), "textures");
++    } else {
++        snprintf(s_tj_tex_ov.dir, sizeof(s_tj_tex_ov.dir), "textures");
++    }
++
++    if (s_tj_tex_ov.dump_on) {
++        char sub[MAX_PATH];
++        CreateDirectoryA(s_tj_tex_ov.dir, NULL);
++        snprintf(sub, sizeof(sub), "%s\\dump", s_tj_tex_ov.dir);
++        CreateDirectoryA(sub, NULL);
++    }
++    if (s_tj_tex_ov.replace_on || s_tj_tex_ov.dump_on) {
++        fprintf(stderr, "[tj-tex] dir=%s replace=%d dump=%d\n",
++                s_tj_tex_ov.dir, s_tj_tex_ov.replace_on, s_tj_tex_ov.dump_on);
++    }
++}
++
++static int tj_tex_ov_replace_enabled(void)
++{
++    if (!s_tj_tex_ov.inited) tj_tex_ov_init();
++    return s_tj_tex_ov.replace_on;
++}
++
++static int tj_tex_ov_dump_enabled(void)
++{
++    if (!s_tj_tex_ov.inited) tj_tex_ov_init();
++    return s_tj_tex_ov.dump_on;
++}
++
++static int tj_tex_ov_cache_seen(uint64_t* table, uint64_t h)
++{
++    if (!h) return 1;
++    uint32_t idx = (uint32_t)(h ^ (h >> 32)) & (TJ_TEX_CACHE_CAP - 1u);
++    for (uint32_t step = 0; step < 8u; ++step) {
++        uint64_t v = table[(idx + step) & (TJ_TEX_CACHE_CAP - 1u)];
++        if (v == h) return 1;
++        if (v == 0) return 0;
++    }
++    return 0;
++}
++
++static void tj_tex_ov_cache_insert(uint64_t* table, uint64_t h)
++{
++    if (!h) return;
++    uint32_t idx = (uint32_t)(h ^ (h >> 32)) & (TJ_TEX_CACHE_CAP - 1u);
++    for (uint32_t step = 0; step < 8u; ++step) {
++        uint32_t s = (idx + step) & (TJ_TEX_CACHE_CAP - 1u);
++        if (table[s] == h || table[s] == 0) { table[s] = h; return; }
++    }
++    table[idx] = h;
++}
++
++static int tj_tex_ov_dxgi_block_info(DXGI_FORMAT fmt, uint32_t* blk_w, uint32_t* blk_bytes)
++{
++    switch (fmt) {
++    case DXGI_FORMAT_BC1_UNORM:
++    case DXGI_FORMAT_BC1_UNORM_SRGB:
++        *blk_w = 4u; *blk_bytes = 8u; return 1;
++    case DXGI_FORMAT_BC2_UNORM:
++    case DXGI_FORMAT_BC2_UNORM_SRGB:
++    case DXGI_FORMAT_BC3_UNORM:
++    case DXGI_FORMAT_BC3_UNORM_SRGB:
++    case DXGI_FORMAT_BC7_UNORM:
++    case DXGI_FORMAT_BC7_UNORM_SRGB:
++        *blk_w = 4u; *blk_bytes = 16u; return 1;
++    case DXGI_FORMAT_R8G8B8A8_UNORM:
++    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
++    case DXGI_FORMAT_B8G8R8A8_UNORM:
++    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
++        *blk_w = 1u; *blk_bytes = 4u; return 1;
++    case DXGI_FORMAT_R8_UNORM:
++        *blk_w = 1u; *blk_bytes = 1u; return 1;
++    default:
++        return 0;
++    }
++}
++
++typedef struct {
++    uint32_t    w, h, mips;
++    DXGI_FORMAT dxgi;
++    uint32_t    row_bytes[TJ_TEX_MAX_MIPS];
++    uint32_t    rows[TJ_TEX_MAX_MIPS];
++    size_t      offset[TJ_TEX_MAX_MIPS];
++    uint8_t*    buf;
++    int         swap_rb;
++} TjDdsImage;
++
++static void tj_tex_ov_free_dds(TjDdsImage* img)
++{
++    if (img && img->buf) { free(img->buf); img->buf = NULL; }
++}
++
++static int tj_tex_ov_load_dds(uint64_t hash, TjDdsImage* out)
++{
++    memset(out, 0, sizeof(*out));
++    if (!tj_tex_ov_replace_enabled() || !hash) return 0;
++    if (tj_tex_ov_cache_seen(s_tj_tex_ov.miss_hash, hash)) return 0;
++
++    char path[MAX_PATH];
++    snprintf(path, sizeof(path), "%s\\replace\\%016llx.dds",
++             s_tj_tex_ov.dir, (unsigned long long)hash);
++    FILE* f = fopen(path, "rb");
++    if (!f) {
++        tj_tex_ov_cache_insert(s_tj_tex_ov.miss_hash, hash);
++        return 0;
++    }
++    fseek(f, 0, SEEK_END);
++    long fsz = ftell(f);
++    fseek(f, 0, SEEK_SET);
++    if (fsz < (long)(4 + sizeof(TjDdsHeader)) || fsz > 128L * 1024L * 1024L) {
++        fclose(f);
++        tj_tex_ov_cache_insert(s_tj_tex_ov.miss_hash, hash);
++        return 0;
++    }
++    uint8_t* raw = (uint8_t*)malloc((size_t)fsz);
++    if (!raw || fread(raw, 1, (size_t)fsz, f) != (size_t)fsz) {
++        fclose(f);
++        free(raw);
++        return 0;
++    }
++    fclose(f);
++
++    uint32_t magic = 0;
++    memcpy(&magic, raw, 4);
++    if (magic != TJ_TEX_DDS_MAGIC) { free(raw); return 0; }
++    TjDdsHeader hdr;
++    memcpy(&hdr, raw + 4, sizeof(hdr));
++    if (hdr.dwSize != sizeof(TjDdsHeader) || !hdr.dwWidth || !hdr.dwHeight ||
++        hdr.dwWidth > 8192u || hdr.dwHeight > 8192u) {
++        free(raw);
++        return 0;
++    }
++
++    size_t data_off = 4 + sizeof(TjDdsHeader);
++    DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
++    int swap_rb = 0;
++    if ((hdr.ddspf.dwFlags & 0x4u) != 0) { /* DDPF_FOURCC */
++        if (hdr.ddspf.dwFourCC == TJ_TEX_FOURCC('D','X','T','1')) fmt = DXGI_FORMAT_BC1_UNORM;
++        else if (hdr.ddspf.dwFourCC == TJ_TEX_FOURCC('D','X','T','3')) fmt = DXGI_FORMAT_BC2_UNORM;
++        else if (hdr.ddspf.dwFourCC == TJ_TEX_FOURCC('D','X','T','5')) fmt = DXGI_FORMAT_BC3_UNORM;
++        else if (hdr.ddspf.dwFourCC == TJ_TEX_FOURCC('D','X','1','0')) {
++            if ((size_t)fsz < data_off + sizeof(TjDdsHeaderDx10)) { free(raw); return 0; }
++            TjDdsHeaderDx10 dx10;
++            memcpy(&dx10, raw + data_off, sizeof(dx10));
++            data_off += sizeof(TjDdsHeaderDx10);
++            fmt = (DXGI_FORMAT)dx10.dxgiFormat;
++            if (fmt == DXGI_FORMAT_B8G8R8A8_UNORM || fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
++                fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
++                swap_rb = 1;
++            }
++        }
++    } else if ((hdr.ddspf.dwFlags & 0x40u) != 0 && hdr.ddspf.dwRGBBitCount == 32u) { /* DDPF_RGB */
++        if (hdr.ddspf.dwRBitMask == 0x000000FFu) fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
++        else if (hdr.ddspf.dwRBitMask == 0x00FF0000u) { fmt = DXGI_FORMAT_R8G8B8A8_UNORM; swap_rb = 1; }
++    }
++
++    uint32_t blk_w = 0, blk_bytes = 0;
++    if (!tj_tex_ov_dxgi_block_info(fmt, &blk_w, &blk_bytes)) {
++        fprintf(stderr, "[tj-tex] unsupported DDS format %u in %s\n", (unsigned)fmt, path);
++        free(raw);
++        tj_tex_ov_cache_insert(s_tj_tex_ov.miss_hash, hash);
++        return 0;
++    }
++
++    uint32_t mips = hdr.dwMipMapCount ? hdr.dwMipMapCount : 1u;
++    if (mips > TJ_TEX_MAX_MIPS) mips = TJ_TEX_MAX_MIPS;
++
++    size_t cur = data_off;
++    uint32_t lw = hdr.dwWidth, lh = hdr.dwHeight;
++    uint32_t valid_mips = 0;
++    for (uint32_t m = 0; m < mips; ++m) {
++        uint32_t bw = (lw + blk_w - 1u) / blk_w;
++        uint32_t bh = (lh + blk_w - 1u) / blk_w;
++        uint32_t rb = bw * blk_bytes;
++        size_t bytes = (size_t)rb * bh;
++        if (cur + bytes > (size_t)fsz) break;
++        out->row_bytes[m] = rb;
++        out->rows[m] = bh;
++        out->offset[m] = cur;
++        cur += bytes;
++        ++valid_mips;
++        if (lw == 1u && lh == 1u) break;
++        lw = lw > 1u ? lw >> 1 : 1u;
++        lh = lh > 1u ? lh >> 1 : 1u;
++    }
++    if (!valid_mips) { free(raw); return 0; }
++
++    out->w = hdr.dwWidth;
++    out->h = hdr.dwHeight;
++    out->mips = valid_mips;
++    out->dxgi = fmt;
++    out->buf = raw;
++    out->swap_rb = swap_rb;
++    if (s_tj_tex_ov.loaded_count++ < 32u)
++        fprintf(stderr, "[tj-tex] replaced %016llx -> %ux%u mips=%u dxgi=%u\n",
++                (unsigned long long)hash, out->w, out->h, out->mips, (unsigned)out->dxgi);
++    return 1;
++}
++
++static void tj_tex_ov_dump_dds(uint64_t hash, uint32_t w, uint32_t h,
++                               uint32_t rsx_fmt, DXGI_FORMAT dxfmt,
++                               const uint8_t* mapped, uint32_t row_pitch)
++{
++    if (!tj_tex_ov_dump_enabled() || !hash || !mapped || w < 32u || h < 32u) return;
++    if (tj_tex_ov_cache_seen(s_tj_tex_ov.dump_hash, hash)) return;
++
++    uint32_t blk_w = 0, blk_bytes = 0;
++    if (!tj_tex_ov_dxgi_block_info(dxfmt, &blk_w, &blk_bytes)) return;
++    tj_tex_ov_cache_insert(s_tj_tex_ov.dump_hash, hash);
++
++    char path[MAX_PATH];
++    snprintf(path, sizeof(path), "%s\\dump\\%016llx_%ux%u_%02x.dds",
++             s_tj_tex_ov.dir, (unsigned long long)hash, w, h, rsx_fmt & 0xFFu);
++    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
++
++    FILE* f = fopen(path, "wb");
++    if (!f) return;
++
++    uint32_t magic = TJ_TEX_DDS_MAGIC;
++    TjDdsHeader hdr;
++    memset(&hdr, 0, sizeof(hdr));
++    hdr.dwSize = sizeof(hdr);
++    hdr.dwFlags = 0x1u | 0x2u | 0x4u | 0x1000u; /* CAPS | HEIGHT | WIDTH | PIXELFORMAT */
++    hdr.dwWidth = w;
++    hdr.dwHeight = h;
++    hdr.dwMipMapCount = 1u;
++    hdr.dwCaps = 0x1000u; /* DDSCAPS_TEXTURE */
++    hdr.ddspf.dwSize = sizeof(hdr.ddspf);
++
++    uint32_t bw = (w + blk_w - 1u) / blk_w;
++    uint32_t bh = (h + blk_w - 1u) / blk_w;
++    uint32_t tight_row = bw * blk_bytes;
++
++    int write_dx10 = 0;
++    if (dxfmt == DXGI_FORMAT_BC1_UNORM) {
++        hdr.dwFlags |= 0x80000u; hdr.dwPitchOrLinearSize = tight_row * bh;
++        hdr.ddspf.dwFlags = 0x4u; hdr.ddspf.dwFourCC = TJ_TEX_FOURCC('D','X','T','1');
++    } else if (dxfmt == DXGI_FORMAT_BC2_UNORM) {
++        hdr.dwFlags |= 0x80000u; hdr.dwPitchOrLinearSize = tight_row * bh;
++        hdr.ddspf.dwFlags = 0x4u; hdr.ddspf.dwFourCC = TJ_TEX_FOURCC('D','X','T','3');
++    } else if (dxfmt == DXGI_FORMAT_BC3_UNORM) {
++        hdr.dwFlags |= 0x80000u; hdr.dwPitchOrLinearSize = tight_row * bh;
++        hdr.ddspf.dwFlags = 0x4u; hdr.ddspf.dwFourCC = TJ_TEX_FOURCC('D','X','T','5');
++    } else if (dxfmt == DXGI_FORMAT_R8G8B8A8_UNORM) {
++        hdr.dwFlags |= 0x8u; hdr.dwPitchOrLinearSize = tight_row;
++        hdr.ddspf.dwFlags = 0x41u; /* DDPF_RGB | DDPF_ALPHAPIXELS */
++        hdr.ddspf.dwRGBBitCount = 32u;
++        hdr.ddspf.dwRBitMask = 0x000000FFu;
++        hdr.ddspf.dwGBitMask = 0x0000FF00u;
++        hdr.ddspf.dwBBitMask = 0x00FF0000u;
++        hdr.ddspf.dwABitMask = 0xFF000000u;
++    } else {
++        write_dx10 = 1;
++        hdr.dwFlags |= 0x80000u; hdr.dwPitchOrLinearSize = tight_row * bh;
++        hdr.ddspf.dwFlags = 0x4u; hdr.ddspf.dwFourCC = TJ_TEX_FOURCC('D','X','1','0');
++    }
++
++    fwrite(&magic, 4, 1, f);
++    fwrite(&hdr, sizeof(hdr), 1, f);
++    if (write_dx10) {
++        TjDdsHeaderDx10 dx10 = { (uint32_t)dxfmt, 3u /* TEXTURE2D */, 0u, 1u, 0u };
++        fwrite(&dx10, sizeof(dx10), 1, f);
++    }
++    for (uint32_t y = 0; y < bh; ++y)
++        fwrite(mapped + (size_t)y * row_pitch, 1, tight_row, f);
++    fclose(f);
++    if (s_tj_tex_ov.dumped_count++ < 32u)
++        fprintf(stderr, "[tj-tex] dumped %s\n", path);
++}
++#endif /* _WIN32 */
++#endif /* RSX_TEX_OVERRIDE_H */

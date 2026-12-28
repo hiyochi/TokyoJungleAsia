@@ -16,7 +16,7 @@ Keep `ps3recomp/` next to `tokyojungle/` by default, or point the build at anoth
 `-DPS3RECOMP_DIR=<dir>` to CMake, the `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` environment variables, or
 `tj_build_all.ps1 -Ps3Recomp <dir>` (which also passes `--runtime <dir>/runtime/spu` to `fuse_spu_loops.py`).
 
-## Full patch order (21 patches)
+## Full patch order (22 patches)
 
 Applied in this order on top of pinned `d7fff845aca42b5083791801a01d150f5f0ec18c` (parsed from
 `scripts/tj_build_all.ps1` `$Patches` by both `make_release.ps1` and CI):
@@ -42,6 +42,7 @@ Applied in this order on top of pinned `d7fff845aca42b5083791801a01d150f5f0ec18c
 19. `tj-output-resample.patch` (described below)
 20. `tj-ultrawide-output.patch` (described below)
 21. `tj-horplus.patch` (described below)
+22. `tj-hq-enhancements.patch` (described below)
 
 Main areas (137 files):
 
@@ -257,3 +258,35 @@ engine. The standard build script runs these steps when the patch changes.
   16:9 area. Movies may stretch. Other culling paths have not been verified.
   See `docs/TESTING.md` for the camera pan check and
   `tests/test_horplus.py`.
+
+## `tj-hq-enhancements.patch`
+
+22nd patch (applied after `tj-horplus.patch`). Adds opt-in image-quality enhancements across
+`libs/video/rsx_d3d12_backend.c`, `libs/input/cellPad.c`, and the new header
+`libs/video/rsx_tex_override.h` (paired with `postfx_ps` in `third_party/fsr1/tj_fsr1_wrap.h`):
+
+- **Forced anisotropic filtering (`TJ_ANISO` / ini `[video] aniso`, `0` or `2..16`)**: raises
+  `MaxAnisotropy` and selects `D3D12_FILTER_ANISOTROPIC` on non-comparison linear fragment samplers.
+- **Mipmap LOD bias (`TJ_LOD_BIAS` / ini `[video] lod_bias`, float in `[-2, 2]` or `auto`)**:
+  `auto` applies `-0.5 * log2(scale)` when `TJ_RENDER_SCALE > 1`.
+- **SMAA Ultra (`TJ_SMAA_ULTRA=1` or `TJ_SMAA_PRESET=ultra` / ini `[game] smaa_ultra=1`)**:
+  switches `SMAA.hlsl` from `SMAA_PRESET_HIGH` to `SMAA_PRESET_ULTRA`.
+- **Standalone RCAS & color grade (`postfx_ps`, separate `post_mid` target)**: F1 options
+  `Extra sharp` (`TJ_POST_SHARP` / `[game] post_sharp`, `0..100`) and `Color grade`
+  (`TJ_COLOR_GRADE` / `[game] color_grade`: `0` Off, `1` Vivid, `2` Crisp, `3` Custom via
+  `TJ_COLOR_CONTRAST` / `TJ_COLOR_SAT` / `TJ_COLOR_GAMMA` / `TJ_COLOR_VIBRANCE` / `TJ_COLOR_LIFT` / `TJ_COLOR_GAIN`).
+  Skipped with zero GPU cost when neutral.
+- **Shadow map scaling (`TJ_SHADOW_SCALE` / ini `[video] shadow_scale`, `1`, `2`, `4`)**:
+  scales the 1024×1024 shadow zeta independently of `TJ_RENDER_SCALE` (with `rs_zeta_identity_scale`,
+  `rs_record_raster_scale` and `rs_bound_raster_scale` updated accordingly).
+- **Safe offscreen RT scaling (`TJ_OFFRT_SCALE` / ini `[video] offrt_scale`, `1..3`)**:
+  scales eligible `RGBA8` / `RGBA16F` offscreen RTs (`logical_w >= 320`, `logical_h >= 180`),
+  excluding packed views (`r->scale > 1`).
+- **10-bit swap chain (`TJ_BACKBUFFER_10BIT=1` / ini `[video] backbuffer_10bit=1`)**:
+  requests `DXGI_FORMAT_R10G10B10A2_UNORM` for the swap chain and back-buffer-targeting PSOs
+  (with automatic fallback to `R8G8B8A8_UNORM`).
+- **Runtime texture dump & DDS replacement (`libs/video/rsx_tex_override.h`)**:
+  `TJ_TEX_DUMP=1` / `[video] tex_dump=1`, `TJ_TEX_REPLACE=1` / `[video] tex_replace=1`,
+  `TJ_TEX_DIR=<dir>` / `[video] tex_dir=<dir>` (default `textures`). Supports `DXT1`/`DXT3`/`DXT5`,
+  `RGBA8`, `BGRA8` (swapped to `RGBA8`), and `DX10` headers (`BC1`/`BC2`/`BC3`/`BC7`/`RGBA8`)
+  with arbitrary upscaled dimensions and mip chains.

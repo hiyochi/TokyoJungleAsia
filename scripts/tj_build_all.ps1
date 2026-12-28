@@ -1,4 +1,4 @@
-# Tokyo Jungle Recomp -- full automatic build. TokyoJungle.exe (the launcher) downloads
+﻿# Tokyo Jungle Recomp -- full automatic build. TokyoJungle.exe (the launcher) downloads
 # this repository at its own commit into .build\tokyojungle and runs this script from there.
 #
 # Needs only, in -Root:
@@ -419,7 +419,7 @@ $Patches = @('ps3recomp-tokyojungle-2026-10-17.patch', 'tj-build-fixes.patch', '
              'tj-options.patch', 'tj-smaa.patch', 'tj-quit.patch', 'tj-edat-file.patch',
              'tj-pad-sony.patch', 'tj-xbox-prompts.patch', 'tj-skip-intro.patch', 'tj-asia.patch',
              'tj-ce-imports.patch', 'tj-fsr1.patch', 'tj-overlay-zh.patch', 'tj-output-resample.patch',
-             'tj-ultrawide-output.patch', 'tj-horplus.patch')
+             'tj-ultrawide-output.patch', 'tj-horplus.patch', 'tj-hq-enhancements.patch')
 $PatchStamp = ($Patches | ForEach-Object {
     (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Repo "patches\ps3recomp\$_")).Hash
 }) -join ' '

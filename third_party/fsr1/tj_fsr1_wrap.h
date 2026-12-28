@@ -64,6 +64,29 @@ static const char tj_fsr1_post_hlsl[] =
     "  float3 c01 = tj_tex.SampleLevel(tj_smp, float2(ax, by) / sz, 0).rgb;\n"
     "  float3 c11 = tj_tex.SampleLevel(tj_smp, float2(bx, by) / sz, 0).rgb;\n"
     "  float3 col = c00 * (wxa * wya) + c10 * (wxb * wya) + c01 * (wxa * wyb) + c11 * (wxb * wyb);\n"
+    "  return float4(saturate(col), 1.0); }\n"
+    /* Lightweight standalone post-FX pass (color grade / vibrance / de-haze / gamma).
+     * Reuses TjFsrC: c0 = asfloat(contrast, saturation, gamma, vibrance),
+     * c1 = asfloat(lift_de_haze, gain, 0, 0). Neutral defaults skip this pass. */
+    "float4 postfx_ps(TjFsrV i) : SV_TARGET {\n"
+    "  uint tw, th; tj_tex.GetDimensions(tw, th);\n"
+    "  float2 uv = (i.pos.xy) / float2(max(tw, 1u), max(th, 1u));\n"
+    "  float3 col = tj_tex.SampleLevel(tj_smp, i.uv, 0).rgb;\n"
+    "  float contrast = asfloat(c0.x);\n"
+    "  float sat      = asfloat(c0.y);\n"
+    "  float gamma_v  = asfloat(c0.z);\n"
+    "  float vibrance = asfloat(c0.w);\n"
+    "  float lift     = asfloat(c1.x);\n"
+    "  float gain     = asfloat(c1.y);\n"
+    "  col = max(col - lift, 0.0) * gain;\n"
+    "  col = (col - 0.5) * contrast + 0.5;\n"
+    "  float luma = dot(saturate(col), float3(0.2126, 0.7152, 0.0722));\n"
+    "  float max_c = max(col.r, max(col.g, col.b));\n"
+    "  float min_c = min(col.r, min(col.g, col.b));\n"
+    "  float cur_s = max_c - min_c;\n"
+    "  float vib_w = vibrance * (1.0 - saturate(cur_s * 1.5));\n"
+    "  col = lerp(luma.xxx, col, max(sat + vib_w, 0.0));\n"
+    "  col = pow(saturate(col), max(gamma_v, 0.1));\n"
     "  return float4(saturate(col), 1.0); }\n";
 
 #endif /* TJ_FSR1_WRAP_H */
