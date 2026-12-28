@@ -1,6 +1,6 @@
 # Tokyo Jungle Recomp __VERSION__（亚洲版支持 Fork）
 
-本版本来自 Fork **hiyochi/TokyoJungleAsia**（基线：上游 `sumeriangod/TokyoJungleRecomp` + `ps3recomp`，当前共 **22 个补丁**），在保留美版（`NPUA80523`）与欧版（`NPEA00275`）支持的基础上，新增亚洲版支持、画质与超宽屏增强、原生启动器升级、Recomp Achievements 接入以及 `ps3recomp-ce` 独立修复。
+本版本来自 Fork **hiyochi/TokyoJungleAsia**（基线：上游 `sumeriangod/TokyoJungleRecomp` + `ps3recomp`，当前共 **24 个补丁**），在保留美版（`NPUA80523`）与欧版（`NPEA00275`）支持的基础上，新增亚洲版支持、画质与超宽屏增强、原生启动器升级、F3 作弊菜单、Recomp Achievements 接入以及 `ps3recomp-ce` 独立修复。
 
 ## 相比上游的主要变更
 
@@ -11,6 +11,7 @@
 - **启动器与游戏内菜单升级**：
   - 支持直接选择或自动发现 `.iso` 光盘镜像（内置 `extract_iso.py` 自动解包到 `gamedata\`）。
   - 启动器与游戏内 F1/F2 菜单支持**简体中文 / 英文双语**（简体中文 Windows 默认中文，`ui_lang=en` 可切回英文）。
+  - **F3 独立作弊菜单**（第 24 个补丁 `tj-cheat-menu.patch` + `post_lift.py` 帧内移速钩子，中英双语）：无限生命、永不饥饿、无限体力、**移动速度（1x–2x，`0.1x` 步进，仅玩家角色、走碰撞不穿墙、不影响 NPC 与音频）**、强力攻击、零毒性，以及“立即补满生命与饱食”动作；所有作弊仅本次运行有效、退出自动重置，不写配置或存档。
   - 主界面新增 **画质增强…** 弹窗（集中管理上述 10 项参数，支持方向键、恢复默认、取消回滚）。
   - 内置实时日志查看器（自动刷新，取代外部记事本）；从启动器启动游戏时隐藏控制台窗口。
   - 独立解压包支持检查更新与 SHA-256 校验一键自升级（RecompLauncher 托管安装自动交给 RecompLauncher 管理）。
@@ -57,6 +58,7 @@ __SHA256__  __ZIP_NAME__
 - 已在 Windows 11 上对 `BCAS20233` v1.00（含文件名标注为 `NPHA80203.iso` 的亚版重打包盘）验证：启动到标题、开场 CG 繁中字幕、`○` 确认进入 Survival、生存模式 3D 实机约 60 FPS、繁中与韩文任务文字渲染、首次存档原子写入及干净退出。
 - 已在亚洲版生存模式教程验证 Hor+（3440×1440 与 5120×1440），开场镜头平移时小狗越过原 16:9 边界后仍可见；其他关卡尚未全面验证。
 - 已实机验证全套高画质增强组合（相对路径 `gamedata\NPHA80203`、`scale=2`、`output_res=monitor`、`aniso=16`、`lod_bias=auto`、`shadow_scale=2`、`backbuffer_10bit=1`、`smaa_ultra=1`、`post_sharp=25`、`color_grade=1`），稳定 60.00 FPS、无 D3D12 错误并干净退出；`offrt_scale=2` 与 `tex_dump` / `tex_replace` 实机交互及长时间生存局仍待进一步验证。
+- 已实机验证 F3 作弊菜单及作弊效果：无限生命、零毒性、永不饥饿标志位与 1x / 1.5x / 2x 移动速度倍率均按预期生效，菜单正常开关且游戏干净退出。
 - 剧情模式通关和 v1.01 更新版未做测试。
 
 ---
