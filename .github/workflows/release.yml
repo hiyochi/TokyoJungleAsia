@@ -60,8 +60,8 @@ jobs:
     env:
       # Shared zig global cache: mingw/libc/compiler_rt are built once and reused across the
       # C harness, launcher and verify steps, and restored from actions/cache on later runs.
-      # Keep under runner.temp (no ".." segments — actions/cache rejects relative pathing).
-      ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}\tj-zig-global-cache
+      # Inside workspace .build (gitignored, no ".." segments, and no runner context in job env).
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}\.build\tj-zig-global-cache
 
     steps:
       - name: Checkout
