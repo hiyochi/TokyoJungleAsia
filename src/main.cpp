@@ -2644,6 +2644,15 @@ static void tj_npOffline(ppu_context* ctx)
     ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)kNpOffline;
 }
 
+static void tj_npScoreRecordScoreAsync(ppu_context* ctx)
+{
+    /* sceNpScoreRecordScoreAsync(ctx, transaction, board id, score, ...).
+     * The Sony service stays offline, while Recomp Achievements receives the
+     * completed game score through its own leaderboard channel. */
+    tj_achievements_record_score((uint32_t)ctx->gpr[5], (int64_t)ctx->gpr[6]);
+    tj_npOffline(ctx);
+}
+
 static void tj_npPollOffline(ppu_context* ctx)
 {
     constexpr uint32_t kNpOffline = 0x8002AA0Cu;
@@ -3246,7 +3255,7 @@ int main(int argc, char* argv[])
     ps3_hle_register_ctx(0xA7A090E5u, "sceNpScorePollAsync", tj_npPollOffline);
     ps3_hle_register_ctx(0x3DB7914Du, "sceNpScoreGetRankingByNpIdAsync", tj_npOffline);
     ps3_hle_register_ctx(0x21206642u, "sceNpScoreGetRankingByRangeAsync", tj_npOffline);
-    ps3_hle_register_ctx(0xF0B1E399u, "sceNpScoreRecordScoreAsync", tj_npOffline);
+    ps3_hle_register_ctx(0xF0B1E399u, "sceNpScoreRecordScoreAsync", tj_npScoreRecordScoreAsync);
     ps3_hle_register_ctx(0xEE5B20D9u, "sceNpScoreAbortTransaction",
                          tj_npLifecycleOk);
 

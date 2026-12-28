@@ -172,6 +172,20 @@ inline bool parse_sfm(std::string_view xml,
     return !meta.empty() || !texts.empty();
 }
 
+/* Extract <title-name> / <title-detail> from an SFM XML segment (empty when absent). */
+inline void parse_sfm_set_title(std::string_view xml, std::string& title_name, std::string& title_detail) {
+    const size_t tn_a = xml.find("<title-name>");
+    if (tn_a != std::string_view::npos) {
+        const size_t tn_b = xml.find("</title-name>", tn_a);
+        if (tn_b != std::string_view::npos) title_name = decode_text(xml.substr(tn_a + 12, tn_b - (tn_a + 12)));
+    }
+    const size_t td_a = xml.find("<title-detail>");
+    if (td_a != std::string_view::npos) {
+        const size_t td_b = xml.find("</title-detail>", td_a);
+        if (td_b != std::string_view::npos) title_detail = decode_text(xml.substr(td_a + 14, td_b - (td_a + 14)));
+    }
+}
+
 /* Parse TRP segment table and collect SFM XML payloads (views into data). */
 inline bool parse_sfm_segments(const uint8_t* data, size_t size,
                                std::map<std::string, std::string_view>& out) {
@@ -207,9 +221,12 @@ inline bool parse_sfm_segments(const uint8_t* data, size_t size,
 }
 
 /* Load the ordered trophy list with strings for lang_code (Sony language index). */
-inline bool load_trophies(const uint8_t* data, size_t size, int lang_code,
-                          std::vector<Trophy>& out) {
+inline bool load_trophies_ex(const uint8_t* data, size_t size, int lang_code,
+                             std::vector<Trophy>& out,
+                             std::string* set_title = nullptr, std::string* set_detail = nullptr) {
     out.clear();
+    if (set_title) set_title->clear();
+    if (set_detail) set_detail->clear();
     std::map<std::string, std::string_view> segs;
     if (!parse_sfm_segments(data, size, segs)) return false;
 
@@ -234,6 +251,13 @@ inline bool load_trophies(const uint8_t* data, size_t size, int lang_code,
     auto it_loc = segs.find(key);
     if (it_loc != segs.end()) parse_sfm(it_loc->second, loc_meta, loc_texts);
     /* TROP_01 is also English when lang_code = 1; TROP.SFM covers fallbacks. */
+    std::string st, sd, ent, end;
+    if (it_en != segs.end()) parse_sfm_set_title(it_en->second, st, sd);
+    if (it_loc != segs.end()) parse_sfm_set_title(it_loc->second, ent, end);
+    if (!ent.empty()) st = ent;
+    if (!end.empty()) sd = end;
+    if (set_title) *set_title = st;
+    if (set_detail) *set_detail = sd;
 
     for (const auto& m : conf_meta) {
         Trophy t;
@@ -252,6 +276,11 @@ inline bool load_trophies(const uint8_t* data, size_t size, int lang_code,
         out.push_back(std::move(t));
     }
     return !out.empty();
+}
+
+inline bool load_trophies(const uint8_t* data, size_t size, int lang_code,
+                          std::vector<Trophy>& out) {
+    return load_trophies_ex(data, size, lang_code, out, nullptr, nullptr);
 }
 
 /* PS3 native list mapping: trophy grade -> native_list gamerscore argument chosen so

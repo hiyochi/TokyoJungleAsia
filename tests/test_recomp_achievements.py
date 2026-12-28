@@ -60,9 +60,17 @@ HARNESS_CPP = r"""
 #include <string>
 #include <vector>
 
+extern "C" uint8_t* vm_base = nullptr;
+static uint8_t* s_vm_alloc = nullptr;
+
 /* Stubs for ps3recomp HLE originals and registry (link bridge + real rl_achievements SDK). */
 static void (*s_unlock_hook)(ppu_context*) = nullptr;
 static void (*s_reg_hook)(ppu_context*) = nullptr;
+static void (*s_create_hook)(ppu_context*) = nullptr;
+static void (*s_gameinfo_hook)(ppu_context*) = nullptr;
+static void (*s_info_hook)(ppu_context*) = nullptr;
+static void (*s_state_hook)(ppu_context*) = nullptr;
+static void (*s_prog_hook)(ppu_context*) = nullptr;
 static int g_orig_unlock_calls = 0;
 static int g_unexpected_ptr_arg = 0;
 static uint32_t g_expected_plat_ea = 0x11223344u;
@@ -70,11 +78,24 @@ static uint32_t g_expected_plat_ea = 0x11223344u;
 extern "C" void ps3_hle_register_ctx(uint32_t nid, const char*, void (*fn)(ppu_context*)) {
     if (nid == 0x8CEEDD21u) s_unlock_hook = fn;
     else if (nid == 0x1197B52Cu) s_reg_hook = fn;
+    else if (nid == 0xE3BF9A28u) s_create_hook = fn;
+    else if (nid == 0x49D18217u) s_gameinfo_hook = fn;
+    else if (nid == 0xFCE6D30Au) s_info_hook = fn;
+    else if (nid == 0xB3AC3478u) s_state_hook = fn;
+    else if (nid == 0x079F0E87u) s_prog_hook = fn;
+}
+
+static uint32_t rd_be32(const uint8_t* p) {
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+}
+static uint64_t rd_be64(const uint8_t* p) {
+    return (uint64_t(rd_be32(p)) << 32) | rd_be32(p + 4);
 }
 
 extern "C" s32 sceNpTrophyUnlockTrophy(s32 context, s32 handle, s32 trophyId, s32* platinumId) {
     g_orig_unlock_calls++;
-    if (trophyId == 12 && (uintptr_t)platinumId != (uintptr_t)g_expected_plat_ea) g_unexpected_ptr_arg = 1;
+    if (trophyId == 12 && g_expected_plat_ea && (uintptr_t)platinumId != (uintptr_t)g_expected_plat_ea)
+        g_unexpected_ptr_arg = 1;
     (void)context; (void)handle;
     if (trophyId == 77) return 0x8055160A;   /* ALREADY_UNLOCKED */
     return CELL_OK;
@@ -83,6 +104,14 @@ extern "C" s32 sceNpTrophyRegisterContext(s32 context, s32 handle, u32 statusCb,
     (void)context; (void)handle; (void)statusCb; (void)arg; (void)options;
     return CELL_OK;
 }
+extern "C" s32 sceNpTrophyCreateContext(s32* context, const void* commId, const void* commSign, u64 options) {
+    (void)commId; (void)commSign; (void)options;
+    /* Mimic ps3recomp GUEST_PTR: pointer value holds guest EA, writes BE32 handle 0. */
+    uint8_t* p = vm_base + (uint32_t)(uintptr_t)context;
+    p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 0;
+    return CELL_OK;
+}
+extern "C" s32 sceNpTrophyGetTrophyInfo(s32, s32, s32, void*, void*) { return CELL_OK; }
 
 static int test_trp_parser(const char* trp_path) {
     std::vector<uint8_t> data;
@@ -147,6 +176,107 @@ int main(int argc, char** argv) {
         if (rl_ach_connected()) return 3;
         tj_achievements_shutdown();
         printf("standalone no-op bridge test OK\n");
+        return 0;
+    }
+
+    if (mode == "query_hle") {
+        s_vm_alloc = (uint8_t*)calloc(1, 8 * 1024 * 1024);
+        vm_base = s_vm_alloc;
+        const char* game_root = argc > 2 ? argv[2] : "";
+        const char* tdir = argc > 3 ? argv[3] : "";
+        _putenv_s("PS3_VFS_ROOT", game_root);
+        _putenv_s("TJ_TROPHY_DIR", tdir);
+        _putenv_s("TJ_SYSTEM_LANGUAGE", "10");
+        _putenv_s("RL_SESSION", "");
+        _putenv_s("RL_ACH_TEST", "");
+
+        tj_achievements_register_hle();
+        tj_achievements_init();
+        if (!s_create_hook || !s_reg_hook || !s_unlock_hook || !s_gameinfo_hook ||
+            !s_info_hook || !s_state_hook || !s_prog_hook) {
+            printf("missing registered hooks\n"); return 1;
+        }
+
+        memcpy(s_vm_alloc + 0x1000, "NPWR01344", 10);
+        ppu_context c{};
+        c.gpr[3] = 0x2000; c.gpr[4] = 0x1000;
+        s_create_hook(&c);
+        if ((int32_t)c.gpr[3] != CELL_OK || rd_be32(s_vm_alloc + 0x2000) != 0) return 2;
+
+        ppu_context r{};
+        r.gpr[3] = 0; r.gpr[4] = 0;
+        s_reg_hook(&r);
+        if ((int32_t)r.gpr[3] != CELL_OK) return 3;
+
+        /* 1. GameInfo before any unlock in this test (pre-seeded JSON has trophy 4 = Bronze). */
+        memset(s_vm_alloc + 0x10000, 0xAA, 0x3000);
+        ppu_context gi{};
+        gi.gpr[3] = 0; gi.gpr[5] = 0x10000; gi.gpr[6] = 0x20000;
+        s_gameinfo_hook(&gi);
+        if ((int32_t)gi.gpr[3] != CELL_OK) return 4;
+        uint8_t* gd = s_vm_alloc + 0x10000;
+        if (rd_be32(gd) != 13 || rd_be32(gd + 4) != 0 || rd_be32(gd + 8) != 1 ||
+            rd_be32(gd + 12) != 3 || rd_be32(gd + 16) != 9) {
+            printf("game counts wrong: %u %u %u %u %u\n", rd_be32(gd), rd_be32(gd+4), rd_be32(gd+8), rd_be32(gd+12), rd_be32(gd+16));
+            return 5;
+        }
+        if (strcmp((const char*)(gd + 20), "TOKYO JUNGLE") != 0) { printf("title: %s\n", gd + 20); return 6; }
+        uint8_t* gdata = s_vm_alloc + 0x20000;
+        if (rd_be32(gdata) != 1 || rd_be32(gdata + 8) != 0 || rd_be32(gdata + 16) != 1) {
+            printf("unlocked counts wrong\n"); return 7;
+        }
+
+        /* 2. TrophyInfo for id 0 (Gold): locked data first, guard byte past 1164 bytes intact. */
+        memset(s_vm_alloc + 0x30000, 0xAA, 0x1200);
+        ppu_context ti{};
+        ti.gpr[3] = 0; ti.gpr[5] = 0; ti.gpr[6] = 0x30000; ti.gpr[7] = 0x31000;
+        s_info_hook(&ti);
+        if ((int32_t)ti.gpr[3] != CELL_OK) return 8;
+        uint8_t* td = s_vm_alloc + 0x30000;
+        if (rd_be32(td) != 0 || rd_be32(td + 4) != 2) { printf("trophy0 id/grade BE wrong\n"); return 9; }
+        if (strcmp((const char*)(td + 8), "叢林之王") != 0) { printf("trophy0 name: %s\n", td + 8); return 10; }
+        if (td[1160] != 0 || td[1164] != 0xAA || td[1165] != 0xAA) { printf("guard byte overwritten!\n"); return 11; }
+        uint8_t* tdat = s_vm_alloc + 0x31000;
+        if (tdat[12] != 0 || rd_be64(tdat) != 0 || rd_be32(tdat + 8) != 0) return 12;
+
+        /* 3. Live unlock of trophy 0 via hook -> query shows unlocked and non-zero BE timestamp. */
+        ppu_context u0{};
+        u0.gpr[3] = 0; u0.gpr[5] = 0;
+        s_unlock_hook(&u0);
+        s_info_hook(&ti);
+        if (tdat[12] != 1 || rd_be64(tdat) == 0) { printf("trophy0 data after unlock wrong\n"); return 13; }
+
+        /* 4. UnlockState flags (bits 4 and 0 in BE32 word 0, word 1 == 0, count 13). */
+        ppu_context us{};
+        us.gpr[3] = 0; us.gpr[5] = 0x40000; us.gpr[6] = 0x41000;
+        s_state_hook(&us);
+        if ((int32_t)us.gpr[3] != CELL_OK) return 14;
+        if (rd_be32(s_vm_alloc + 0x40000) != ((1u << 4) | 1u) || rd_be32(s_vm_alloc + 0x40004) != 0 ||
+            rd_be32(s_vm_alloc + 0x41000) != 13) { printf("flag bits/count wrong\n"); return 15; }
+
+        /* 5. Progress = 2 * 100 / 13 = 15. */
+        ppu_context pg{};
+        pg.gpr[3] = 0; pg.gpr[5] = 0x42000;
+        s_prog_hook(&pg);
+        if (rd_be32(s_vm_alloc + 0x42000) != 15) { printf("progress pct wrong: %u\n", rd_be32(s_vm_alloc + 0x42000)); return 16; }
+
+        /* 6. Error paths never dereference null/out-of-range guest pointers. */
+        ppu_context bad{};
+        bad.gpr[3] = 99; bad.gpr[5] = 0x30000;
+        s_prog_hook(&bad);
+        if ((uint32_t)bad.gpr[3] != 0x80551607u) return 17;
+        ppu_context bad_id{};
+        bad_id.gpr[3] = 0; bad_id.gpr[5] = 500; bad_id.gpr[6] = 0x30000;
+        s_info_hook(&bad_id);
+        if ((uint32_t)bad_id.gpr[3] != 0x80551603u) return 18;
+        ppu_context nullp{};
+        nullp.gpr[3] = 0; nullp.gpr[5] = 0;
+        s_prog_hook(&nullp);
+        if ((uint32_t)nullp.gpr[3] != 0x80551603u) return 19;
+
+        tj_achievements_shutdown();
+        free(s_vm_alloc); vm_base = nullptr;
+        printf("trophy query HLE ABI tests OK\n");
         return 0;
     }
 
@@ -380,6 +510,19 @@ class RecompAchievementsTest(unittest.TestCase):
         p = subprocess.run([str(self.exe), "standalone"], capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("standalone no-op bridge test OK", p.stdout)
+
+    def test_05_trophy_query_hle_sony_abi(self):
+        trp_dir = ROOT / "gamedata" / "NPHA80203"
+        if not (trp_dir / "TROPDIR" / "NPWR01344_00" / "TROPHY.TRP").is_file():
+            self.skipTest("TROPHY.TRP not present locally")
+        tdir = self.tmp_root / "trophies_query_hle"
+        tdir.mkdir(parents=True, exist_ok=True)
+        (tdir / "NPWR01344.json").write_text(
+            '{\n  "trophies": [\n    { "id": 4, "timestamp": 1700000000 }\n  ]\n}\n', encoding="utf-8")
+        p = subprocess.run([str(self.exe), "query_hle", str(trp_dir), str(tdir)],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("trophy query HLE ABI tests OK", p.stdout)
 
     def test_04_live_session_named_pipe_protocol(self):
         name = f"TjAchTest-{os.getpid()}"

@@ -280,6 +280,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 - **不在 RecompLauncher 下启动时零影响**：只有当环境变量 `RL_SESSION`（由 RecompLauncher 自动传给子进程）或 `RL_ACH_TEST`（官方本地测试模式）非空时才初始化库和工作线程；普通双击 `TokyoJungle.exe` 或直接跑 `tokyojungle.exe` 时**不建线程、不连管道、不写任何成就文件**。
 - **线上列表（`tools/achievements/ps3-native-list.json`）**：仓库附带由 `scripts/gen_achievement_list.py` 从 `TROPHY.TRP` 生成的官方 SPEC 格式 PS3 原生列表（`format:1, source:"native", console:"ps3"`）：铜=5、银=10、金=25 分，剧情真结局（id 1）标 `type:"win"`（Beaten 条件），需要在线排行的 `World Debut`（id 10，本离线移植无法达成）标 `bonus:true`，确保 **Mastered 可在纯离线完成**。本 Fork 在 recomplauncher.com 上架后，仓库所有者可在 Developer Hub 的 List Builder 中上传此列表（上传前把 `game` 字段改成商店分配的实际游戏 id）。未上架前也可直接使用运行时 `native_list`（解锁、弹窗、本地记录照常工作，只是线上列表的 `win`/`bonus` 标记与 Beaten 判定以上传后为准）。
 - **本地测试**：无 RecompLauncher 时设 `RL_ACH_TEST=<列表json路径>`（和可选 `RL_ACH_TEST_LOG=<日志路径>`）即进入官方 Test Mode，解锁事件写入日志；`tests/test_recomp_achievements.py` 覆盖 TRP 解析、链接真实官方库的命名管道协议测试和列表 JSON 校验。**尚未在真实 RecompLauncher 客户端会话/线上服务器中实测**（本 Fork 尚未上架商店）。
+- **Rich Presence 与排行榜**：连接 RecompLauncher 后显示 `Playing Tokyo Jungle`，提交游戏原生 `sceNpScoreRecordScoreAsync` 时短暂更新状态并把游戏提供的排行榜 ID 与分数交给 Recomp Achievements。Sony 在线服务仍按离线结果返回；排行榜显示和提交需要在 RecompLauncher 的游戏列表中配置对应的 event leaderboard。当前尚未在真实会话中验证分数提交。
 
 | 动作 | 键盘 | 手柄 |
 |------|------|------|
