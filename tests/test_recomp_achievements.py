@@ -295,6 +295,13 @@ int main(int argc, char** argv) {
         /* Let worker thread send queued hello/native_list/earlier. */
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
 
+        /* Rich Presence scene updates and event leaderboard score are queued
+         * from the game thread and serialized by the achievements worker. */
+        tj_achievements_scene(30);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        tj_achievements_record_score(7, 1234567890);
+        tj_achievements_scene(300);
+
         /* 2. Live unlock of trophy 12 -> native id 12 (live, no earlier). */
         ppu_context u1{};
         u1.gpr[3] = 0; u1.gpr[4] = 1; u1.gpr[5] = 12; u1.gpr[6] = g_expected_plat_ea;
@@ -587,6 +594,12 @@ class RecompAchievementsTest(unittest.TestCase):
                         "trophy id 0 (Gold) must be reported, not filtered as platinum")
         self.assertFalse(any(m.get("id") == 77 for m in natives),
                          "ALREADY_UNLOCKED return from runtime must not emit a duplicate unlock")
+
+        presences = [m.get("text") for m in pipe.messages if m["t"] == "presence"]
+        self.assertIn("At the Tokyo Jungle main menu", presences)
+        self.assertIn("Viewing run results", presences)
+        boards = [m for m in pipe.messages if m["t"] == "lboard"]
+        self.assertTrue(any(m.get("id") == 7 and m.get("value") == 1234567890 for m in boards), boards)
 
 
 if __name__ == "__main__":

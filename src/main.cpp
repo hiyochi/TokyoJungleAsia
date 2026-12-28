@@ -2646,10 +2646,9 @@ static void tj_npOffline(ppu_context* ctx)
 
 static void tj_npScoreRecordScoreAsync(ppu_context* ctx)
 {
-    /* sceNpScoreRecordScoreAsync(ctx, transaction, board id, score, ...).
-     * The Sony service stays offline, while Recomp Achievements receives the
-     * completed game score through its own leaderboard channel. */
-    tj_achievements_record_score((uint32_t)ctx->gpr[5], (int64_t)ctx->gpr[6]);
+    /* sceNpScoreRecordScoreAsync(transaction, board id, score, ...). The Sony
+     * service stays offline, while Recomp Achievements receives the game score. */
+    tj_achievements_record_score((uint32_t)ctx->gpr[4], (int64_t)ctx->gpr[5]);
     tj_npOffline(ctx);
 }
 

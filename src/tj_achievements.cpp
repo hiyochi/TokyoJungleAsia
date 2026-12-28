@@ -34,6 +34,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <climits>
 #include <set>
 #include <string>
 #include <thread>
@@ -85,6 +86,21 @@ struct CtxState {
 };
 std::mutex g_state_mutex;
 std::map<int32_t, CtxState> g_ctx;
+std::atomic<uint32_t> g_scene_id{UINT32_MAX};
+std::mutex g_pending_mutex;
+std::vector<std::pair<uint32_t, int32_t>> g_pending_scores;
+
+const char* presence_for_scene(uint32_t id) {
+    switch (id) {
+        case 10: case 20: return "At the Tokyo Jungle title screen";
+        case 30: return "At the Tokyo Jungle main menu";
+        case 40: return "Choosing a Story chapter";
+        case 300: return "Viewing run results";
+        case 400: return "Viewing the rankings";
+        case 600: return "Checking game stats";
+        default: return "Playing Tokyo Jungle";
+    }
+}
 
 FILE* open_read(const std::filesystem::path& p) {
 #ifdef _WIN32
@@ -619,10 +635,25 @@ void tj_achievements_init(void) {
     g_stop.store(false, std::memory_order_release);
     g_worker = std::thread([run_test_unlock, test_ids, test_at]() {
         bool pending_test = run_test_unlock;
+        uint32_t last_scene = UINT32_MAX;
         while (!g_stop.load(std::memory_order_relaxed)) {
             rl_ach_frame();
             if (g_earlier_pending.exchange(false, std::memory_order_acq_rel))
                 report_earlier_unlocks();
+            std::vector<std::pair<uint32_t, int32_t>> scores;
+            {
+                std::lock_guard<std::mutex> lk(g_pending_mutex);
+                scores.swap(g_pending_scores);
+            }
+            for (const auto& score : scores) {
+                rl_ach_presence("Submitting a Tokyo Jungle score");
+                rl_ach_lboard(score.first, score.second);
+            }
+            const uint32_t scene_id = g_scene_id.load(std::memory_order_relaxed);
+            if (scene_id != last_scene || !scores.empty()) {
+                rl_ach_presence(presence_for_scene(scene_id));
+                last_scene = scene_id;
+            }
             if (pending_test && std::chrono::steady_clock::now() >= test_at) {
                 for (uint32_t id : test_ids) {
                     rl_ach_native(id);
@@ -642,11 +673,14 @@ void tj_achievements_shutdown(void) {
     rl_ach_shutdown();
 }
 
+void tj_achievements_scene(uint32_t scene_id) {
+    g_scene_id.store(scene_id, std::memory_order_relaxed);
+}
+
 void tj_achievements_record_score(uint32_t leaderboard_id, int64_t score) {
     if (!g_enabled.load(std::memory_order_relaxed)) return;
     if (score > INT32_MAX) score = INT32_MAX;
     if (score < INT32_MIN) score = INT32_MIN;
-    rl_ach_presence("Submitting a Tokyo Jungle score");
-    rl_ach_lboard(leaderboard_id, (int32_t)score);
-    rl_ach_presence("Playing Tokyo Jungle");
+    std::lock_guard<std::mutex> lk(g_pending_mutex);
+    g_pending_scores.emplace_back(leaderboard_id, (int32_t)score);
 }

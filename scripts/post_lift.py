@@ -450,6 +450,11 @@ def patch_file(path):
                         "        " + MAIN_MENU_GATE_CALL + "\n",
                     ]
                     patched.add(MAIN_MENU_GATE_KEY)
+            block, _ = entry_trace(
+                block, "/* tj-achievements-scene-presence */",
+                "tj_achievements_scene(uint32_t)",
+                "tj_achievements_scene((uint32_t)ctx->gpr[28])")
+            patched.add("achievements-scene-presence")
         elif address == SCENE_STATE_ADDR:
             if any(SCENE_STATE_MARK in line for line in block):
                 patched.add(address)
@@ -880,6 +885,7 @@ def main():
             done.add(FONT_QUEUE_MARK)
     want = set(CRT_SKIPS) | set(HEAP_PATCHES) | set(VRFIZ_PATCHES) | set(GEOMETRY_PRODUCER_SITES) | {TASK_WAKE_ADDR, TASK_SIGNAL_ADDR, COMPLETION_WAIT_ADDR, SCENE_STATE_ADDR,
         FADE_STATE_ADDR, NO_MEDIA_COMPLETE_ADDR, TITLE_STATE_ADDR,
+        "achievements-scene-presence",
         TITLE_GATE_SCENE_KEY, TITLE_GATE_INPUT_KEY, MLAA_SKIP_ADDR,
         PROMPT_TEXT_MARK, FONT_QUEUE_MARK}
     if MAIN_MENU_GATE_BRANCH is not None:
