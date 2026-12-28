@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Offline checks for recomplauncher.json against RecompLauncher SDK rules.
+
+Uses stdlib only so CI's pure-Python gate can run it without extra packages.
+Checks manifest structure, Easy Setup / Full Support requirements, input safety,
+settings -> real INI key/value mapping, and keyboard bindings key names against
+cellPad.c's parser table.
+"""
+import json
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / "recomplauncher.json"
+
+
+def parse_cellpad_keys(c_source: str):
+    block = c_source.split("s_pad_key_names[] = {", 1)[1].split("};", 1)[0]
+    names = set(re.findall(r'\{"([^"]+)",\s*VK_', block))
+
+    def parse(name: str) -> bool:
+        if len(name) == 1 and name.upper() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789":
+            return True
+        m = re.fullmatch(r"[Ff](\d{1,2})", name)
+        if m and 3 <= int(m.group(1)) <= 24:
+            return True
+        low = name.lower()
+        return any(n.lower() == low for n in names)
+
+    return parse
+
+
+class RecompLauncherSdkTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.m = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        cls.inputs = {i["id"]: i for i in cls.m.get("inputs", [])}
+        cls.config_ids = {c.get("id", "main") for c in cls.m.get("config", [])}
+        cls.cells_path = ROOT / ".build" / "ps3recomp_clean" / "libs" / "input" / "cellPad.c"
+        if not cls.cells_path.is_file():
+            cls.cells_path = ROOT.parent / "ps3recomp" / "libs" / "input" / "cellPad.c"
+        cls.key_ok = staticmethod(parse_cellpad_keys(cls.cells_path.read_text(encoding="utf-8"))) \
+            if cls.cells_path.is_file() else None
+
+    def test_optional_official_schema_if_installed(self):
+        try:
+            import jsonschema  # type: ignore
+        except ImportError:
+            self.skipTest("jsonschema not installed (offline structural tests below still run)")
+        import urllib.request
+        schema_path = ROOT / ".build" / "rl_sdk" / "schema.json"
+        if schema_path.is_file():
+            schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        else:
+            try:
+                with urllib.request.urlopen(
+                        "https://recomplauncher.com/schema/recomplauncher.json", timeout=15) as r:
+                    schema = json.loads(r.read().decode("utf-8"))
+            except Exception as e:
+                self.skipTest(f"schema unavailable offline: {e}")
+        cls = jsonschema.validators.validator_for(schema)
+        cls.check_schema(schema)
+        errs = list(cls(schema).iter_errors(self.m))
+        self.assertEqual(errs, [], [f"{list(e.absolute_path)}: {e.message}" for e in errs])
+
+    def test_easy_setup_and_full_support_fields(self):
+        m = self.m
+        self.assertEqual(m["format"], 1)
+        self.assertEqual(m["repo"], "hiyochi/TokyoJungleAsia")
+        # Start goes straight into the game and says so for Full Support.
+        self.assertEqual(m["start"]["opens"], "game")
+        self.assertIn("TokyoJungle.exe", m["start"]["program"])
+        self.assertIn("--game={input:game}", m["start"]["args"])
+        # -play skips our own settings window on Play from RecompLauncher.
+        self.assertTrue(any("play" in a for a in m["start"]["args"]))
+
+        # Game input role/defaults: first input id game (role default "game").
+        self.assertEqual(m["inputs"][0]["id"], "game")
+        self.assertEqual(m["inputs"][0].get("role", "game"), "game")
+        self.assertIn("check", self.inputs["game"])
+
+        # Redump #87385 (http://redump.org/disc/87385/): Tokyo Jungle Asia disc BCAS 20233 /
+        # BCKS 10217, v01.00, green [!] (2+ original-media dumps).
+        # Track 1: 1,143,808 sectors * 2048 = 2,342,518,784 bytes, CRC-32 f6765a66,
+        # MD5 a5ffc5fff6225bcf253f49b44080da63, SHA-1 981e2f18128dc3df15b6bab23bb22c14bec530b6.
+        self.assertEqual(m["inputs"][0].get("dumps"), [
+            {"name": "Asia", "size": 2342518784, "crc32": "f6765a66"}
+        ])
+
+        # prepare: single-arg --game and --rap so keeps_copy / omitted optional inputs drop cleanly.
+        p = m["prepare"]
+        self.assertTrue(p["keeps_copy"])
+        self.assertIn("--game={input:game}", p["args"])
+        self.assertIn("--rap={input:rap}", p["args"])
+        self.assertTrue(p.get("done"))
+        for path in p["done"]:
+            self.assertTrue(path.startswith(("{install}/", "{data}/")), path)
+        self.assertEqual(m["start"]["program"], m["prepare"]["program"])
+
+    def test_self_update_and_exit_codes_and_paths(self):
+        m = self.m
+        # exit_codes avoid crash-like codes 3, 5, 9 (guide: exit_codes).
+        for k in m.get("exit_codes", {}):
+            self.assertNotIn(int(k), (3, 5, 9))
+            self.assertGreaterEqual(int(k), 1)
+            self.assertLessEqual(int(k), 125)
+        # Every manifest path stays inside {install} or {data} (no %APPDATA%, no .. escape).
+        raw = json.dumps(m)
+        self.assertNotIn("%APPDATA%", raw)
+        self.assertNotIn("..", json.dumps([
+            x for s in m.get("saves", []) for x in [s]
+        ]))
+        for s in m.get("saves", []):
+            self.assertTrue(s.startswith(("{install}/", "{data}/")), s)
+        # Existing saves order preserved (positional backup/restore contract).
+        self.assertEqual(m["saves"][:3], [
+            "{install}/engine/savedata",
+            "{install}/engine/controls.ini",
+            "{install}/launcher.ini",
+        ])
+        # Mods disabled explicitly so store profiles don't add a Mods tab without a loader.
+        self.assertIs(m.get("mods"), False)
+        # launcher.ini must NOT be shipped in release zip (would overwrite settings on update).
+        rel_ps1 = (ROOT / "scripts" / "make_release.ps1").read_text(encoding="utf-8")
+        self.assertIn("recomplauncher.json", rel_ps1)
+        self.assertNotIn("Copy-Item (Join-Path $Src 'launcher.ini')", rel_ps1)
+
+    def test_settings_keys_match_game_and_launcher_ini_keys(self):
+        m = self.m
+        valid_game_ints = {
+            "smoothing": {0, 1, 2, 3},
+            "sharpness": set(range(0, 101)),
+            "key_prompts": {0, 1},
+            "vibration": {0, 1},
+            "volume": set(range(0, 101)),
+            "show_fps": {0, 1},
+            "skip_intro": {0, 1},
+            "language": {-1, 1, 9, 10, 18},
+        }
+        valid_other = {
+            "video/scale": {"1", "2", "3"},
+            "video/fullscreen": {"0", "1"},
+            "video/output_res": {"internal", "monitor", "1280x720", "1600x900",
+                                 "1920x1080", "2560x1080", "2560x1440",
+                                 "3440x1440", "3840x2160"},
+            "video/output_aspect": {"fit", "stretch"},
+            "video/horplus": {"0", "1"},
+            "launcher/ui_lang": {"auto", "zh", "en"},
+            "launcher/dont_ask": {"0", "1"},
+        }
+
+        def check_value(key: str, val: str):
+            if key.startswith("game/") and key.split("/", 1)[1] in valid_game_ints:
+                self.assertIn(int(val), valid_game_ints[key.split("/", 1)[1]], f"{key}={val}")
+            elif key in valid_other:
+                self.assertIn(val, valid_other[key], f"{key}={val}")
+            else:
+                self.fail(f"Unknown or unverified settings key in manifest: {key}={val}")
+
+        seen_ids = set()
+        for st in m["settings"]:
+            self.assertNotIn(st["id"], seen_ids)
+            seen_ids.add(st["id"])
+            if "group" in st and st["group"] == "Advanced":
+                self.assertIn("Advanced", {g["id"] for g in m.get("groups", [])})
+            for k, v in st.get("defaults", {}).items():
+                self.assertTrue(k in valid_other or (k.startswith("game/") and k[5:] in valid_game_ints)
+                                or k.startswith("keyboard/"), k)
+            for ch in st.get("choices", []):
+                for k, v in ch.get("set", {}).items():
+                    check_value(k, v)
+                for k, v in st.get("when", {}).items():
+                    check_value(k, v)
+            if "slider" in st:
+                sl = st["slider"]
+                self.assertGreater(sl["max"], sl["min"])
+                self.assertTrue(sl["key"] in valid_other or sl["key"].startswith("game/"), sl["key"])
+
+        # Group list for Advanced group is declared so advanced=true hides the whole group.
+        self.assertIn({"id": "Advanced", "advanced": True}, m["groups"])
+
+    def test_keyboard_bindings_names_and_defaults_match_cellpad_parser(self):
+        if not self.key_ok:
+            self.skipTest("cellPad.c source not found locally")
+        st = next(s for s in self.m["settings"] if s.get("id") == "keys")
+        b = st["bindings"]
+        self.assertEqual(st["in"], "controls")
+        # controls config points at controls.ini as ini
+        ctrl_cfg = next(c for c in self.m["config"] if c["id"] == "controls")
+        self.assertEqual(ctrl_cfg["format"], "ini")
+        self.assertIn("{install}/engine/controls.ini", ctrl_cfg["file"][0]["path"])
+
+        # Every default token is accepted by cellPad.c's pad_key_from_name.
+        for k, v in st["defaults"].items():
+            for tok in [x.strip() for x in v.split(",") if x.strip()]:
+                self.assertTrue(self.key_ok(tok), f"default key {tok} for {k} rejected by cellPad")
+
+        # Launcher key names + names-mapped names produce names cellPad accepts
+        # (mimic profile.rs Bindings::file_name group behaviour for the relevant names).
+        key_names_groups = [
+            ["Return", "Enter"], ["Escape", "Esc"], ["Ctrl", "Control"], ["Space"],
+            ["Backspace"], ["Delete", "Del"], ["Page Up", "PageUp"], ["Page Down", "PageDown"],
+            ["Up"], ["Down"], ["Left"], ["Right"],
+            ["Mouse Left", "MouseLeft"], ["Mouse Right", "MouseRight"],
+            ["Mouse Middle", "MouseMiddle"], ["Mouse 4", "Mouse4"], ["Mouse 5", "Mouse5"],
+        ]
+        names = {k.lower(): v for k, v in b["names"].items()}
+        samples = [g[0] for g in key_names_groups] + ["Caps Lock", "A", "Z", "5", "F3", "F12"]
+        for name in samples:
+            group = next((g for g in key_names_groups if any(n.lower() == name.lower() for n in g)), [name])
+            tries = [name] + [n for n in group if n.lower() != name.lower()]
+            mapped = next((names[t.lower()] for t in tries if t.lower() in names), name)
+            self.assertTrue(self.key_ok(mapped), f"binding key '{name}' -> '{mapped}' rejected by cellPad")
+
+        # Every action key points to keyboard/<valid action> in controls.ini.
+        action_keys = {a["key"] for a in b["actions"]}
+        expected_acts = {"cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2",
+                         "l3", "r3", "start", "select", "up", "down", "left", "right",
+                         "lstick_up", "lstick_down", "lstick_left", "lstick_right",
+                         "rstick_up", "rstick_down", "rstick_left", "rstick_right"}
+        self.assertEqual(action_keys, {f"keyboard/{a}" for a in expected_acts})
+        self.assertEqual(b["max"], 3)
+
+    def test_build_script_supports_rebuild_without_game_arg(self):
+        ps1 = (ROOT / "scripts" / "tj_build_all.ps1").read_text(encoding="utf-8")
+        # Empty -Game branch must consult launcher.ini [paths] game= and gamedata subfolders.
+        self.assertIn("[IO.File]::ReadAllLines($iniPath)", ps1)
+        self.assertIn("Join-Path $Root 'gamedata'", ps1)
+        # Launcher recognises an iso path by extension for the kept-extracted fallback.
+        lc = (ROOT / "tools" / "launcher" / "launcher.c").read_text(encoding="utf-8")
+        self.assertIn("static int path_is_iso_name(", lc)
+        self.assertIn("if (!path_is_iso_name(iso)) return 0;", lc)
+        self.assertIn("if (extracted_for_iso_built(game, tmp)) wcscpy(game, tmp);", lc)
+
+
+if __name__ == "__main__":
+    unittest.main()

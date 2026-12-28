@@ -235,6 +235,7 @@ class LauncherIsoCTest(unittest.TestCase):
             exe = tmp_p / "launcher_iso_test.exe"
             cmd = [
                 zig, "cc", "-target", "x86_64-windows-gnu", "-O1",
+                "-DTJ_COMMIT=keepc",
                 str(ROOT / "tests" / "test_launcher_iso.c"),
                 "-o", str(exe),
                 "-luser32", "-lgdi32", "-lcomctl32", "-ldwmapi", "-lshell32",

@@ -36,6 +36,18 @@ More hashes for the same files (SHA-1 / MD5 / CRC32):
 | `EBOOT.ELF` | `78bdfaecc1c27f831ef990e1b6e10dfb8bf978d7` | `69e7337fc2b006a5b9c2f20395ab034c` | `4164D2B1` |
 | `PARAM.SFO` | `37a5ec2980dce48aef5930396044ff5966c120e1` | `5ea5a8ce0ab35de1e71556f2509477c7` | `24535EC8` |
 
+## Redump reference dump: Asian disc (used by `recomplauncher.json` `dumps`)
+
+Redump disc #87385 (`http://redump.org/disc/87385/`): **Tokyo Jungle** Asian BD-25 release, serials
+`BCAS 20233` / `BCKS 10217` (internal serial `BCAS20233`), version `01.00`, Edition Original,
+languages Chinese (Traditional) and Korean, status green `[!]` (2+ dumps from original media).
+`dumps` in `recomplauncher.json` uses the single-track whole-image size and CRC-32 below, which is
+what RecompLauncher compares against the player's `.iso` bytes to show the verified-copy badge.
+
+| Redump entry | Sectors | Size (bytes) | CRC-32 | MD5 | SHA-1 |
+|---|---:|---:|---|---|---|
+| Track 1 (`BCAS20233.iso`) | `1143808` | `2342518784` | `f6765a66` | `a5ffc5fff6225bcf253f49b44080da63` | `981e2f18128dc3df15b6bab23bb22c14bec530b6` |
+
 ## Whole game folder
 
 [GAME_INPUT_usa-extracted.sha256](GAME_INPUT_usa-extracted.sha256) lists the SHA-256 of all 1,118 files in
@@ -57,9 +69,15 @@ and the embedded save directory prefix `BCAS20233-AUTO-`.
 
 Verified from the local disc ISO `Tokyo Jungle (Asia) (Zh,Ko).iso`:
 
+Note: measured whole-file CRC32 of this ISO is `93124031` — it has Redump #87385's exact byte size
+(`2,342,518,784`) and clean ISO9660 root (`PS3_DISC.SFB`, `PS3_GAME`, `PS3_UPDATE`) and original
+`EBOOT.BIN`/`PARAM.SFO`, but is **not** a bit-exact Redump dump (Redump CRC32 `f6765a66`), so
+RecompLauncher's `dumps` check will not award the verified-copy badge for it. It builds the exact
+supported game binary.
+
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| `Tokyo Jungle (Asia) (Zh,Ko).iso` (source disc ISO) | 2,342,518,784 | `111b0fa64431d944f4fd02c7983f666a9adb8d2d01f66d5d0e5803997e13f3d2` |
+| `Tokyo Jungle (Asia) (Zh,Ko).iso` (source disc ISO, CRC32 `93124031`) | 2,342,518,784 | `111b0fa64431d944f4fd02c7983f666a9adb8d2d01f66d5d0e5803997e13f3d2` |
 | `PS3_GAME/USRDIR/EBOOT.BIN` (encrypted disc SELF) | 3,878,904 | `c7624ac80a1f9301c951f637bb95e87aac69e9c523003428b656607269e591d9` |
 | `EBOOT.ELF` (decrypted; the binary that is recompiled) | 3,876,472 | `3bd39981ea90e504e29276855c3abc8a0dbf697ba4d7d3cd49547c70b44236c3` |
 | `PS3_GAME/PARAM.SFO` (`BCAS20233`, `APP_VER 01.00`) | 1,040 | `91fd535a57725376b5940c022533cd2b8580cdef74b461f1d52a50d909ffa706` |

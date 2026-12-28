@@ -28,7 +28,14 @@
           "NPHA80203",
           "BCAS20233"
         ]
-      }
+      },
+      "dumps": [
+        {
+          "name": "Asia",
+          "size": 2342518784,
+          "crc32": "f6765a66"
+        }
+      ]
     },
     {
       "id": "rap",
@@ -60,15 +67,18 @@
       "{install}/engine/tokyojungle.exe",
       "{install}/engine/input/EBOOT.ELF",
       "{install}/engine/version.txt"
-    ]
+    ],
+    "keeps_copy": true
   },
   "start": {
     "program": [
       "TokyoJungle.exe"
     ],
     "args": [
+      "-play",
       "--game={input:game}"
-    ]
+    ],
+    "opens": "game"
   },
   "config": [
     {
@@ -82,6 +92,15 @@
       "ensure": {
         "launcher/dont_ask": "1"
       }
+    },
+    {
+      "id": "controls",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/engine/controls.ini"
+        }
+      ]
     }
   ],
   "settings": [
@@ -256,6 +275,67 @@
       }
     },
     {
+      "id": "fps",
+      "label": "FPS Counter",
+      "help": "Also in the game's Options (F1).",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "game/show_fps": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "game/show_fps": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "game/show_fps": "0"
+      },
+      "group": "Game"
+    },
+    {
+      "id": "intro",
+      "label": "Intro",
+      "help": "The logos and the title animation before the title screen. Also in the game's Options (F1).",
+      "choices": [
+        {
+          "label": "Play",
+          "set": {
+            "game/skip_intro": "0"
+          }
+        },
+        {
+          "label": "Skip",
+          "set": {
+            "game/skip_intro": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "game/skip_intro": "0"
+      },
+      "group": "Game"
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Game",
+      "slider": {
+        "key": "game/volume",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%d"
+      },
+      "defaults": {
+        "game/volume": "100"
+      }
+    },
+    {
       "id": "language",
       "label": "Language",
       "help": "The choices your copy has. Auto uses your Windows display language (Traditional Chinese or Korean for the Asian release).",
@@ -290,56 +370,233 @@
             "game/language": "18"
           }
         }
-      ]
+      ],
+      "group": "Language"
     },
     {
-      "id": "fps",
-      "label": "FPS Counter",
-      "help": "Also in the game's Options (F1).",
+      "id": "ui_lang",
+      "label": "Menu UI Language (Launcher & F1/F2)",
+      "group": "Language",
+      "help": "Language of the launcher window and the in-game F1 Options / F2 Controls menus. Separate from the game text language above.",
+      "choices": [
+        {
+          "label": "Auto (Windows language)",
+          "set": {
+            "launcher/ui_lang": "auto"
+          }
+        },
+        {
+          "label": "English",
+          "set": {
+            "launcher/ui_lang": "en"
+          }
+        },
+        {
+          "label": "简体中文 (Simplified Chinese)",
+          "set": {
+            "launcher/ui_lang": "zh"
+          }
+        }
+      ],
+      "defaults": {
+        "launcher/ui_lang": "auto"
+      }
+    },
+    {
+      "id": "prompts",
+      "label": "Button Prompts",
+      "group": "Controls",
+      "help": "Auto switches between PC keyboard/mouse and controller glyphs; Original PS3 always shows the PS3 button prompts. Also in F1 Options.",
+      "choices": [
+        {
+          "label": "Auto (PC and controller)",
+          "set": {
+            "game/key_prompts": "1"
+          }
+        },
+        {
+          "label": "Original PS3 prompts",
+          "set": {
+            "game/key_prompts": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "game/key_prompts": "1"
+      }
+    },
+    {
+      "id": "vibration",
+      "label": "Vibration",
+      "group": "Controls",
       "choices": [
         {
           "label": "Off",
           "set": {
-            "game/show_fps": "0"
+            "game/vibration": "0"
           }
         },
         {
           "label": "On",
           "set": {
-            "game/show_fps": "1"
+            "game/vibration": "1"
           }
         }
       ],
       "defaults": {
-        "game/show_fps": "0"
+        "game/vibration": "1"
       }
     },
     {
-      "id": "intro",
-      "label": "Intro",
-      "help": "The logos and the title animation before the title screen. Also in the game's Options (F1).",
-      "choices": [
-        {
-          "label": "Play",
-          "set": {
-            "game/skip_intro": "0"
-          }
+      "id": "keys",
+      "label": "Keyboard Bindings",
+      "group": "Controls",
+      "help": "Keyboard bindings stored in controls.ini (up to 3 keys each). Avoid F1 and F2: the game reserves them for its Options and Controls menus.",
+      "in": "controls",
+      "bindings": {
+        "separator": ", ",
+        "max": 3,
+        "names": {
+          "Return": "Enter",
+          "Page Up": "PageUp",
+          "Page Down": "PageDown",
+          "Caps Lock": "CapsLock",
+          "Mouse Left": "MouseLeft",
+          "Mouse Right": "MouseRight",
+          "Mouse Middle": "MouseMiddle",
+          "Mouse 4": "Mouse4",
+          "Mouse 5": "Mouse5"
         },
-        {
-          "label": "Skip",
-          "set": {
-            "game/skip_intro": "1"
+        "actions": [
+          {
+            "label": "Cross (Jump / Confirm)",
+            "key": "keyboard/cross"
+          },
+          {
+            "label": "Circle (Crouch / Cancel)",
+            "key": "keyboard/circle"
+          },
+          {
+            "label": "Square (Action)",
+            "key": "keyboard/square"
+          },
+          {
+            "label": "Triangle (Roar / Eat)",
+            "key": "keyboard/triangle"
+          },
+          {
+            "label": "L1 (Left Bumper)",
+            "key": "keyboard/l1"
+          },
+          {
+            "label": "R1 (Right Bumper)",
+            "key": "keyboard/r1"
+          },
+          {
+            "label": "L2 (Left Trigger)",
+            "key": "keyboard/l2"
+          },
+          {
+            "label": "R2 (Right Trigger)",
+            "key": "keyboard/r2"
+          },
+          {
+            "label": "L3 (Left Stick Press)",
+            "key": "keyboard/l3"
+          },
+          {
+            "label": "R3 (Right Stick Press)",
+            "key": "keyboard/r3"
+          },
+          {
+            "label": "Start (Pause)",
+            "key": "keyboard/start"
+          },
+          {
+            "label": "Select",
+            "key": "keyboard/select"
+          },
+          {
+            "label": "D-Pad Up",
+            "key": "keyboard/up"
+          },
+          {
+            "label": "D-Pad Down",
+            "key": "keyboard/down"
+          },
+          {
+            "label": "D-Pad Left",
+            "key": "keyboard/left"
+          },
+          {
+            "label": "D-Pad Right",
+            "key": "keyboard/right"
+          },
+          {
+            "label": "Move Up (Left Stick Up)",
+            "key": "keyboard/lstick_up"
+          },
+          {
+            "label": "Move Down (Left Stick Down)",
+            "key": "keyboard/lstick_down"
+          },
+          {
+            "label": "Move Left (Left Stick Left)",
+            "key": "keyboard/lstick_left"
+          },
+          {
+            "label": "Move Right (Left Stick Right)",
+            "key": "keyboard/lstick_right"
+          },
+          {
+            "label": "Camera Up (Right Stick Up)",
+            "key": "keyboard/rstick_up"
+          },
+          {
+            "label": "Camera Down (Right Stick Down)",
+            "key": "keyboard/rstick_down"
+          },
+          {
+            "label": "Camera Left (Right Stick Left)",
+            "key": "keyboard/rstick_left"
+          },
+          {
+            "label": "Camera Right (Right Stick Right)",
+            "key": "keyboard/rstick_right"
           }
-        }
-      ],
+        ]
+      },
       "defaults": {
-        "game/skip_intro": "0"
+        "keyboard/cross": "Space, Z",
+        "keyboard/circle": "F",
+        "keyboard/square": "E",
+        "keyboard/triangle": "V",
+        "keyboard/l1": "LCtrl",
+        "keyboard/r1": "LShift",
+        "keyboard/l2": "1",
+        "keyboard/r2": "3",
+        "keyboard/l3": "",
+        "keyboard/r3": "CapsLock",
+        "keyboard/start": "Enter",
+        "keyboard/select": "Backspace",
+        "keyboard/up": "Numpad8",
+        "keyboard/down": "Numpad2",
+        "keyboard/left": "Numpad4",
+        "keyboard/right": "Numpad6",
+        "keyboard/lstick_up": "W",
+        "keyboard/lstick_down": "S",
+        "keyboard/lstick_left": "A",
+        "keyboard/lstick_right": "D",
+        "keyboard/rstick_up": "Up",
+        "keyboard/rstick_down": "Down",
+        "keyboard/rstick_left": "Left",
+        "keyboard/rstick_right": "Right"
       }
     },
     {
       "id": "window",
       "label": "Settings Window",
-      "help": "The game's own window before it starts. Hold Shift while starting to see it anyway.",
+      "help": "The game's own launcher window. Play from RecompLauncher goes straight to the game; hold Shift while starting the shortcut to show it.",
       "choices": [
         {
           "label": "Show",
@@ -453,12 +710,22 @@
       "graphics": {
         "d3d12": "11_0"
       }
-    }
+    },
+    "minimum": {
+      "os": "Windows 10 or 11 (64-bit)",
+      "gpu": "A graphics card with Direct3D 12",
+      "storage": "10 GB"
+    },
+    "notes": "Requires your own Tokyo Jungle v1.00 copy (no 1.01 update): Asian release (NPHA80203 / BCAS20233) needs no .rap; US/EU PSN copies need their .rap. CPU must support SSSE3. First-time setup downloads portable RPCS3 and tools into .build to decrypt and build the game."
   },
   "groups": [
     {
       "id": "Advanced",
       "advanced": true
     }
-  ]
+  ],
+  "exit_codes": {
+    "1": "The game closed with an error before starting (for example a missing or unbuilt game folder, an unsupported CPU without SSSE3, or failed memory initialization). If setup has not finished yet, run Set Up on this page; otherwise open Logs for stdout.log and stderr.log."
+  },
+  "mods": false
 }

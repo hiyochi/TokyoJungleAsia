@@ -197,9 +197,34 @@ if ($Iso) {
         if (-not $game) { Fail-Input "the folder $GameFolder has no USRDIR\EBOOT.BIN and PARAM.SFO (nor PS3_GAME with them)" }
     }
 } else {
-    foreach ($d in (Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue)) {
-        $game = Resolve-GameFolder $d.FullName
-        if ($game) { break }
+    # No -Game (e.g. RecompLauncher keeps_copy rebuild after the player deleted the .iso):
+    # prefer the folder recorded in launcher.ini [paths] game= (relative to $Root or absolute).
+    $iniPath = Join-Path $Root 'launcher.ini'
+    if (Test-Path -LiteralPath $iniPath) {
+        $inPaths = $false
+        foreach ($line in [IO.File]::ReadAllLines($iniPath)) {
+            $t = $line.Trim()
+            if ($t.StartsWith('[')) { $inPaths = ($t -ieq '[paths]'); continue }
+            if ($inPaths -and $t -match '^game\s*=\s*(.+)$') {
+                $p = $Matches[1].Trim().Trim('"')
+                if ($p -and -not [IO.Path]::IsPathRooted($p)) { $p = Join-Path $Root $p }
+                $game = Resolve-GameFolder $p
+                break
+            }
+        }
+    }
+    if (-not $game) {
+        foreach ($d in (Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue)) {
+            $game = Resolve-GameFolder $d.FullName
+            if ($game) { break }
+        }
+    }
+    if (-not $game) {
+        # Disc images unpack PS3_GAME into <Root>\gamedata\<name> (one level below gamedata).
+        foreach ($d in (Get-ChildItem -LiteralPath (Join-Path $Root 'gamedata') -Directory -ErrorAction SilentlyContinue)) {
+            $game = Resolve-GameFolder $d.FullName
+            if ($game) { break }
+        }
     }
     if (-not $game) {
         $isoFile = Get-ChildItem -LiteralPath $Root -Filter '*.iso' -File -ErrorAction SilentlyContinue |

@@ -230,6 +230,85 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    /* RecompLauncher keeps_copy / deleted disc: a --game=<path\to.iso> whose .iso was
+     * deleted after the build still resolves to the kept extracted folder via
+     * launcher.ini [paths] game= and boots without the setup screen. */
+    {
+        wchar_t bdir[MAXP], engine[MAXP], ext[MAXP], tmp[MAXP], out[MAXP];
+        join_rel(root, L"keepcopy_case", bdir);
+        join_rel(bdir, L"engine", engine);
+        join_rel(bdir, L"engine\\input", tmp);
+        CreateDirectoryW(bdir, NULL);
+        CreateDirectoryW(engine, NULL);
+        CreateDirectoryW(tmp, NULL);
+        join_rel(bdir, L"gamedata", tmp);
+        CreateDirectoryW(tmp, NULL);
+        join_rel(bdir, L"gamedata\\discA", ext);
+        CreateDirectoryW(ext, NULL);
+
+        const char sfo[] = "TEST_PARAM_SFO_NPHA80203_V1";
+        HANDLE hf;
+        DWORD wr;
+        join_rel(engine, L"input\\PARAM.SFO", tmp);
+        hf = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(hf, sfo, sizeof sfo, &wr, NULL); CloseHandle(hf);
+        join_rel(ext, L"PARAM.SFO", tmp);
+        hf = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(hf, sfo, sizeof sfo, &wr, NULL); CloseHandle(hf);
+        const wchar_t* touch_files[] = {
+            L"engine\\tokyojungle.exe", L"engine\\input\\EBOOT.ELF"
+        };
+        for (int i = 0; i < 2; i++) {
+            join_rel(bdir, touch_files[i], tmp);
+            hf = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            CloseHandle(hf);
+        }
+        join_rel(engine, L"version.txt", tmp);
+        hf = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(hf, "keepc", 5, &wr, NULL); CloseHandle(hf);
+
+        set_base(bdir);
+        if (!g_commit[0]) { printf("FAIL harness needs -DTJ_COMMIT=keepc\n"); return 1; }
+        g_rebuild = 0;
+        WritePrivateProfileStringW(L"paths", L"game", L"gamedata\\discA", g_ini);
+
+        /* The .iso file itself does NOT exist on disk (only its path is passed). */
+        join_rel(bdir, L"disc deleted.iso", tmp);
+        if (is_iso_file(tmp)) { printf("FAIL deleted iso reported as existing file\n"); return 1; }
+        if (!extracted_for_iso_built(tmp, out) || _wcsicmp(out, ext)) {
+            printf("FAIL deleted .iso did not resolve to kept extracted folder\n");
+            return 1;
+        }
+        if (extracted_for_iso_built(L"not-an-iso-folder", out)) {
+            printf("FAIL non-iso path accepted by extracted_for_iso_built\n");
+            return 1;
+        }
+        /* Absolute paths.game also works. */
+        WritePrivateProfileStringW(L"paths", L"game", ext, g_ini);
+        if (!extracted_for_iso_built(tmp, out) || _wcsicmp(out, ext)) {
+            printf("FAIL absolute paths.game with deleted iso failed\n");
+            return 1;
+        }
+        /* Mismatched game folder (different PARAM.SFO) must NOT count as built from it. */
+        {
+            wchar_t other[MAXP];
+            join_rel(bdir, L"gamedata\\discB", other);
+            CreateDirectoryW(other, NULL);
+            join_rel(other, L"PARAM.SFO", tmp);
+            hf = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            WriteFile(hf, "DIFFERENT_SFO_BYTES", 19, &wr, NULL); CloseHandle(hf);
+            WritePrivateProfileStringW(L"paths", L"game", L"gamedata\\discB", g_ini);
+            join_rel(bdir, L"disc deleted.iso", tmp);
+            if (extracted_for_iso_built(tmp, out)) {
+                printf("FAIL extracted_for_iso_built ignored PARAM.SFO mismatch\n");
+                return 1;
+            }
+        }
+        set_base(root);
+        SetEnvironmentVariableW(L"TJ_UI_LANG", NULL);
+        init_ui_language();
+    }
+
     printf("OK launcher iso tests passed\n");
     return 0;
 }

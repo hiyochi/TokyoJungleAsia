@@ -2588,14 +2588,17 @@ static const wchar_t* sfo_release_id(const wchar_t* sfo_path) {
     return release_id_in_sfo(sfo, n);
 }
 
-static int is_iso_file(const wchar_t* path) {
-    wchar_t low[MAXP];
+static int path_is_iso_name(const wchar_t* path) {
     if (!path || !path[0]) return 0;
-    wcsncpy(low, path, MAXP - 1);
-    low[MAXP - 1] = 0;
-    _wcslwr(low);
-    const size_t n = wcslen(low);
-    if (n < 4 || wcscmp(low + n - 4, L".iso")) return 0;
+    const size_t n = wcslen(path);
+    if (n < 4) return 0;
+    const wchar_t* ext = path + n - 4;
+    return ext[0] == L'.' && (ext[1] == L'i' || ext[1] == L'I') &&
+           (ext[2] == L's' || ext[2] == L'S') && (ext[3] == L'o' || ext[3] == L'O');
+}
+
+static int is_iso_file(const wchar_t* path) {
+    if (!path_is_iso_name(path)) return 0;
     DWORD attr = GetFileAttributesW(path);
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
@@ -4279,10 +4282,13 @@ static int same_file(const wchar_t* a, const wchar_t* b) {
  * release's). */
 static int already_built(const wchar_t* game);
 
-/* After a build from an .iso, launcher.ini's game= points at the extracted folder. */
+/* After a build from an .iso, launcher.ini's game= points at the extracted folder.
+ * Checks the .iso extension only (not file existence): a player who deleted the
+ * disc image after building can still start (and RecompLauncher keeps_copy can
+ * rebuild) from the extracted copy kept next to the launcher. */
 static int extracted_for_iso_built(const wchar_t* iso, wchar_t* out_dir) {
     wchar_t iniGame[MAXP], cand[MAXP];
-    if (!is_iso_file(iso)) return 0;
+    if (!path_is_iso_name(iso)) return 0;
     GetPrivateProfileStringW(L"paths", L"game", L"", iniGame, MAXP, g_ini);
     if (!iniGame[0]) return 0;
     strip_trailing_slashes(iniGame);
@@ -4457,7 +4463,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         strip_trailing_slashes(game_dir);
         if (is_absolute(game_dir)) wcscpy(game, game_dir);
         else join(game, g_base, game_dir);
-        if (is_iso_file(game) && extracted_for_iso_built(game, tmp)) wcscpy(game, tmp);
+        if (extracted_for_iso_built(game, tmp)) wcscpy(game, tmp);
         normalize_game_dir(game);
         join(tmp, game, L"USRDIR");
         int game_ok = exists(tmp);
@@ -4503,12 +4509,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     join(out_log, g_logs, L"stdout.log");
     join(err_log, g_logs, L"stderr.log");
 
+    /* PS3 trophies live under engine\savedata\trophies so they are covered by
+     * recomplauncher.json's saves entry (cloud saves / backups). */
+    wchar_t trophy_dir[MAXP];
+    join(trophy_dir, g_saves, L"trophies");
+    CreateDirectoryW(trophy_dir, NULL);
+
     /* Same environment as launch_tokyojungle.ps1 -Run -Recommended. */
     SetEnvironmentVariableW(L"PS3_VFS_ROOT", game);
     SetEnvironmentVariableW(L"PS3_HDD_GAME_ROOT", game);
     SetEnvironmentVariableW(L"PS3_VFS_READONLY", L"1");
     SetEnvironmentVariableW(L"PS3_TITLE", L"Tokyo Jungle");
     SetEnvironmentVariableW(L"PS3_SAVEDATA_ROOT", g_saves);
+    SetEnvironmentVariableW(L"TJ_TROPHY_DIR", trophy_dir);
     SetEnvironmentVariableW(L"TJ_SHADER_CACHE_DIR", cache);
     SetEnvironmentVariableW(L"TJ_CONTROLS_FILE", controls);
     SetEnvironmentVariableW(L"TJ_STDOUT_FILE", out_log);
