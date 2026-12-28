@@ -60,7 +60,8 @@ jobs:
     env:
       # Shared zig global cache: mingw/libc/compiler_rt are built once and reused across the
       # C harness, launcher and verify steps, and restored from actions/cache on later runs.
-      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}\..\tj-zig-global-cache
+      # Keep under runner.temp (no ".." segments — actions/cache rejects relative pathing).
+      ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}\tj-zig-global-cache
 
     steps:
       - name: Checkout
@@ -74,9 +75,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}
-          key: zig-global-${{ env.ZIG_DIRNAME }}-${{ hashFiles('scripts/tj_build_all.ps1', 'patches/ps3recomp/**', 'CMakeLists.txt', 'src/**', 'tools/launcher/**', 'third_party/smaa/**', 'third_party/fsr1/**') }}
-          restore-keys: |
-            zig-global-${{ env.ZIG_DIRNAME }}-
+          # Zig's global cache only holds compiled runtime libs keyed by Zig version/target/flags,
+          # not project objects — avoid churning and re-uploading it on every source edit.
+          key: zig-global-${{ env.ZIG_DIRNAME }}-v1
 
       - name: Setup Python 3.12
         uses: actions/setup-python@v7
@@ -219,22 +220,31 @@ jobs:
           $zip = Join-Path $PWD "dist\TokyoJungle-Recomp-$env:RELEASE_VERSION-Windows-x64.zip"
           if (-not (Test-Path $zip)) { throw "expected zip not found: $zip" }
 
+          # 1. Legal hygiene: scan the zip central directory directly (avoids walking ~30k extracted files on NTFS).
+          $hygieneScript = @'
+          import os, sys, zipfile
+          forbidden_names = {'EBOOT.BIN', 'EBOOT.ELF', 'TJ.EDAT', 'PARAM.SFO', 'PS3_DISC.SFB', 'PIC1.PNG', 'INST.DAT'}
+          forbidden_exts = {'.iso', '.rap', '.pkg', '.edat', '.elf'}
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              bad = [
+                  n for n in zf.namelist()
+                  if not n.endswith('/') and (
+                      os.path.basename(n).upper() in forbidden_names
+                      or os.path.splitext(n)[1].lower() in forbidden_exts
+                  )
+              ]
+          if bad:
+              sys.stderr.write('FORBIDDEN game/copyrighted files found inside release zip:\n' + '\n'.join(bad) + '\n')
+              sys.exit(1)
+          '@
+          python -c $hygieneScript $zip
+          if ($LASTEXITCODE -ne 0) { throw 'legal hygiene check failed on release zip' }
+
           # Extract outside the repository so git commands inside never see this project's .git.
           $verify = Join-Path $env:RUNNER_TEMP 'tj-zip-verify'
           if (Test-Path $verify) { Remove-Item -Recurse -Force $verify }
           New-Item -ItemType Directory -Force -Path $verify | Out-Null
           tar -xf $zip -C $verify
-
-          # 1. Legal hygiene: no copyrighted game files, dumps, keys or disc images.
-          $forbiddenNames = @('EBOOT.BIN', 'EBOOT.ELF', 'TJ.EDAT', 'PARAM.SFO', 'PS3_DISC.SFB', 'PIC1.PNG', 'INST.DAT')
-          $bad = Get-ChildItem $verify -Recurse -File | Where-Object {
-              ($forbiddenNames -contains $_.Name.ToUpperInvariant()) -or
-              $_.Extension -in @('.iso', '.rap', '.pkg', '.edat', '.elf')
-          }
-          if ($bad) {
-              $list = ($bad | ForEach-Object { $_.FullName }) -join "`n"
-              throw "FORBIDDEN game/copyrighted files found inside release zip:`n$list"
-          }
 
           # 2. Layout and patch stamp checks.
           foreach ($need in @('TokyoJungle.exe', 'version.txt', 'recomplauncher.json', 'LICENSE', 'THIRD-PARTY.txt',

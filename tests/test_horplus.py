@@ -80,7 +80,12 @@ class HorplusTest(unittest.TestCase):
             source.write_text(harness.replace("/* CLASSIFIER */", func).replace("/* JOB */", patch_job(JOB)),
                               encoding="utf-8")
             exe = Path(tmp) / "draw.exe"
-            subprocess.run([zig, "cc", "-std=c17", str(source), "-o", str(exe)], check=True)
+            zig_env = dict(os.environ)
+            zig_env.setdefault("ZIG_GLOBAL_CACHE_DIR", str(ROOT / ".build" / "test-zig-cache"))
+            zig_env.setdefault("ZIG_LOCAL_CACHE_DIR", str(ROOT / ".build" / "test-zig-local-cache"))
+            subprocess.run(
+                [zig, "cc", "-target", "x86_64-windows-gnu", "-O1", "-std=c17", str(source), "-o", str(exe)],
+                env=zig_env, check=True)
             subprocess.run([exe], check=True)
 
     def test_patch_registered_and_clean_apply(self):

@@ -422,8 +422,10 @@ class RecompAchievementsTest(unittest.TestCase):
         cls.tmp_root = Path(tempfile.mkdtemp(prefix="tj_ra_test_"))
         cls.exe = cls.tmp_root / "ra_bridge_test.exe"
         env = dict(os.environ)
-        env["ZIG_GLOBAL_CACHE_DIR"] = str(ROOT / ".build" / "zig-cache-ra-test")
-        env["ZIG_LOCAL_CACHE_DIR"] = str(ROOT / ".build" / "zig-local-cache-ra-test")
+        env["ZIG_GLOBAL_CACHE_DIR"] = os.environ.get(
+            "ZIG_GLOBAL_CACHE_DIR", str(ROOT / ".build" / "zig-cache-ra-test"))
+        env["ZIG_LOCAL_CACHE_DIR"] = os.environ.get(
+            "ZIG_LOCAL_CACHE_DIR", str(ROOT / ".build" / "zig-local-cache-ra-test"))
         cls._build_harness(env)
 
     @classmethod
