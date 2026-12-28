@@ -275,6 +275,153 @@
       }
     },
     {
+      "id": "smaa_ultra",
+      "label": "SMAA Quality",
+      "group": "Video",
+      "help": "Uses SMAA Ultra preset instead of High when Smoothing / Upscaling is set to SMAA.",
+      "choices": [
+        {
+          "label": "High (default)",
+          "set": {
+            "game/smaa_ultra": "0"
+          }
+        },
+        {
+          "label": "Ultra",
+          "set": {
+            "game/smaa_ultra": "1"
+          }
+        }
+      ],
+      "when": {
+        "game/smoothing": "2"
+      },
+      "defaults": {
+        "game/smaa_ultra": "0"
+      }
+    },
+    {
+      "id": "post_sharp",
+      "label": "Extra Sharpening (RCAS)",
+      "group": "Video",
+      "help": "Standalone RCAS sharpening applied when Smoothing is SMAA, FXAA, or Off. Also in the game's Options (F1).",
+      "slider": {
+        "key": "game/post_sharp",
+        "min": 0,
+        "max": 100,
+        "step": 25,
+        "format": "%d"
+      },
+      "defaults": {
+        "game/post_sharp": "0"
+      }
+    },
+    {
+      "id": "color_grade",
+      "label": "Color Grade",
+      "group": "Video",
+      "help": "Lightweight post-FX contrast and saturation preset. Also in the game's Options (F1).",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "game/color_grade": "0"
+          }
+        },
+        {
+          "label": "Vivid",
+          "set": {
+            "game/color_grade": "1"
+          }
+        },
+        {
+          "label": "Crisp",
+          "set": {
+            "game/color_grade": "2"
+          }
+        },
+        {
+          "label": "Custom",
+          "set": {
+            "game/color_grade": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "game/color_grade": "0"
+      }
+    },
+    {
+      "id": "aniso",
+      "label": "Anisotropic Filtering",
+      "group": "Video",
+      "help": "Forces higher anisotropic filtering on non-comparison linear textures for sharper oblique surfaces.",
+      "choices": [
+        {
+          "label": "Game default",
+          "set": {
+            "video/aniso": "0"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "video/aniso": "2"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "video/aniso": "4"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "video/aniso": "8"
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "video/aniso": "16"
+          }
+        }
+      ],
+      "defaults": {
+        "video/aniso": "0"
+      }
+    },
+    {
+      "id": "shadow_scale",
+      "label": "Shadow Map Resolution",
+      "group": "Video",
+      "help": "Scales the 1024x1024 shadow map independently of Internal Resolution.",
+      "choices": [
+        {
+          "label": "1x (1024)",
+          "set": {
+            "video/shadow_scale": "1"
+          }
+        },
+        {
+          "label": "2x (2048)",
+          "set": {
+            "video/shadow_scale": "2"
+          }
+        },
+        {
+          "label": "4x (4096)",
+          "set": {
+            "video/shadow_scale": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "video/shadow_scale": "1"
+      }
+    },
+    {
       "id": "fps",
       "label": "FPS Counter",
       "help": "Also in the game's Options (F1).",
@@ -659,6 +806,139 @@
       ],
       "defaults": {
         "video/horplus": "0"
+      }
+    },
+    {
+      "id": "lod_bias",
+      "label": "Mipmap LOD Bias",
+      "group": "Advanced",
+      "help": "Adjusts mipmap selection on non-comparison linear samplers. Auto scales with Internal Resolution (-0.5 * log2(scale)).",
+      "choices": [
+        {
+          "label": "Game default",
+          "set": {
+            "video/lod_bias": ""
+          }
+        },
+        {
+          "label": "Auto",
+          "set": {
+            "video/lod_bias": "auto"
+          }
+        },
+        {
+          "label": "-0.5",
+          "set": {
+            "video/lod_bias": "-0.5"
+          }
+        },
+        {
+          "label": "-1.0",
+          "set": {
+            "video/lod_bias": "-1.0"
+          }
+        }
+      ],
+      "defaults": {
+        "video/lod_bias": ""
+      }
+    },
+    {
+      "id": "offrt_scale",
+      "label": "Offscreen RT Scale (experimental)",
+      "group": "Advanced",
+      "help": "Scales eligible RGBA8/RGBA16F offscreen render targets (320x180 or larger), excluding packed views.",
+      "choices": [
+        {
+          "label": "Off (1x)",
+          "set": {
+            "video/offrt_scale": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "video/offrt_scale": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "video/offrt_scale": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "video/offrt_scale": "1"
+      }
+    },
+    {
+      "id": "backbuffer_10bit",
+      "label": "10-bit Swap Chain",
+      "group": "Advanced",
+      "help": "Requests R10G10B10A2_UNORM for the swap chain and back-buffer PSOs to reduce banding (falls back to RGBA8 if unavailable).",
+      "choices": [
+        {
+          "label": "Off (RGBA8)",
+          "set": {
+            "video/backbuffer_10bit": "0"
+          }
+        },
+        {
+          "label": "On (R10G10B10A2)",
+          "set": {
+            "video/backbuffer_10bit": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "video/backbuffer_10bit": "0"
+      }
+    },
+    {
+      "id": "tex_replace",
+      "label": "Custom DDS Texture Replacement",
+      "group": "Advanced",
+      "help": "Loads matching <hash>.dds replacements from textures/replace/ (supports DXT1/3/5, RGBA8, BGRA8, DX10 BC7).",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/tex_replace": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/tex_replace": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "video/tex_replace": "0"
+      }
+    },
+    {
+      "id": "tex_dump",
+      "label": "Dump Game Textures (DDS)",
+      "group": "Advanced",
+      "help": "Exports 2D game textures to textures/dump/ by content hash for creating HD texture packs.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/tex_dump": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/tex_dump": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "video/tex_dump": "0"
       }
     }
   ],

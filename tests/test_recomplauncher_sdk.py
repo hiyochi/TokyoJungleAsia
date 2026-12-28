@@ -131,6 +131,9 @@ class RecompLauncherSdkTest(unittest.TestCase):
         valid_game_ints = {
             "smoothing": {0, 1, 2, 3},
             "sharpness": set(range(0, 101)),
+            "smaa_ultra": {0, 1},
+            "post_sharp": set(range(0, 101)),
+            "color_grade": {0, 1, 2, 3},
             "key_prompts": {0, 1},
             "vibration": {0, 1},
             "volume": set(range(0, 101)),
@@ -146,6 +149,13 @@ class RecompLauncherSdkTest(unittest.TestCase):
                                  "3440x1440", "3840x2160"},
             "video/output_aspect": {"fit", "stretch"},
             "video/horplus": {"0", "1"},
+            "video/aniso": {"0", "2", "4", "8", "16"},
+            "video/shadow_scale": {"1", "2", "4"},
+            "video/lod_bias": {"", "auto", "-0.5", "-1.0"},
+            "video/offrt_scale": {"1", "2", "3"},
+            "video/backbuffer_10bit": {"0", "1"},
+            "video/tex_replace": {"0", "1"},
+            "video/tex_dump": {"0", "1"},
             "launcher/ui_lang": {"auto", "zh", "en"},
             "launcher/dont_ask": {"0", "1"},
         }
