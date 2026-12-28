@@ -109,8 +109,8 @@ of all 20 patches on fresh `d7fff845` passes (`tests/test_ultrawide_output.py`).
 - Bicubic with `D3D12_DBG=1` + `D3D12_IQ=1` reported 0 `sev<=1` errors (clear-to-black bars + inner draw).
 - `TJ_OUTPUT_ASPECT=stretch` filled the whole target (`inner 3440x1440`, measured span `[0..1903]`, fraction 1.0000).
 
-Hor+ experimental mode checks (2026-12-28, 21st patch `tj-horplus.patch`): patch 21 is purely additive
-with default-off behavior verified unchanged on GPU (`horplus=0`, target 3440×1440 still
+GPU checks for experimental Hor+ (2026-12-28, 21st patch `tj-horplus.patch`)
+confirmed the default fit behavior (`horplus=0`, target 3440×1440 still
 logs `aspect-fit inner 2560x1440 at +440,+0` and uses pillarbox, `rc=0`). With `[video] horplus=1` (no manual
 `output_aspect`) at target 3440×1440: log shows `[tj-horplus] active (experimental): k=0.7442 (internal 1280x720
 -> target 3440x1440), full present stretch engaged` and FSR 1 pass into `inner 3440x1440` (no pillarbox);
@@ -125,10 +125,17 @@ desktop may scale the window. The two active runs reported k=0.7442 and k=0.5000
 Watch the moving title clouds near the right edge. The previous vertical seam was
 absent at both widths after classifying adjacent tiles by span and depth.
 Enter Survival and watch the opening tutorial pan toward the blue car. Compare
-the crosswalk and the rightmost dog as the camera moves. At both widths the dog
-disappeared while its shadow was still visible. The projection change cannot
-restore geometry omitted before submission. The exact culling stage is unconfirmed.
-`tests/test_horplus.py` verifies `k` math, activation threshold, patch order and clean apply of all 21 patches.
+the crosswalk and the rightmost dog as the camera moves. The dog previously disappeared
+near the original 16:9 edge while its shadow stayed visible. After regenerating
+`geometryjob17`, verify that the dog itself remains visible beyond that edge.
+Measure the edge at the client center plus `client_height × 8/9`, excluding window chrome.
+In the 1904-pixel-wide client, the dog was still fully visible 175 pixels past the edge
+at 3440×1440 and 251 pixels past it at 5120×1440. These are sample positions in the
+scaled window. The two output resolutions were confirmed in the FSR 1 log.
+
+`tests/test_horplus.py` checks patch order and clean application of all 21 patches.
+With Zig available it compiles the renderer functions and generated SPU hook together
+and checks draw classification, scale sharing, inactive cases and shadow-pass exclusion.
 
 ### GitHub Actions release (`v0.1.0`, 2026-12-28)
 

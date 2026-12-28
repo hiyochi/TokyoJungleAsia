@@ -30,6 +30,34 @@ def run(args):
     return result.stdout
 
 
+def patch_geometry_culling(source):
+    """Match the main geometry job's clip X to the renderer before SPU culling."""
+    signature = "void tj_geometryjob17spu_func_00004660(spu_context* ctx) {"
+    base = "ctx->gpr[22] = spu_ai(ctx->gpr[3], 224);"
+    load = "ctx->gpr[8] = spu_ls_read128(ctx, ctx->gpr[22]._u32[0] + 0x0);"
+    if source.count(signature) != 1:
+        raise ValueError("Expected one geometryjob17 culling function at 0x4660")
+    start = source.index(signature)
+    job = source[start:source.index("\n}", start)]
+    if job.count(base) != 1 or job.count(load) != 1 or job.index(base) > job.index(load):
+        raise ValueError("Unexpected geometryjob17 clip X load at 0x4660")
+    pos = start + job.index(load) + len(load)
+    hook = """
+#ifdef _WIN32
+        /* Job +0xD4 packs guest viewport width and height. Scale the register
+         * only, leaving local store and the 1024x1024 shadow pass intact. */
+        {
+            extern float tj_horplus_k(void);
+            const float k = tj_horplus_k();
+            if (k < 0.9999f &&
+                spu_ls_read32(ctx, ctx->gpr[3]._u32[0] + 0xD4) == ((1280u << 16) | 720u)) {
+                for (int i = 0; i < 4; ++i) ctx->gpr[8]._f32[i] *= k;
+            }
+        }
+#endif"""
+    return source[:pos] + hook + source[pos:]
+
+
 def main():
     registry = (ROOT / "src" / "gen" / "spu_workloads.c").read_text()
     names = {fp.upper(): name for name, fp in
@@ -56,6 +84,8 @@ def main():
         for source in dest.glob("*.[ch]"):
             text = source.read_text()
             fixed = text.replace('"../../runtime/spu/', '"')
+            if name == "geometryjob17" and source.name == "spu_recomp.c":
+                fixed = patch_geometry_culling(fixed)
             if fixed != text:
                 source.write_text(fixed)
         count = len(json.loads(funcs.read_text()))

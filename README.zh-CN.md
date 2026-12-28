@@ -237,7 +237,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
   - **`output_aspect=stretch`（拉伸铺满，扩视野不变）**：写 `output_aspect=stretch`（或环境变量 `TJ_OUTPUT_ASPECT=stretch`）。画面横向拉满全屏，但 3D 物体和 2D 文字都会被拉宽（不推荐）。
   - **Hor+ 视野扩展（实验性）**。勾选目标输出分辨率右侧的开关，点击「开始游戏」保存。也可以在 `launcher.ini` 的 `[video]` 下设置 `horplus=1`。非空环境变量 `TJ_HORPLUS` 优先。默认关闭，输出画幅宽于 16:9 时才生效，无需另设 `output_aspect`。
     - 水平视野扩大，垂直构图和 3D 物体比例保持不变。内部渲染分辨率固定时，水平方向的采样密度会降低。
-    - 标题云层的相邻图块已统一缩放。部分 HUD 仍居中显示，预渲染动画可能拉伸。教程开场镜头移动时，扩展区域内的小狗可能提前消失，地面仍有影子。遇到这些问题可关闭 Hor+ 并使用 `fit`。
+    - 已修复教程开场镜头平移时小狗在原 16:9 边界提前消失的问题。部分 HUD 仍居中显示，预渲染动画可能拉伸。遇到这些问题可关闭 Hor+ 并使用 `fit`。
 - **组合举例**：内部 `1280×720` + 目标 `1920×1080` + `FSR 1`（1.5 倍超分 Quality 比例）；内部 `2560×1440` + 目标 `1920×1080` + `FSR 1` 或 `Off` 双三次（2K 超采样缩到 1080p）；内部 `3840×2160`（×3）+ 目标 `1920×1080`（开启重采样后 4K 内部不再受显示器必须 4K 的限制）。
 
 | 你的显示器 | 推荐选择 | 原因 |
@@ -424,7 +424,7 @@ EBOOT.BIN ──RPCS3 + 你的 .rap（亚版光盘不需要 .rap）──► EBO
 - **游戏内覆盖菜单中英文双语（本 Fork）**：`patches/ps3recomp/tj-overlay-zh.patch`（第 18 个补丁）修改 `libs/input/cellPad.c`：新增 `pad_ovl_lang_zh()` 语言判定与 `pad_ovl_tr()` 字符串映射，`pad_ovl_text` 改为 UTF-8 转 UTF-16 的 `DrawTextW`（中文用微软雅黑、英文用 Segoe UI），F1 选项页和 F2 按键页的所有标题、选项、帮助、按键动作名与状态提示全部支持中文，注册 ABI 与保存键值完全不变。测试见 `tests/test_overlay_zh.py`（语言优先级、覆盖率、GDI 位图真实渲染）。
 - **通用后渲染重采样通道（本 Fork）**：`patches/ps3recomp/tj-output-resample.patch`（第 19 个补丁）扩展了输出尺寸解析（环境变量 `TJ_OUTPUT_RES` 与 ini `[video] output_res` 等优先级链）、任意目标尺寸下的窗口工作区自适应、开启重采样时对内部 3x（4K）限制的解除，并把默认重采样滤波从双线性升级为 Catmull-Rom 双三次（在 `third_party/fsr1/tj_fsr1_wrap.h` 的 `blit_ps`）。启动器新增 `目标输出分辨率（重采样）` 选择器（`[video] output_res`）。测试见 `tests/test_output_resample.py`。
 - **超宽 21:9 输出与比例保持黑边（本 Fork）**：`patches/ps3recomp/tj-ultrawide-output.patch`（第 20 个补丁）在重采样通道里加入内画幅视口计算 `d3d12_present_inner_viewport` 与 `output_aspect`（`fit` 默认保持比例、黑边清黑 `d3d12_present_clear_bb_bars`；`stretch` 铺满），FSR 1 的 EASU/RCAS 通过未用常量槽传画幅原点偏移，SMAA pass 3 与 FXAA 改视口/裁剪矩形到内画幅，四种滤波全部支持超宽输出。启动器预设新增 `2560 × 1080 (21:9)` 与 `3440 × 1440 (21:9)`。测试见 `tests/test_ultrawide_output.py`（几何计算与全补丁干净应用）及实机像素测量（`docs/TESTING.md`）。
-- **实验性 Hor+ 视野扩展**。第 21 个补丁 `patches/ps3recomp/tj-horplus.patch` 在主场景顶点着色器中按内部与输出宽高比的比值缩放横坐标，呈现时恢复物体比例。`tests/test_horplus.py` 检查补丁顺序、缩放比例和绘制分类。
+- **实验性 Hor+ 视野扩展**。第 21 个补丁 `patches/ps3recomp/tj-horplus.patch` 和 `scripts/tj_lift_spu.py` 让主场景顶点着色器与 SPU 几何剔除共用同一水平缩放比例，呈现时恢复物体比例。手动升级时需重新生成 SPU 代码并编译。`tests/test_horplus.py` 检查补丁顺序、缩放比例、绘制分类和剔除范围。
 
 </details>
 

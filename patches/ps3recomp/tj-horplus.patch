@@ -1,7 +1,15 @@
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
-@@ -11340,6 +11340,96 @@
+@@ -33,6 +33,7 @@
+ #include "../../runtime/spu/spu_reservation.h"
+ #include <stdio.h>
+ #include <stdarg.h>
++#include <stdatomic.h>
+ #include <string.h>
+ #include <stdlib.h>
+ #include <math.h>
+@@ -11340,6 +11341,95 @@
      *h = s_d3d.out_h ? s_d3d.out_h : s_d3d.height;
  }
  
@@ -20,24 +28,24 @@ diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
 + * unusual 2D backgrounds or movies may still stretch. */
 +static int tj_horplus_enabled(void)
 +{
-+    static int cached = -1;
-+    if (cached >= 0) return cached;
 +    const char* v = getenv("TJ_HORPLUS");
-+    if (v && *v) { cached = atoi(v) != 0 ? 1 : 0; return cached; }
++    if (v && *v) return atoi(v) != 0;
 +    char file[MAX_PATH];
 +    DWORD n = GetEnvironmentVariableA("TJ_OPTIONS_FILE", file, (DWORD)sizeof(file));
-+    if (n > 0 && n < (DWORD)sizeof(file)) {
-+        cached = GetPrivateProfileIntA("video", "horplus", 0, file) != 0 ? 1 : 0;
-+        return cached;
-+    }
-+    cached = 0;
-+    return cached;
++    return n > 0 && n < (DWORD)sizeof(file) &&
++           GetPrivateProfileIntA("video", "horplus", 0, file) != 0;
 +}
 +
-+static float tj_horplus_k(void)
++/* SPU geometry workers need only this scalar, never the device or ini state. */
++static _Atomic float s_tj_horplus_k = 1.0f;
++
++float tj_horplus_k(void)
 +{
-+    static float cached = -1.0f;
-+    if (cached >= 0.0f) return cached;
++    return atomic_load_explicit(&s_tj_horplus_k, memory_order_relaxed);
++}
++
++static void tj_horplus_configure(void)
++{
 +    float k = 1.0f;
 +    if (tj_horplus_enabled()) {
 +        const u32 gw = s_d3d.width ? s_d3d.width : 1280u;
@@ -54,8 +62,7 @@ diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
 +            }
 +        }
 +    }
-+    cached = k;
-+    return cached;
++    atomic_store_explicit(&s_tj_horplus_k, k, memory_order_relaxed);
 +}
 +
 +/* Main-scene draws on a full 16:9 display viewport: scale 3D geometry and small
@@ -107,14 +114,31 @@ diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
      if (cached >= 0) return cached;
      const char* v = getenv("TJ_OUTPUT_ASPECT");
      if (v && *v) {
-@@ -17597,6 +17689,10 @@
+@@ -17597,6 +17689,11 @@
      const float* vo_ = st->viewport_offset;
      vpx[0] = vpx[1] = vpx[3] = 1.0f;
      vpx[4] = vpx[5] = vpx[7] = 0.0f;
 +    /* tj-horplus.patch: experimental Hor+ clip-X compression for main-scene draws. */
-+    if (tj_horplus_k() < 0.9999f && tj_horplus_should_scale(dr, st)) {
-+        vpx[0] = tj_horplus_k();
++    const float horplus_k = tj_horplus_k();
++    if (horplus_k < 0.9999f && tj_horplus_should_scale(dr, st)) {
++        vpx[0] = horplus_k;
 +    }
      if (vs_[2] != 0.0f) { vpx[2] = vs_[2]; vpx[6] = vo_[2]; }
      else                { vpx[2] = 1.0f;   vpx[6] = 0.0f;   }
      /* HLSL packs these uints into one 16-byte cbuffer register. */
+@@ -30225,6 +30322,7 @@
+         printf("[D3D12] ERROR: D3D12 initialization failed\n");
+         return -1;
+     }
++    tj_horplus_configure();
+     /* Swap-chain buffers begin in PRESENT; prefix mode maintains this state
+      * explicitly instead of assuming every submit advances the swap chain. */
+     s_d3d.backbuffer_state = D3D12_RESOURCE_STATE_PRESENT;
+@@ -30421,6 +30519,7 @@
+     if (s_d3d.hwnd) DestroyWindow(s_d3d.hwnd);
+ 
+     rsx_set_backend(NULL);
++    atomic_store_explicit(&s_tj_horplus_k, 1.0f, memory_order_relaxed);
+     s_d3d.initialized = 0;
+ 
+     printf("[D3D12] Backend shut down\n");

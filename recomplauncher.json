@@ -642,7 +642,7 @@
       "id": "horplus",
       "label": "Ultrawide Hor+ 3D Field of View (experimental)",
       "group": "Advanced",
-      "help": "Expands real 3D horizontal view when Target Output Resolution is wider than internal (e.g. 3440x1440 or Monitor native on a 21:9 screen) and stretches the output back so 3D objects keep their proportions. Actors may disappear near the edges. Some menus and movies may stretch.",
+      "help": "Shows more of the world on both sides when the target output is wider than the internal picture. 3D objects keep their proportions. Some HUD elements stay centered and movies may stretch.",
       "choices": [
         {
           "label": "Off (recommended default)",

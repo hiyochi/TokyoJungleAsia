@@ -221,19 +221,22 @@ target aspect ratios:
 
 ## `tj-horplus.patch`
 
-21st and last patch (applied after `tj-ultrawide-output.patch`), purely additive in
-`libs/video/rsx_d3d12_backend.c`. Adds an opt-in,
-experimental **Hor+ (horizontal FOV widening)** mode:
+Apply this 21st patch after `tj-ultrawide-output.patch`. For manual builds, regenerate
+SPU sources with `scripts/tj_lift_spu.py`, run the usual loop fusion and rebuild the
+engine. The standard build script runs these steps when the patch changes.
 
 - **Enable**: `TJ_HORPLUS=1` environment variable or `horplus=1` under `[video]` in the
   `TJ_OPTIONS_FILE` ini (`launcher.ini`); default is `0` (off — `tj_horplus_k()` returns
   `1.0f` and both `vp_posscale.x` and `tj_output_aspect_fit` behave identically to patch 20).
-- **Automatic ratio & full present stretch**: `tj_horplus_k()` computes
-  `k = (gw * oh) / (gh * ow)` (internal aspect / target output aspect) only when output
-  is wider than internal (`ow * gh > gw * oh`); otherwise `k = 1.0f` (no-op on 16:9 targets).
-  `tj_horplus_k()` is cached once per run and used by both record and present so they
-  always agree. When `k < 0.9999f`, `tj_output_aspect_fit()` returns `0`, engaging the
-  full-backbuffer present stretch automatically (user does not need `output_aspect=stretch`).
+- **Shared horizontal scale**. After successful D3D12 initialization, `tj_horplus_configure()`
+  publishes `k = (gw * oh) / (gh * ow)` for wider outputs, with a minimum of 0.2.
+  `tj_horplus_k()` reads this atomic value for draw recording, presentation and SPU workers.
+  It returns 1 before initialization, after shutdown, when disabled or on narrower and 16:9 outputs.
+  When `k < 0.9999f`, `tj_output_aspect_fit()` returns 0 to fill the back buffer.
+- **SPU culling**. In `geometryjob17` at `0x4660`, the lifter scales all four components
+  of the clip X row loaded from job offset `+0xE0` into `r8`, including translation.
+  The packed viewport at `+0xD4` must be 1280×720. This leaves the 1024×1024 shadow
+  pass, local store and other matrix rows unchanged. A missing or ambiguous load fails the lift.
 - **Per-draw clip-X compression (`vpx[0] = k`)**: in `vp_record_cb`, for draws targeting the
   main display with a full 16:9 viewport (`dr->vp_w >= 1280`, aspect within 1/36 of 16:9)
   selected by `tj_horplus_should_scale`, `vp_posscale.x` becomes `k` instead of `1.0f`. The
@@ -244,6 +247,6 @@ experimental **Hor+ (horizontal FOV widening)** mode:
   and XY coordinates within [-4, 4]. A span of at least 1.985 in X preserves full width
   when depth testing is off or the Y span is below 0.5. This keeps adjacent scrolling
   tiles together even when one extends to X = 3. Small HUD pieces stay in the central
-  16:9 area. Movies may stretch. The guest can cull actors in the extended side areas.
+  16:9 area. Movies may stretch. Other culling paths have not been verified.
   See `docs/TESTING.md` for the camera pan check and
   `tests/test_horplus.py`.
