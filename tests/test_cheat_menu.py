@@ -132,7 +132,7 @@ static int register_all(void) {
     cellPad_overlay_register_option("FPS counter", "Frames per second in the top-left corner.", off_on, 2, og0, os0);
     cellPad_overlay_register_option("Vibration", "Controller rumble.", off_on, 2, og1, os1);
     CHECK(cellPad_overlay_register_cheat("Infinite Health", "Restores health to maximum whenever it drops.", off_on, 2, cg0, cs0) == 0);
-    CHECK(cellPad_overlay_register_cheat("Never Hungry", "Hunger stops draining and the stomach gauge is kept full.", off_on, 2, cg1, cs1) == 1);
+    CHECK(cellPad_overlay_register_cheat("Never Hungry", "Keeps the hunger gauge full; prey and food are still consumed normally.", off_on, 2, cg1, cs1) == 1);
     CHECK(cellPad_overlay_register_cheat("Infinite Stamina", "Stamina never runs out.", off_on, 2, cg2, cs2) == 2);
     CHECK(cellPad_overlay_register_cheat("Move Speed", "Player running speed multiplier (1x to 2x).", speeds, 11, cg3, cs3) == 3);
     CHECK(cellPad_overlay_register_cheat("Strong Attack", "Attacks deal massive damage (game Strong Mode).", off_on, 2, cg4, cs4) == 4);
@@ -409,13 +409,25 @@ int main() {
     CHECK(getf(P0 + 0x108) == 12.0f);
     CHECK(tj_cheat_set_value(TJ_CHEAT_INF_HP, 0) == 1);
 
-    /* Never Hungry sets official NeverSubFood byte and fills stomach to max. */
+    /* Regression: Never Hungry must NEVER set NeverSubFood (nonzero skips
+     * `bl 0x4C980` prey subtraction in func_0005BEB8, making carcasses infinite).
+     * It only tops up stomach fullness and actively clears NeverSubFood to 0. */
+    s_ram[0xC03F77] = 1;   /* stale value from an earlier toggle version */
     CHECK(tj_cheat_set_value(TJ_CHEAT_NO_HUNGER, 1) == 1);
+    CHECK(vm_read8(0xC03F77u) == 0);   /* cleared immediately on enable */
     tj_cheats_apply_once();
-    CHECK(vm_read8(0xC03F77u) == 1);
-    CHECK(getf(P0 + 0x188) == 150.0f && getf(P1 + 0x188) == 150.0f);
-    CHECK(tj_cheat_set_value(TJ_CHEAT_NO_HUNGER, 0) == 1);
     CHECK(vm_read8(0xC03F77u) == 0);
+    CHECK(getf(P0 + 0x188) == 150.0f && getf(P1 + 0x188) == 150.0f);
+    /* External writer sets NeverSubFood again: worker clears it back to 0. */
+    s_ram[0xC03F77] = 1;
+    putf(P0 + 0x188, 40.0f);
+    tj_cheats_apply_once();
+    CHECK(vm_read8(0xC03F77u) == 0 && getf(P0 + 0x188) == 150.0f);
+    /* Disable stops stomach maintenance and still leaves NeverSubFood at 0. */
+    CHECK(tj_cheat_set_value(TJ_CHEAT_NO_HUNGER, 0) == 1);
+    putf(P0 + 0x188, 40.0f);
+    tj_cheats_apply_once();
+    CHECK(vm_read8(0xC03F77u) == 0 && getf(P0 + 0x188) == 40.0f);
 
     /* Infinite Stamina + Strong Attack flags and scene-reset resilience. */
     CHECK(tj_cheat_set_value(TJ_CHEAT_INF_STAMINA, 1) == 1);

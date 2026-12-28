@@ -55,7 +55,7 @@ diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
 +        {"Zero Toxicity", "零毒性"},
 +        {"Refill Health & Food", "立即补满生命与饱食"},
 +        {"Restores health to maximum whenever it drops.", "生命下降时立即恢复至最大值。"},
-+        {"Hunger stops draining and the stomach gauge is kept full.", "饥饿不再加深，饱食度自动保持满格。"},
++        {"Keeps the hunger gauge full; prey and food are still consumed normally.", "饱食度自动保持满格；猎物与食物仍正常消耗。"},
 +        {"Stamina never runs out.", "冲刺与闪避的体力不会耗尽。"},
 +        {"Player running speed multiplier (1x to 2x).", "角色移动速度倍率（1x 至 2x）。"},
 +        {"Attacks deal massive damage (game Strong Mode).", "攻击造成极高伤害（游戏内置强力模式）。"},

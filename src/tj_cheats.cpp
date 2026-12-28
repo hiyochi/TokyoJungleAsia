@@ -72,7 +72,11 @@ void write_f32(uint32_t ea, float f)
     vm_write32(ea, u);
 }
 
-/* Global debug flags live in .bss and are single-byte booleans (lbz/stb). */
+/* Global debug flags live in .bss and are single-byte booleans (lbz/stb).
+ * NeverSubFood is NEVER set to 1: in func_0005BEB8 (0x5BFB8) a non-zero value
+ * branches around the normal eat path at 0x5BFF8 and skips `bl 0x4C980`, which
+ * subtracts the prey/food amount, so carcasses can be eaten forever. Never
+ * Hungry instead keeps NeverSubFood at 0 and only tops up stomach fullness. */
 bool write_flag(int32_t toc_off, uint8_t value)
 {
     const uint32_t slot_ea = uint32_t(int32_t(kTocBase) + toc_off);
@@ -143,14 +147,18 @@ int cheat_set(int index, int v)
     }
     if (v != 0 && v != 1) return -1;
     g_cheat[index].store(v, std::memory_order_relaxed);
+    /* Never Hungry never uses NeverSubFood (it disables carcass consumption);
+     * actively clear it both on enable and disable so stale values never linger. */
+    if (index == TJ_CHEAT_NO_HUNGER) {
+        write_flag(kTocNeverSubFood, 0);
+        return 1;
+    }
     if (!v) {
         /* Restore built-in debug flags right away on disable. */
-        if (index == TJ_CHEAT_NO_HUNGER)   write_flag(kTocNeverSubFood, 0);
         if (index == TJ_CHEAT_INF_STAMINA) write_flag(kTocNeverStaminaOut, 0);
         if (index == TJ_CHEAT_STRONG_ATK)  write_flag(kTocStrongMode, 0);
     } else {
         /* Apply flag immediately; worker keeps it set across scene resets. */
-        if (index == TJ_CHEAT_NO_HUNGER)   write_flag(kTocNeverSubFood, 1);
         if (index == TJ_CHEAT_INF_STAMINA) write_flag(kTocNeverStaminaOut, 1);
         if (index == TJ_CHEAT_STRONG_ATK)  write_flag(kTocStrongMode, 1);
     }
@@ -204,7 +212,7 @@ void tj_cheats_apply_once(void)
     if (g_cheat[TJ_CHEAT_STRONG_ATK].load(std::memory_order_relaxed))
         write_flag(kTocStrongMode, 1);
     const int no_hunger = g_cheat[TJ_CHEAT_NO_HUNGER].load(std::memory_order_relaxed);
-    if (no_hunger) write_flag(kTocNeverSubFood, 1);
+    if (no_hunger) write_flag(kTocNeverSubFood, 0);
 
     const int hp = g_cheat[TJ_CHEAT_INF_HP].load(std::memory_order_relaxed);
     const int toxin = g_cheat[TJ_CHEAT_NO_TOXIN].load(std::memory_order_relaxed);
@@ -223,7 +231,7 @@ void tj_cheats_init(void)
         cellPad_overlay_register_cheat("Infinite Health",
             "Restores health to maximum whenever it drops.", off_on, 2, g0, s0);
         cellPad_overlay_register_cheat("Never Hungry",
-            "Hunger stops draining and the stomach gauge is kept full.", off_on, 2, g1, s1);
+            "Keeps the hunger gauge full; prey and food are still consumed normally.", off_on, 2, g1, s1);
         cellPad_overlay_register_cheat("Infinite Stamina",
             "Stamina never runs out.", off_on, 2, g2, s2);
         cellPad_overlay_register_cheat("Move Speed",

@@ -17,7 +17,7 @@ extern "C" {
 
 enum {
     TJ_CHEAT_INF_HP = 0,       /* keep current HP topped to max HP */
-    TJ_CHEAT_NO_HUNGER,        /* NeverSubFood flag + stomach gauge top-up */
+    TJ_CHEAT_NO_HUNGER,        /* stomach gauge top-up (NeverSubFood stays 0!) */
     TJ_CHEAT_INF_STAMINA,      /* NeverStaminaOut flag */
     TJ_CHEAT_STRONG_ATK,       /* StrongMode flag (100,000 base attack damage) */
     TJ_CHEAT_NO_TOXIN,         /* keep toxicity meter at 0 */

@@ -405,7 +405,7 @@ cycle pages with LB/RB on a controller; Up/Down to select, Left/Right/A to chang
 game key). Opening any overlay page blocks game input but does not pause the game, so press Start to pause
 first. Entries:
 - **Infinite Health**: tops current HP back up to maximum whenever it drops (never lowers buffed HP).
-- **Never Hungry**: enables the game's built-in `NeverSubFood` flag and tops the stomach gauge up.
+- **Never Hungry**: tops the hunger/stomach gauge (`+0x188`) back up to its max (`+0x18C`) without touching `NeverSubFood` (that debug flag skips prey subtraction), so prey and food are still consumed normally and give calories.
 - **Infinite Stamina**: enables the game's built-in `NeverStaminaOut` flag.
 - **Move Speed** (`1x` to `2x` in `0.1x` steps): a frame-level hook inserted by `post_lift.py` into the character movement update (`func_0006A4EC` at `loc_0006A660`) scales the speed term in the player's displacement formula before collision, leaving NPCs, global time and audio untouched.
 - **Strong Attack**: enables the game's built-in `StrongMode` flag (massive attack damage).
