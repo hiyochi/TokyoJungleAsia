@@ -139,6 +139,9 @@ source\ps3recomp   ps3recomp, MIT (source\ps3recomp\LICENSE), github.com/sp00nzn
 source\tokyojungle\third_party\smaa
                    SMAA by Jorge Jimenez et al., MIT (third_party\smaa\LICENSE.txt),
                    github.com/iryoku/smaa
+source\tokyojungle\third_party\fsr1
+                   AMD FidelityFX Super Resolution 1.0 (EASU / RCAS), MIT
+                   (third_party\fsr1\LICENSE.txt), github.com/GPUOpen-Effects/FidelityFX-FSR
 tools\zig          Zig, MIT (tools\zig\LICENSE), ziglang.org; contains LLVM/Clang, libc++ and
                    libc++abi (Apache-2.0 with LLVM exception) and mingw-w64 (tools\zig\lib\libc\mingw)
 tools\python       CPython 3.12, PSF License (tools\python\LICENSE.txt), python.org; packages in

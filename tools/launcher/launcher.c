@@ -81,7 +81,7 @@
 #define MAXP 1024
 
 enum { ID_RES_720 = 101, ID_RES_2K, ID_RES_4K, ID_WINDOWED, ID_FULLSCREEN, ID_LANG, ID_FPS,
-       ID_INTRO, ID_SKIP, ID_SAVES, ID_LOGS, ID_QUIT, ID_PLAY,
+       ID_INTRO, ID_SKIP, ID_FSR, ID_HORPLUS, ID_OUT_RES, ID_SAVES, ID_LOGS, ID_QUIT, ID_PLAY,
        ID_FOLDER, ID_RAP, ID_BUILD, ID_BUILDLOG,   /* the setup screen */
        /* built-in live log view (replaces opening build.log in an external editor) */
        ID_LOG_BACK, ID_LOG_TAB_BUILD, ID_LOG_TAB_STDOUT, ID_LOG_TAB_STDERR,
@@ -97,6 +97,9 @@ typedef struct {
     int skip;        /* 1: start directly next time */
     int show_fps;    /* 1: FPS counter in the game ([game] show_fps; F1 in game saves it too) */
     int skip_intro;  /* 1: no logos before the title ([game] skip_intro; F1 in game saves it too) */
+    int fsr;         /* 1: FSR 1 shortcut to monitor-native output ([video] fsr) */
+    int horplus;     /* saved preference, effective only on wider targets */
+    wchar_t out_res[24]; /* post-render resample target: internal | monitor | "1920x1080" ([video] output_res) */
     int language;    /* PS3 system language (CELL_SYSUTIL_LANG_*), -1: not chosen yet */
 } Settings;
 
@@ -305,6 +308,28 @@ static void open_folder(const wchar_t* dir) {
     ShellExecuteW(NULL, L"open", dir, NULL, NULL, SW_SHOWNORMAL);
 }
 
+/* Target output resolutions offered by the Output resolution selector ([video] output_res).
+ * Any other "WxH" written into launcher.ini is also accepted and shown verbatim. */
+static const wchar_t* const g_out_res_presets[] = {
+    L"internal", L"monitor", L"1280x720", L"1600x900", L"1920x1080",
+    L"2560x1080", L"2560x1440", L"3440x1440", L"3840x2160"
+};
+#define OUT_RES_PRESET_COUNT (sizeof g_out_res_presets / sizeof g_out_res_presets[0])
+
+static int parse_out_res_wh(const wchar_t* s, unsigned* w, unsigned* h) {
+    if (!s || !*s) return 0;
+    wchar_t* end = NULL;
+    long lw = wcstol(s, &end, 10);
+    if (!end || end == s || (*end != L'x' && *end != L'X')) return 0;
+    const wchar_t* hs = end + 1;
+    long lh = wcstol(hs, &end, 10);
+    if (!end || end == hs || *end) return 0;
+    if (lw < 64 || lh < 64 || lw > 16384 || lh > 16384) return 0;
+    if (w) *w = (unsigned)lw;
+    if (h) *h = (unsigned)lh;
+    return 1;
+}
+
 static void load_settings(void) {
     /* scale=1..3; older launcher.ini files have resolution_2k=0/1 instead. */
     const int old_2k = GetPrivateProfileIntW(L"video", L"resolution_2k", 0, g_ini) != 0;
@@ -315,6 +340,20 @@ static void load_settings(void) {
     g_settings.language = GetPrivateProfileIntW(L"game", L"language", -1, g_ini);
     g_settings.show_fps = GetPrivateProfileIntW(L"game", L"show_fps", 0, g_ini) != 0;
     g_settings.skip_intro = GetPrivateProfileIntW(L"game", L"skip_intro", 0, g_ini) != 0;
+    g_settings.horplus = GetPrivateProfileIntW(L"video", L"horplus", 0, g_ini) != 0;
+    g_settings.fsr = GetPrivateProfileIntW(L"video", L"fsr", 0, g_ini) != 0;
+    GetPrivateProfileStringW(L"video", L"output_res", L"internal", g_settings.out_res, 24, g_ini);
+    unsigned ow = 0, oh = 0;
+    if (_wcsicmp(g_settings.out_res, L"internal") && _wcsicmp(g_settings.out_res, L"monitor") &&
+        !parse_out_res_wh(g_settings.out_res, &ow, &oh))
+        wcscpy(g_settings.out_res, L"internal");
+    /* Older ini with fsr=1 and no output_res entry used monitor-native FSR output. */
+    if (g_settings.fsr && !_wcsicmp(g_settings.out_res, L"internal")) {
+        wchar_t cur[4];
+        GetPrivateProfileStringW(L"video", L"output_res", L"", cur, 4, g_ini);
+        if (!cur[0]) wcscpy(g_settings.out_res, L"monitor");
+    }
+    if (_wcsicmp(g_settings.out_res, L"monitor")) g_settings.fsr = 0;
 }
 
 static void save_settings(void) {
@@ -325,6 +364,9 @@ static void save_settings(void) {
     WritePrivateProfileStringW(L"launcher", L"dont_ask", g_settings.skip ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"game", L"show_fps", g_settings.show_fps ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"game", L"skip_intro", g_settings.skip_intro ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"video", L"fsr", g_settings.fsr ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"video", L"horplus", g_settings.horplus ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"video", L"output_res", g_settings.out_res, g_ini);
     if (g_settings.language >= 0) {
         wchar_t v[8];
         swprintf(v, 8, L"%d", g_settings.language);
@@ -1823,14 +1865,15 @@ static int g_dpi = 96;
 
 /* Layout in 96-DPI pixels. */
 enum { WIN_W = 560, MARGIN = 28, BANNER_H = 200, GAP = 10, TOGGLE_H = 38, BUTTON_H = 40,
-       LABEL_H = 22, RES_HINT_H = 40, DISPLAY_HINT_H = 20, LANG_HINT_H = 20, SKIP_H = 28,
+       LABEL_H = 22, RES_HINT_H = 40, DISPLAY_HINT_H = 20, FSR_HINT_H = 20, LANG_HINT_H = 20, SKIP_H = 28,
+       OUT_RES_HINT_H = 20,
        SETUP_HINT_H = 20, PROGRESS_H = 12, BUILD_HINT_H = 40 };
 
 static HFONT g_f_title, g_f_sub, g_f_label, g_f_button, g_f_play, g_f_hint, g_f_arrow;
 static HBRUSH g_bg;
 static HBITMAP g_banner;
 static HWND g_hot;   /* button under the mouse */
-static int g_y_res, g_y_display, g_y_lang;
+static int g_y_res, g_y_out_res, g_y_display, g_y_lang, g_y_fsr_hint;
 static int g_y_folder, g_y_rap, g_y_build;   /* setup screen */
 
 /* ---- launcher UI strings (English / Simplified Chinese) -----------------------
@@ -1864,6 +1907,8 @@ typedef enum {
     S_UPD_EXTRACTING, S_UPD_APPLYING, S_UPD_CANCELLED, S_UPD_CHECK_FAILED,
     S_FMT_UPD_CHECK_ERR, S_FMT_UPD_FAILED, S_UPD_FAIL_OPEN_LOG, S_UPD_START_NEW_FAIL,
     S_UPD_MANAGED_BY_RL,
+    S_BTN_FSR, S_HINT_FSR,
+    S_LBL_OUT_RES, S_HINT_OUT_RES, S_OUT_RES_INTERNAL, S_OUT_RES_MONITOR, S_BTN_HORPLUS,
     S_COUNT
 } StrId;
 
@@ -1873,7 +1918,7 @@ static const wchar_t* const g_str_en[S_COUNT] = {
     L"Saves", L"Logs", L"Quit", L"Play", L"Game ISO or folder", L"License",
     L"Build the game", L"Build log",
     L", on", L", off", L", selected", L"Language: %ls",
-    L"Recompiled for PC", L"RESOLUTION",
+    L"Recompiled for PC", L"INTERNAL RENDER RESOLUTION",
     L"1280 \x00D7 720 is the PS3's own and lighter. The others are sharper; 3840 \x00D7 2160 plays full screen.",
     L"1280 \x00D7 720 is the PS3's own and lighter. 2560 \x00D7 1440 is sharper; on a 1080p screen it works as supersampling.",
     L"DISPLAY", L"Full screen fills the monitor without changing its resolution.",
@@ -1929,7 +1974,14 @@ static const wchar_t* const g_str_en[S_COUNT] = {
     L"Could not check for updates:\n\n%ls", L"Update failed:\n\n%ls",
     L"Update failed:\n\n%ls\n\nOpen the folder with launcher-update.log?",
     L"Update installed, but TokyoJungle.exe could not be restarted automatically. Start it manually from:",
-    L"Updates are managed by RecompLauncher (Updates tab / game page)."
+    L"Updates are managed by RecompLauncher (Updates tab / game page).",
+    L"AMD FSR 1 upscaling to the screen",
+    L"Full screen; Resolution above = internal render size (F1 for sharpness).",
+    L"OUTPUT RESOLUTION (RESAMPLE TARGET)",
+    L"Hor+ expands the horizontal view only on outputs wider than 16:9.",
+    L"Same as internal render (off)",
+    L"Monitor native resolution (1:1)",
+    L"Hor+ FOV (experimental)"
 };
 
 static const wchar_t* const g_str_zh[S_COUNT] = {
@@ -1938,7 +1990,7 @@ static const wchar_t* const g_str_zh[S_COUNT] = {
     L"存档", L"日志", L"退出", L"开始游戏", L"游戏 ISO 或目录", L"授权文件",
     L"构建游戏", L"构建日志",
     L"，开", L"，关", L"，已选中", L"语言：%ls",
-    L"静态重编译 PC 版", L"分辨率",
+    L"静态重编译 PC 版", L"内部渲染分辨率",
     L"1280 × 720 为 PS3 原生分辨率，最轻量；其余更清晰，3840 × 2160 以全屏运行。",
     L"1280 × 720 为 PS3 原生分辨率；2560 × 1440 在 1080p 屏幕上相当于超采样，更清晰。",
     L"显示模式", L"全屏铺满显示器，不改变显示器自身的分辨率。",
@@ -1993,7 +2045,14 @@ static const wchar_t* const g_str_zh[S_COUNT] = {
     L"无法检查更新：\n\n%ls", L"更新失败：\n\n%ls",
     L"更新失败：\n\n%ls\n\n是否打开 launcher-update.log 所在的日志文件夹？",
     L"更新已安装，但未能自动重启 TokyoJungle.exe，请手动双击启动它：",
-    L"由 RecompLauncher 管理更新，请在 RecompLauncher 中升级。"
+    L"由 RecompLauncher 管理更新，请在 RecompLauncher 中升级。",
+    L"AMD FSR 1 超分至屏幕原生分辨率",
+    L"以全屏运行；上方分辨率作内部渲染尺寸，F1 可调平滑与锐度。",
+    L"目标输出分辨率（重采样）",
+    L"Hor+ 仅在输出画幅宽于 16:9 时扩展水平视野。",
+    L"跟随内部渲染（不重采样）",
+    L"显示器原生分辨率（1:1）",
+    L"Hor+ 视野扩展（实验性）"
 };
 _Static_assert(sizeof(g_str_en) / sizeof(g_str_en[0]) == S_COUNT, "en string table size");
 _Static_assert(sizeof(g_str_zh) / sizeof(g_str_zh[0]) == S_COUNT, "zh string table size");
@@ -2003,6 +2062,35 @@ static const wchar_t* ui_str_lang(int id, int zh) {
     return (zh ? g_str_zh : g_str_en)[id];
 }
 static const wchar_t* ui_str(int id) { return ui_str_lang(id, g_ui_zh); }
+
+static void step_out_res(int dir) {
+    int cur = -1;
+    for (size_t i = 0; i < OUT_RES_PRESET_COUNT; i++)
+        if (!_wcsicmp(g_settings.out_res, g_out_res_presets[i])) { cur = (int)i; break; }
+    const int n = (int)OUT_RES_PRESET_COUNT;
+    const int next = cur < 0 ? (dir > 0 ? 0 : n - 1) : ((cur + (dir < 0 ? -1 : 1)) % n + n) % n;
+    wcscpy(g_settings.out_res, g_out_res_presets[next]);
+    g_settings.fsr = 0;   /* manual target choice takes over from the one-click FSR shortcut */
+}
+
+static const wchar_t* out_res_display_name(void) {
+    static wchar_t buf[48];
+    const wchar_t* s = g_settings.out_res;
+    if (!_wcsicmp(s, L"internal")) return ui_str(S_OUT_RES_INTERNAL);
+    if (!_wcsicmp(s, L"monitor")) return ui_str(S_OUT_RES_MONITOR);
+    unsigned w = 0, h = 0;
+    if (parse_out_res_wh(s, &w, &h)) {
+        const wchar_t* tag = (w * 9u == h * 32u) ? L"32:9" :
+                             ((w == 3440 && h == 1440) || (w == 2560 && h == 1080) ||
+                              w * 9u == h * 21u) ? L"21:9" : h == 720 ? L"720p" : h == 900 ? L"900p" :
+                             h == 1080 ? L"1080p" : h == 1440 ? L"1440p / 2K" :
+                             h == 2160 ? L"4K" : L"";
+        if (*tag) swprintf(buf, 48, L"%u \x00D7 %u (%ls)", w, h, tag);
+        else swprintf(buf, 48, L"%u \x00D7 %u", w, h);
+        return buf;
+    }
+    return s;
+}
 
 static const wchar_t* btn_name(int id) {
     switch (id) {
@@ -2015,6 +2103,9 @@ static const wchar_t* btn_name(int id) {
     case ID_FPS:        return ui_str(S_BTN_FPS);
     case ID_INTRO:      return ui_str(S_BTN_SKIP_INTRO);
     case ID_SKIP:       return ui_str(S_BTN_SKIP);
+    case ID_HORPLUS:    return ui_str(S_BTN_HORPLUS);
+    case ID_FSR:        return ui_str(S_BTN_FSR);
+    case ID_OUT_RES:    return out_res_display_name();
     case ID_SAVES:      return ui_str(S_BTN_SAVES);
     case ID_LOGS:       return ui_str(S_BTN_LOGS);
     case ID_QUIT:       return ui_str(S_BTN_QUIT);
@@ -2080,23 +2171,27 @@ static int is_on(int id) {
     case ID_SKIP:       return g_settings.skip;
     case ID_FPS:        return g_settings.show_fps;
     case ID_INTRO:      return g_settings.skip_intro;
+    case ID_HORPLUS:    return g_settings.horplus;
+    case ID_FSR:        return g_settings.fsr;
     }
     return 0;
 }
 
 /* Screen readers read a button's window text: say which choice is on. */
 static void refresh_choices(HWND hwnd) {
-    for (int id = ID_RES_720; id <= ID_SKIP; id++) {
-        wchar_t text[160];
+    for (int id = ID_RES_720; id <= ID_OUT_RES; id++) {
+        wchar_t text[200];
         HWND b = GetDlgItem(hwnd, id);
         if (!b) continue;  /* no language button when the copy has one language */
-        if (id == ID_LANG) {
+        if (id == ID_OUT_RES) {
+            swprintf(text, 200, L"%ls: %ls", ui_str(S_LBL_OUT_RES), out_res_display_name());
+        } else if (id == ID_LANG) {
             const int i = lang_index();
-            swprintf(text, 160, ui_str(S_FMT_LANG), i >= 0 ? g_langs[i]->name : L"");
+            swprintf(text, 200, ui_str(S_FMT_LANG), i >= 0 ? g_langs[i]->name : L"");
         } else {
             const wchar_t* state = id >= ID_FPS ? (is_on(id) ? ui_str(S_STATE_ON) : ui_str(S_STATE_OFF))
                                                  : (is_on(id) ? ui_str(S_STATE_SELECTED) : L"");
-            swprintf(text, 160, L"%ls%ls", btn_name(id), state);
+            swprintf(text, 200, L"%ls%ls", btn_name(id), state);
         }
         SetWindowTextW(b, text);
         InvalidateRect(b, NULL, FALSE);
@@ -2208,6 +2303,9 @@ static void paint(HWND hwnd, HDC dc) {
     text_at(mem, g_f_label, C_DIM, m, g_y_res, w, S(18), ui_str(S_LBL_RES), DT_LEFT | DT_SINGLELINE);
     text_at(mem, g_f_hint, C_DIM, m, g_y_res + S(LABEL_H + TOGGLE_H + 8), w, S(RES_HINT_H),
             ui_str(g_4k_ok ? S_HINT_RES_4K : S_HINT_RES_NORM), DT_LEFT | DT_WORDBREAK);
+    text_at(mem, g_f_label, C_DIM, m, g_y_out_res, w, S(18), ui_str(S_LBL_OUT_RES), DT_LEFT | DT_SINGLELINE);
+    text_at(mem, g_f_hint, C_DIM, m, g_y_out_res + S(LABEL_H + TOGGLE_H + 8), w, S(OUT_RES_HINT_H),
+            ui_str(S_HINT_OUT_RES), DT_LEFT | DT_SINGLELINE);
     text_at(mem, g_f_label, C_DIM, m, g_y_display, w, S(18), ui_str(S_LBL_DISPLAY), DT_LEFT | DT_SINGLELINE);
     text_at(mem, g_f_hint, C_DIM, m, g_y_display + S(LABEL_H + TOGGLE_H + 8), w, S(DISPLAY_HINT_H),
             ui_str(S_HINT_DISPLAY), DT_LEFT | DT_SINGLELINE);
@@ -2216,6 +2314,8 @@ static void paint(HWND hwnd, HDC dc) {
         text_at(mem, g_f_hint, C_DIM, m, g_y_lang + S(LABEL_H + TOGGLE_H + 8), w, S(LANG_HINT_H),
                 ui_str(S_HINT_LANG), DT_LEFT | DT_SINGLELINE);
     }
+    text_at(mem, g_f_hint, C_DIM, m, g_y_fsr_hint, w, S(FSR_HINT_H),
+            ui_str(S_HINT_FSR), DT_LEFT | DT_SINGLELINE);
     }
     if (g_upd_status[0])
         text_at(mem, g_f_hint, g_upd_status_style == 1 ? C_ACCENT : g_upd_status_style == 2 ? C_ERR : C_DIM,
@@ -2333,7 +2433,7 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
     SetBkMode(mem, TRANSPARENT);
     const wchar_t* name = btn_name(id);
 
-    if (id >= ID_FPS && id <= ID_SKIP) {
+    if ((id >= ID_FPS && id <= ID_SKIP) || id == ID_HORPLUS) {
         /* A check box: square, then the text. */
         const int box = S(18), by = (r.bottom - box) / 2;
         RECT b = { 0, by, box, by + box };
@@ -2353,13 +2453,14 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
         SelectObject(mem, g_f_hint);
         SetTextColor(mem, C_TEXT);
         DrawTextW(mem, name, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    } else if (id == ID_LANG) {
-        /* A selector: the language in the middle, arrows at the ends (each half steps). */
-        const int i = lang_index();
+    } else if (id == ID_LANG || id == ID_OUT_RES) {
+        /* A selector: value in the middle, arrows at the ends (each half steps). */
+        const int i = id == ID_LANG ? lang_index() : -1;
+        const wchar_t* val = id == ID_LANG ? (i >= 0 ? g_langs[i]->name : L"") : out_res_display_name();
         fill_round(mem, &r, hot || down ? C_PANEL_HOT : C_PANEL, hot || down ? C_PANEL_HOT : C_PANEL, S(10));
         SelectObject(mem, g_f_button);
         SetTextColor(mem, C_TEXT);
-        DrawTextW(mem, i >= 0 ? g_langs[i]->name : L"", -1, &r,
+        DrawTextW(mem, val, -1, &r,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         RECT a = r;
         a.left += S(16);
@@ -2436,17 +2537,22 @@ static LRESULT CALLBACK button_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT
     case WM_SETCURSOR:
         SetCursor(LoadCursorW(NULL, IDC_HAND));
         return TRUE;
-    case WM_GETDLGCODE:  /* the language selector takes Left/Right */
-        if (GetDlgCtrlID(h) == ID_LANG)
+    case WM_GETDLGCODE: {  /* selector buttons take Left/Right */
+        const int cid = GetDlgCtrlID(h);
+        if (cid == ID_LANG || cid == ID_OUT_RES)
             return DefSubclassProc(h, msg, wp, lp) | DLGC_WANTARROWS;
         break;
-    case WM_KEYDOWN:
-        if (GetDlgCtrlID(h) == ID_LANG && (wp == VK_LEFT || wp == VK_RIGHT)) {
-            step_language(wp == VK_LEFT ? -1 : 1);
+    }
+    case WM_KEYDOWN: {
+        const int cid = GetDlgCtrlID(h);
+        if ((cid == ID_LANG || cid == ID_OUT_RES) && (wp == VK_LEFT || wp == VK_RIGHT)) {
+            if (cid == ID_LANG) step_language(wp == VK_LEFT ? -1 : 1);
+            else step_out_res(wp == VK_LEFT ? -1 : 1);
             refresh_choices(GetParent(h));
             return 0;
         }
         break;
+    }
     }
     return DefSubclassProc(h, msg, wp, lp);
 }
@@ -3766,6 +3872,12 @@ static int layout(HWND hwnd) {
         add(hwnd, ID_RES_2K, MARGIN + half + GAP, y, half, TOGGLE_H);
     }
     y += TOGGLE_H + 8 + RES_HINT_H + 14;
+    g_y_out_res = S(y);
+    y += LABEL_H;
+    const int horplus_w = 184;
+    add(hwnd, ID_OUT_RES, MARGIN, y, WIN_W - 2 * MARGIN - GAP - horplus_w, TOGGLE_H);
+    add(hwnd, ID_HORPLUS, WIN_W - MARGIN - horplus_w, y, horplus_w, TOGGLE_H);
+    y += TOGGLE_H + 8 + OUT_RES_HINT_H + 14;
     g_y_display = S(y);
     y += LABEL_H;
     add(hwnd, ID_WINDOWED, MARGIN, y, half, TOGGLE_H);
@@ -3782,7 +3894,11 @@ static int layout(HWND hwnd) {
     add(hwnd, ID_INTRO, MARGIN + half + GAP, y, half, SKIP_H);
     y += SKIP_H + 6;
     add(hwnd, ID_SKIP, MARGIN, y, WIN_W - 2 * MARGIN, SKIP_H);
-    y += SKIP_H + 12;
+    y += SKIP_H + 6;
+    add(hwnd, ID_FSR, MARGIN, y, WIN_W - 2 * MARGIN, SKIP_H);
+    y += SKIP_H + 4;
+    g_y_fsr_hint = S(y);
+    y += FSR_HINT_H + 6;
     g_y_update_info = S(y);
     y += 22 + 12;
     if (g_update_owner_kind == 1) {
@@ -3940,9 +4056,9 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case ID_RES_720:    g_settings.scale = 1; break;
         case ID_RES_2K:     g_settings.scale = 2; break;
         case ID_RES_4K:     g_settings.scale = 3; g_settings.fullscreen = 1; break;
-        case ID_WINDOWED:   /* 3840x2160 only plays full screen */
+        case ID_WINDOWED:   /* 3x internal needs full screen only when output size matches internal */
             g_settings.fullscreen = 0;
-            if (g_settings.scale == 3) g_settings.scale = 2;
+            if (g_settings.scale == 3 && !_wcsicmp(g_settings.out_res, L"internal")) g_settings.scale = 2;
             break;
         case ID_FULLSCREEN: g_settings.fullscreen = 1; break;
         case ID_LANG: {
@@ -3957,6 +4073,29 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case ID_SKIP:       g_settings.skip = !g_settings.skip; break;
+        case ID_OUT_RES: {
+            RECT r;
+            POINT p;
+            HWND b = (HWND)lp;
+            GetClientRect(b, &r);
+            GetCursorPos(&p);
+            ScreenToClient(b, &p);
+            step_out_res(PtInRect(&r, p) && p.x < r.right / 2 ? -1 : 1);
+            break;
+        }
+        case ID_HORPLUS:    g_settings.horplus = !g_settings.horplus; break;
+        case ID_FSR:
+            g_settings.fsr = !g_settings.fsr;
+            if (g_settings.fsr) {
+                wcscpy(g_settings.out_res, L"monitor");
+                g_settings.fullscreen = 1;
+                /* Start on FSR 1 Smoothing; later F1 Smoothing changes are kept. */
+                WritePrivateProfileStringW(L"game", L"smoothing", L"3", g_ini);
+            } else {
+                wcscpy(g_settings.out_res, L"internal");
+                WritePrivateProfileStringW(L"game", L"smoothing", L"2", g_ini);
+            }
+            break;
         case ID_FPS:        g_settings.show_fps = !g_settings.show_fps; break;
         case ID_INTRO:      g_settings.skip_intro = !g_settings.skip_intro; break;
         case ID_SAVES:      open_folder(g_saves); break;
@@ -4033,7 +4172,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (stop_build_ok(hwnd)) DestroyWindow(hwnd);
             return 0;
         }
-        if (id >= ID_RES_720 && id <= ID_SKIP) refresh_choices(hwnd);
+        if (id >= ID_RES_720 && id <= ID_OUT_RES) refresh_choices(hwnd);
         return 0;
     }
     case WM_CLOSE:
@@ -4240,7 +4379,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     init_ui_language();
     load_settings();
     g_4k_ok = monitor_fits_4k();
-    if (g_settings.scale == 3 && !g_4k_ok) g_settings.scale = 2;  /* moved to a smaller monitor */
+    /* Moved to a smaller monitor: only clamp 3x when no decoupled output target
+     * downsamples it (with output_res set, internal 4K -> smaller output works). */
+    if (g_settings.scale == 3 && !g_4k_ok && !_wcsicmp(g_settings.out_res, L"internal"))
+        g_settings.scale = 2;
 
     /* Arguments one by one, so a --game path can't be read as an option. */
     int arg_play = 0, arg_2k = 0, arg_4k = 0, arg_full = 0, arg_prepare = 0;
@@ -4352,7 +4494,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     }
     if (arg_2k) g_settings.scale = 2;
     if (arg_4k) g_settings.scale = 3;
-    if (arg_full || g_settings.scale == 3) g_settings.fullscreen = 1;
+    if (arg_full || (g_settings.scale == 3 && !_wcsicmp(g_settings.out_res, L"internal")) || g_settings.fsr)
+        g_settings.fullscreen = 1;
 
     CreateDirectoryW(g_saves, NULL);
     CreateDirectoryW(cache, NULL);
@@ -4413,6 +4556,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     }
     if (g_settings.fullscreen)
         SetEnvironmentVariableW(L"TJ_WINDOW_MODE", L"borderless");
+    /* Post-render resampling channel target output size (tj-fsr1 / tj-output-resample patches).
+     * Works in both borderless and windowed modes; "internal" keeps legacy out == internal. */
+    const wchar_t* ores = g_settings.out_res;
+    if (g_settings.fsr && !_wcsicmp(ores, L"internal")) ores = L"monitor";
+    SetEnvironmentVariableW(L"TJ_OUTPUT_RES", ores);
+    SetEnvironmentVariableW(L"TJ_OUTPUT_MONITOR", !_wcsicmp(ores, L"monitor") ? L"1" : L"0");
+    unsigned out_w = 0, out_h = 0;
+    if (parse_out_res_wh(ores, &out_w, &out_h)) {
+        wchar_t ws[16], hs[16];
+        swprintf(ws, 16, L"%u", out_w);
+        swprintf(hs, 16, L"%u", out_h);
+        SetEnvironmentVariableW(L"TJ_OUTPUT_WIDTH", ws);
+        SetEnvironmentVariableW(L"TJ_OUTPUT_HEIGHT", hs);
+    } else {
+        SetEnvironmentVariableW(L"TJ_OUTPUT_WIDTH", NULL);
+        SetEnvironmentVariableW(L"TJ_OUTPUT_HEIGHT", NULL);
+    }
     /* The FPS counter's start value; the game's Options page (F1) saves changes to this file. */
     SetEnvironmentVariableW(L"TJ_SHOW_FPS", g_settings.show_fps ? L"1" : L"0");
     SetEnvironmentVariableW(L"TJ_OPTIONS_FILE", g_ini);

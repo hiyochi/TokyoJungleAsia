@@ -88,7 +88,7 @@
     {
       "id": "resolution",
       "label": "Resolution",
-      "help": "720p is the PS3's own. 4K needs a 4K monitor and always plays full screen.",
+      "help": "Internal render size (720p, 1440p or 4K). 4K plays full screen on 4K monitors, or on smaller screens when a Target Output Resolution below is set.",
       "choices": [
         {
           "label": "1280 × 720",
@@ -111,7 +111,8 @@
       ],
       "defaults": {
         "video/scale": "1"
-      }
+      },
+      "group": "Video"
     },
     {
       "id": "display",
@@ -132,6 +133,126 @@
       ],
       "defaults": {
         "video/fullscreen": "0"
+      },
+      "group": "Video"
+    },
+    {
+      "id": "output_res",
+      "label": "Target Output Resolution",
+      "group": "Video",
+      "help": "Post-render resampling target back-buffer size. Non-16:9 (21:9) sizes keep 16:9 with side bars unless Aspect below is Stretch. Filter is Smoothing / Upscaling.",
+      "choices": [
+        {
+          "label": "Follow internal (no resample)",
+          "set": {
+            "video/output_res": "internal"
+          }
+        },
+        {
+          "label": "Monitor native (1:1)",
+          "set": {
+            "video/output_res": "monitor"
+          }
+        },
+        {
+          "label": "1280 × 720 (720p)",
+          "set": {
+            "video/output_res": "1280x720"
+          }
+        },
+        {
+          "label": "1600 × 900 (900p)",
+          "set": {
+            "video/output_res": "1600x900"
+          }
+        },
+        {
+          "label": "1920 × 1080 (1080p)",
+          "set": {
+            "video/output_res": "1920x1080"
+          }
+        },
+        {
+          "label": "2560 × 1080 (21:9)",
+          "set": {
+            "video/output_res": "2560x1080"
+          }
+        },
+        {
+          "label": "2560 × 1440 (1440p / 2K)",
+          "set": {
+            "video/output_res": "2560x1440"
+          }
+        },
+        {
+          "label": "3440 × 1440 (21:9)",
+          "set": {
+            "video/output_res": "3440x1440"
+          }
+        },
+        {
+          "label": "3840 × 2160 (4K)",
+          "set": {
+            "video/output_res": "3840x2160"
+          }
+        }
+      ],
+      "defaults": {
+        "video/output_res": "internal"
+      }
+    },
+    {
+      "id": "smoothing",
+      "label": "Smoothing / Upscaling",
+      "group": "Video",
+      "help": "Off uses Catmull-Rom bicubic resampling to the output size. FSR 1 upscales and sharpens in one pass (great with 720p internal on a 1080p screen).",
+      "choices": [
+        {
+          "label": "Off (bicubic resample)",
+          "set": {
+            "game/smoothing": "0"
+          }
+        },
+        {
+          "label": "FXAA",
+          "set": {
+            "game/smoothing": "1"
+          }
+        },
+        {
+          "label": "SMAA",
+          "set": {
+            "game/smoothing": "2"
+          }
+        },
+        {
+          "label": "FSR 1 (upscale + sharpen)",
+          "set": {
+            "game/smoothing": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "game/smoothing": "2"
+      }
+    },
+    {
+      "id": "sharpness",
+      "label": "Sharpening (FSR 1)",
+      "group": "Video",
+      "help": "Sharpening strength for FSR 1. Only active when Smoothing / Upscaling is set to FSR 1.",
+      "slider": {
+        "key": "game/sharpness",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%d"
+      },
+      "when": {
+        "game/smoothing": "3"
+      },
+      "defaults": {
+        "game/sharpness": "50"
       }
     },
     {
@@ -236,6 +357,52 @@
       "defaults": {
         "launcher/dont_ask": "1"
       }
+    },
+    {
+      "id": "output_aspect",
+      "label": "Non-Matching Aspect Ratio",
+      "group": "Advanced",
+      "help": "When Target Output Resolution has a different aspect from the 16:9 picture (e.g. 21:9), Fit keeps proportions with black side bars; Stretch fills the whole screen (looks wide). Ignored while Ultrawide Hor+ is active.",
+      "choices": [
+        {
+          "label": "Fit (keep proportions, black bars)",
+          "set": {
+            "video/output_aspect": "fit"
+          }
+        },
+        {
+          "label": "Stretch (fill whole screen)",
+          "set": {
+            "video/output_aspect": "stretch"
+          }
+        }
+      ],
+      "defaults": {
+        "video/output_aspect": "fit"
+      }
+    },
+    {
+      "id": "horplus",
+      "label": "Ultrawide Hor+ 3D Field of View (experimental)",
+      "group": "Advanced",
+      "help": "Expands real 3D horizontal view when Target Output Resolution is wider than internal (e.g. 3440x1440 or Monitor native on a 21:9 screen) and stretches the output back so 3D objects keep their proportions. Actors may disappear near the edges. Some menus and movies may stretch.",
+      "choices": [
+        {
+          "label": "Off (recommended default)",
+          "set": {
+            "video/horplus": "0"
+          }
+        },
+        {
+          "label": "On (experimental)",
+          "set": {
+            "video/horplus": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "video/horplus": "0"
+      }
     }
   ],
   "saves": [
@@ -287,5 +454,11 @@
         "d3d12": "11_0"
       }
     }
-  }
+  },
+  "groups": [
+    {
+      "id": "Advanced",
+      "advanced": true
+    }
+  ]
 }

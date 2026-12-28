@@ -180,10 +180,19 @@ import NIDs / HLE slots (no `fix_import_slots.py` changes), and 18 byte-identica
 | `PS3_HDD_GAME_ALIASES` | Comma-separated extra `/dev_hdd0/game/<id>` aliases mapped to the game root (set automatically to `NPHA80203,BCAS20233` for AS). |
 | `AUDIO_DOWNMIX` / `AUDIO_LIMITER` | `0` disables the CE-imported ITU-R 7.1 downmix / 1 ms peak limiter respectively (diagnostic comparison). |
 | `PS3_HLE_CALLTRACE` (+ `_FILTER`, `_WIN`, `_MAX`) | Writes `ps3-calltrace/1` JSONL for differential comparison against RPCS3 (see [HLE_TRACE_DIFF.md](HLE_TRACE_DIFF.md)). |
+| `TJ_OUTPUT_MONITOR=1` / `TJ_OUTPUT_WIDTH` + `TJ_OUTPUT_HEIGHT` | Present output size independent of internal render scale (`TJ_RENDER_SCALE` stays integer ×1/×2/×3). Requires `TJ_DISABLE_MLAA=1` (`tj-fsr1.patch`). |
+| `TJ_OVERLAY_LANG=zh\|en` | Override in-game F1/F2 overlay language (Simplified Chinese or English); otherwise follows `TJ_UI_LANG`, then `[launcher] ui_lang` in `TJ_OPTIONS_FILE`, then OS UI language (`tj-overlay-zh.patch`). |
+| `TJ_OUTPUT_RES` (`monitor` / `WxH` / `internal`) and ini `[video] output_res` | Target output resolution of the post-render resampling channel (`tj-output-resample.patch`). Priority: `TJ_OUTPUT_MONITOR` / `TJ_OUTPUT_WIDTH`+`HEIGHT` > `TJ_OUTPUT_RES` > `TJ_OPTIONS_FILE` `[video] output_res` / `output_width`+`output_height` / `output_monitor=1`. |
+| `TJ_OUTPUT_ASPECT` (`fit` / `stretch`) and ini `[video] output_aspect` | Aspect handling when output aspect differs from internal (`tj-ultrawide-output.patch`): `fit` (default) keeps aspect with centered black bars (pillarbox/letterbox); `stretch` fills the target back buffer. Overridden automatically to full stretch while Hor+ is actively widening. |
+| `TJ_HORPLUS=1` / ini `[video] horplus=1` | Opt-in experimental Hor+ horizontal FOV widening (`tj-horplus.patch`, default 0). Active only when target output aspect is wider than internal; computes `k = internal_aspect / output_aspect` into `vp_posscale.x` on main-scene VP draws and stretches present to target. The standalone launcher saves the preference on Play. Guest culling is unchanged. See `patches/ps3recomp/README.md`. |
 
-Patch stack (16 patches applied in order to pinned `ps3recomp` `d7fff845aca42b5083791801a01d150f5f0ec18c`):
-the upstream 14 patches, then `tj-asia.patch` (15th) and `tj-ce-imports.patch` (16th). Full per-patch
-descriptions are in [`patches/ps3recomp/README.md`](../patches/ps3recomp/README.md).
+Patch stack (21 patches applied in order to pinned `ps3recomp` `d7fff845aca42b5083791801a01d150f5f0ec18c`):
+the upstream 14 patches, then `tj-asia.patch` (15th), `tj-ce-imports.patch` (16th), `tj-fsr1.patch` (17th,
+AMD FSR 1 EASU + RCAS and decoupled present output size), `tj-overlay-zh.patch` (18th, bilingual overlay),
+`tj-output-resample.patch` (19th, arbitrary target output resampling + Catmull-Rom bicubic filter),
+`tj-ultrawide-output.patch` (20th, aspect-preserving ultrawide output) and `tj-horplus.patch` (21st,
+experimental opt-in Hor+ FOV widening).
+Full per-patch descriptions are in [`patches/ps3recomp/README.md`](../patches/ps3recomp/README.md).
 
 ## RPCS3 Compatibility Notes
 

@@ -16,7 +16,7 @@ Keep `ps3recomp/` next to `tokyojungle/` by default, or point the build at anoth
 `-DPS3RECOMP_DIR=<dir>` to CMake, the `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` environment variables, or
 `tj_build_all.ps1 -Ps3Recomp <dir>` (which also passes `--runtime <dir>/runtime/spu` to `fuse_spu_loops.py`).
 
-## Full patch order (16 patches)
+## Full patch order (21 patches)
 
 Applied in this order on top of pinned `d7fff845aca42b5083791801a01d150f5f0ec18c` (parsed from
 `scripts/tj_build_all.ps1` `$Patches` by both `make_release.ps1` and CI):
@@ -37,6 +37,11 @@ Applied in this order on top of pinned `d7fff845aca42b5083791801a01d150f5f0ec18c
 14. `tj-skip-intro.patch`
 15. `tj-asia.patch` (described below)
 16. `tj-ce-imports.patch` (described below)
+17. `tj-fsr1.patch` (described below)
+18. `tj-overlay-zh.patch` (described below)
+19. `tj-output-resample.patch` (described below)
+20. `tj-ultrawide-output.patch` (described below)
+21. `tj-horplus.patch` (described below)
 
 Main areas (137 files):
 
@@ -90,7 +95,7 @@ where it would differ:
 
 ## `tj-ce-imports.patch`
 
-16th and last patch (applied after `tj-asia.patch`). Selective imports from
+16th patch (applied after `tj-asia.patch`, before `tj-fsr1.patch` and `tj-overlay-zh.patch`). Selective imports from
 [dysasm/ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce) that stand on their own without
 CE's rewritten SPURS/draw-engine/pacing stack, each traced to its upstream commit:
 
@@ -118,3 +123,127 @@ CE's rewritten SPURS/draw-engine/pacing stack, each traced to its upstream commi
   timestamp is in µs); `cellGcmGetDefaultCommandWordSize` returns `cmdSize / 4` from
   `cellGcmInit` and `cellGcmGetDefaultSegmentWordSize` returns `0x2000` as Sony's
   `libgcm_sys` does.
+
+## `tj-fsr1.patch`
+
+17th patch (applied after `tj-ce-imports.patch`), touching only
+`libs/video/rsx_d3d12_backend.c`. Adds AMD FSR 1 spatial scaling and decoupled present
+output size (`TJ_FSR1` defined by the project's `CMakeLists.txt`):
+
+- **Smoothing = `FSR 1`** (fourth Smoothing choice, ini `[game] smoothing=3`): runs official
+  FSR 1 EASU (edge-adaptive spatial upscale from `third_party/fsr1/ffx_a.h` + `ffx_fsr1.h`)
+  from the selected internal display surface to the back buffer size, then RCAS sharpening
+  (`FsrRcasCon` constants computed on CPU with `A_CPU`, `FsrRcasF` with `FSR_RCAS_DENOISE`).
+  Two pixel-shader passes (`vs_5_0`/`ps_5_0` via `tj_shader_compile_cached`), fullscreen
+  triangle, root constants `b0` (`uint4 c0..c3`) + `t0` SRV + `s0` linear clamp sampler.
+  Sharpening `0%` skips RCAS and draws EASU straight to the back buffer.
+- **Sharpening option** in the F1 Options page (`[game] sharpness`, 0/25/50/75/100, default 50):
+  maps 0%..100% to RCAS stops `2.0..0.0` (`exp2(-stops)` linear scale).
+- **Decoupled output size**: `TJ_OUTPUT_MONITOR=1` (monitor physical pixels from
+  `EnumDisplaySettings`) or `TJ_OUTPUT_WIDTH`/`TJ_OUTPUT_HEIGHT` sets the swap-chain/back
+  buffer size `out_w x out_h` independently of internal display surfaces (`width*scale` x
+  `height*scale`). Requires `TJ_DISABLE_MLAA=1`. `s_d3d.out_scaled` marks the size mismatch;
+  `display_history` still copies the un-filtered display surface (never the back buffer), and
+  with Smoothing=Off (or fallback) `blit_ps` linear-resamples the full frame to the back buffer.
+  Relaxes the 3x internal render-scale restriction (3840x2160 internal allowed on smaller
+  monitors when present resampling is active, e.g. 4K internal supersampled to 1080p via FSR 1).
+  With no `TJ_OUTPUT_*` set, every legacy 1x/2x/3x path behaves exactly as before.
+
+## `tj-overlay-zh.patch`
+
+18th patch (applied after `tj-fsr1.patch`), touching only `libs/input/cellPad.c`.
+Adds Simplified Chinese / English support to the in-game F1 Options and F2 Controls overlay:
+
+- **Language selection (`pad_ovl_lang_zh`, cached once)**:
+  `TJ_OVERLAY_LANG=zh|en` > `TJ_UI_LANG=zh|en` > `TJ_OPTIONS_FILE` ini `[launcher] ui_lang`
+  (`zh`/`en`) > Windows UI language (Simplified Chinese Windows defaults to Chinese, others
+  default to English). Switching language never changes ini keys, option indices or stored values.
+- **Translation (`pad_ovl_tr`)**: maps registered option labels/help strings (`FPS counter`,
+  `Smoothing`, `Sharpening`, etc.), common values (`Off`/`On`/`Auto`/`Quit`), all 24 action labels,
+  column headers and binding prompts to Simplified Chinese; unmapped strings (`SMAA`, `FXAA`,
+  `FSR 1`, percentages, keyboard key names, gamepad button names) pass through unchanged.
+- **Rendering**: `pad_ovl_text` converts UTF-8 to UTF-16 and calls `DrawTextW` (ASCII strings are
+  unaffected); fonts use `Microsoft YaHei` in Chinese mode and `Segoe UI` in English mode.
+  Status messages (`saved` / `press again` / binding statuses) localize their format strings and
+  arguments. `cellPad_overlay_register_option` ABI and all callers are unchanged.
+
+## `tj-output-resample.patch`
+
+19th patch (applied after `tj-overlay-zh.patch`), touching only
+`libs/video/rsx_d3d12_backend.c` (with the Catmull-Rom `blit_ps` shader in
+`third_party/fsr1/tj_fsr1_wrap.h`). Generalizes the post-render resampling channel to
+an arbitrary target output resolution:
+
+- **Unified target size sources (`tj_output_query_size`)**, in priority order:
+  `TJ_OUTPUT_MONITOR=1` (monitor physical pixels) -> `TJ_OUTPUT_WIDTH` + `TJ_OUTPUT_HEIGHT` ->
+  `TJ_OUTPUT_RES` (`monitor`/`native`, `internal`/`off` to explicitly disable, or `1920x1080`
+  `WxH` string) -> `TJ_OPTIONS_FILE` ini `[video]` keys (`output_monitor=1`,
+  `output_res` string, or `output_width`/`output_height` ints). Accepts any `WxH` between
+  64 and 16384 within D3D12 texture limits (still requires `TJ_DISABLE_MLAA=1`).
+  `internal` (or env `TJ_OUTPUT_RES=internal` / `off`) cleanly disables the override.
+  `tj_output_resample_requested()` also uses this check so 3x internal render scale
+  (3840x2160) is allowed whenever a resampling output size is configured.
+- **Window fit at any output size**: `scaled_window` in `create_window` now covers any
+  `out_w`/`out_h` override, so a windowed client (e.g. 4K target on a 1080p screen) shrinks
+  to the monitor work area at the target's aspect ratio while the swap chain / back buffer
+  stays at the exact target resolution.
+- **Bicubic default resample filter**: the linear-blend fallback (`blit_ps`, used by
+  `Smoothing = Off` and as fallback when `out_scaled` is set) is upgraded from bilinear
+  to 4-bilinear-fetch Catmull-Rom bicubic (`tj_cubic_w`), with exact texel pass-through
+  at 1:1. `FSR 1`, `SMAA` and `FXAA` Smoothing modes also all write into the target
+  `out_w x out_h` back buffer.
+
+## `tj-ultrawide-output.patch`
+
+20th patch (applied after `tj-output-resample.patch`), touching only
+`libs/video/rsx_d3d12_backend.c` (plus offset plumbing in `third_party/fsr1/tj_fsr1_wrap.h`
+and ultrawide presets in `tools/launcher/launcher.c`). Adds aspect-preserving pillarbox /
+letterbox to the output resampling channel for ultrawide (21:9) or otherwise mismatched
+target aspect ratios:
+
+- **Inner viewport (`d3d12_present_inner_viewport`)**: computes the centered `vw x vh`
+  rect inside the `out_w x out_h` back buffer matching the internal display surface's
+  aspect ratio (integer math: e.g. 16:9 internal into 3440x1440 -> `2560x1440` at `+440,+0`;
+  into 2560x1080 -> `1920x1080` at `+320,+0`). Matching aspect ratios return the full
+  `out_w x out_h` rect unchanged.
+- **Mode selection (`tj_output_aspect_fit`)**: `TJ_OUTPUT_ASPECT` env > `[video] output_aspect`
+  in `TJ_OPTIONS_FILE` ini; `stretch` fills the whole back buffer, `fit` (default when set or
+  when unset — pillarbox is only non-full when aspects differ) preserves aspect. This is
+  output-channel scaling/letterboxing only, not a Hor+ change to RSX 3D frusta (internal RSX
+  surfaces and guest viewports remain integer multiples of 1280x720).
+- **All four filters**: FSR 1 EASU+RCAS renders into an inner-sized `mid` texture (`vw x vh`)
+  or straight into the inner back-buffer viewport (`sharpness=0`), passing the back-buffer
+  origin in unused constant slots (`c3.zw` for EASU, `c1.xy` for RCAS) and subtracting it
+  from `i.pos.xy` in `tj_fsr1_wrap.h`. `mid` textures (`mip` pass) in SMAA stay input-sized and
+  only SMAA pass 3's back-buffer viewport/scissor use the inner rect; FXAA's `aa_vp`/`aa_sc`
+  likewise. `d3d12_present_clear_bb_bars` clears the full back buffer to black once per frame
+  whenever inner != full so bars never contain stale pixels.
+
+## `tj-horplus.patch`
+
+21st and last patch (applied after `tj-ultrawide-output.patch`), purely additive in
+`libs/video/rsx_d3d12_backend.c`. Adds an opt-in,
+experimental **Hor+ (horizontal FOV widening)** mode:
+
+- **Enable**: `TJ_HORPLUS=1` environment variable or `horplus=1` under `[video]` in the
+  `TJ_OPTIONS_FILE` ini (`launcher.ini`); default is `0` (off — `tj_horplus_k()` returns
+  `1.0f` and both `vp_posscale.x` and `tj_output_aspect_fit` behave identically to patch 20).
+- **Automatic ratio & full present stretch**: `tj_horplus_k()` computes
+  `k = (gw * oh) / (gh * ow)` (internal aspect / target output aspect) only when output
+  is wider than internal (`ow * gh > gw * oh`); otherwise `k = 1.0f` (no-op on 16:9 targets).
+  `tj_horplus_k()` is cached once per run and used by both record and present so they
+  always agree. When `k < 0.9999f`, `tj_output_aspect_fit()` returns `0`, engaging the
+  full-backbuffer present stretch automatically (user does not need `output_aspect=stretch`).
+- **Per-draw clip-X compression (`vpx[0] = k`)**: in `vp_record_cb`, for draws targeting the
+  main display with a full 16:9 viewport (`dr->vp_w >= 1280`, aspect within 1/36 of 16:9)
+  selected by `tj_horplus_should_scale`, `vp_posscale.x` becomes `k` instead of `1.0f`. The
+  decompiled VP epilogue computes `ndc_x = k * (clip.x / w)`, pulling horizontal FOV wider by
+  `1/k` while leaving `y`, `z`, `w` and depth untouched. The present stretch back to target
+  width cancels `k` for 3D proportions.
+- **2D layers and limits**. The classifier examines 3–2048 vertices with constant Z, unit W
+  and XY coordinates within [-4, 4]. A span of at least 1.985 in X preserves full width
+  when depth testing is off or the Y span is below 0.5. This keeps adjacent scrolling
+  tiles together even when one extends to X = 3. Small HUD pieces stay in the central
+  16:9 area. Movies may stretch. The guest can cull actors in the extended side areas.
+  See `docs/TESTING.md` for the camera pan check and
+  `tests/test_horplus.py`.

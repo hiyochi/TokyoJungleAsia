@@ -1,0 +1,233 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 8b7ead8..c624c72 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -11340,6 +11340,90 @@ static void rs_backbuffer_size(u32* w, u32* h)
+     *h = s_d3d.out_h ? s_d3d.out_h : s_d3d.height;
+ }
+ 
++/* Ultrawide / non-matching output aspect handling (tj-ultrawide-output.patch).
++ * Default ("fit") keeps the input image's aspect ratio inside the target back
++ * buffer (pillarbox bars on 21:9 output from 16:9 internal, letterbox when
++ * narrower); output_aspect=stretch or TJ_OUTPUT_ASPECT=stretch fills the whole
++ * back buffer instead. Inner viewport applies to every present filter. */
++static int tj_output_aspect_fit(void)
++{
++    static int cached = -1;
++    if (cached >= 0) return cached;
++    const char* v = getenv("TJ_OUTPUT_ASPECT");
++    if (v && *v) {
++        cached = _stricmp(v, "stretch") != 0;
++        return cached;
++    }
++    char file[MAX_PATH];
++    DWORD n = GetEnvironmentVariableA("TJ_OPTIONS_FILE", file, (DWORD)sizeof(file));
++    if (n > 0 && n < (DWORD)sizeof(file)) {
++        char buf[32] = {0};
++        GetPrivateProfileStringA("video", "output_aspect", "", buf, (DWORD)sizeof(buf), file);
++        if (buf[0]) { cached = _stricmp(buf, "stretch") != 0; return cached; }
++    }
++    cached = 1;
++    return cached;
++}
++
++static void d3d12_present_inner_viewport(int ds, u32 out_w, u32 out_h,
++                                         u32* vx, u32* vy, u32* vw, u32* vh)
++{
++    *vx = *vy = 0;
++    *vw = out_w; *vh = out_h;
++    if (ds < 0 || ds >= MAX_DISPLAY_SURFACES || !s_d3d.display_surface[ds].res ||
++        !out_w || !out_h || !tj_output_aspect_fit()) return;
++    D3D12_RESOURCE_DESC sd = {0};
++    s_d3d.display_surface[ds].res->lpVtbl->GetDesc(s_d3d.display_surface[ds].res, &sd);
++    const u64 iw = sd.Width, ih = sd.Height;
++    if (!iw || !ih || iw * out_h == ih * out_w) return;   /* matching aspect: full frame */
++    u64 inner_w, inner_h;
++    if (iw * out_h > ih * out_w) {
++        inner_w = out_w;
++        inner_h = ((u64)out_w * ih) / iw;
++    } else {
++        inner_h = out_h;
++        inner_w = ((u64)out_h * iw) / ih;
++    }
++    if (inner_w < 2 || inner_h < 2 || inner_w > out_w || inner_h > out_h) return;
++    *vw = (u32)inner_w; *vh = (u32)inner_h;
++    *vx = (out_w - *vw) / 2u; *vy = (out_h - *vh) / 2u;
++    static int logged;
++    if (!logged) {
++        logged = 1;
++        fprintf(stderr, "[tj-out] aspect-fit: inner %ux%u at +%u,+%u inside %ux%u back buffer "
++                "(set output_aspect=stretch or TJ_OUTPUT_ASPECT=stretch to fill)\n",
++                *vw, *vh, *vx, *vy, out_w, out_h);
++    }
++}
++
++/* Clears the whole back buffer to black before drawing into a smaller inner
++ * viewport so pillarbox/letterbox bars stay pure black every frame. */
++static void d3d12_present_clear_bb_bars(u32 fi, D3D12_RESOURCE_BARRIER* bb, D3D12_RESOURCE_STATES* bb_state,
++                                        u32 out_w, u32 out_h, int is_bars)
++{
++    if (!is_bars) return;
++    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
++    if (*bb_state != D3D12_RESOURCE_STATE_RENDER_TARGET) {
++        bb->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++        bb->Transition.pResource = s_d3d.render_targets[fi];
++        bb->Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++        bb->Transition.StateBefore = *bb_state;
++        bb->Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
++        d3d12_owned_barriers(1, bb);
++        *bb_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
++    }
++    D3D12_CPU_DESCRIPTOR_HANDLE rtv;
++    s_d3d.rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.rtv_heap, &rtv);
++    rtv.ptr += fi * s_d3d.rtv_descriptor_size;
++    cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
++    D3D12_VIEWPORT vp = {0, 0, (float)out_w, (float)out_h, 0.0f, 1.0f};
++    D3D12_RECT sc = {0, 0, (LONG)out_w, (LONG)out_h};
++    cl->lpVtbl->RSSetViewports(cl, 1, &vp);
++    cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
++    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
++    cl->lpVtbl->ClearRenderTargetView(cl, rtv, black, 0, NULL);
++}
++
+ /* Main-zeta rule from canonical identity only, never from one draw's clip or
+  * viewport: LOCAL depth whose pitch is a registered display's pitch and whose
+  * pitch-derived width is that display's width (Tokyo Jungle 0x740000). The
+@@ -22368,6 +22452,10 @@ static int d3d12_smaa_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RES
+                            u32 out_w, u32 out_h)
+ {
+     if (!d3d12_smaa_ensure()) return 0;
++    u32 pvx, pvy, pvw, pvh;
++    d3d12_present_inner_viewport(ds, out_w, out_h, &pvx, &pvy, &pvw, &pvh);
++    const int pbar = pvx != 0 || pvy != 0 || pvw != out_w || pvh != out_h;
++    d3d12_present_clear_bb_bars(fi, bb, bb_state, out_w, out_h, pbar);
+     ID3D12Resource* src = s_d3d.display_surface[ds].res;
+     D3D12_RESOURCE_DESC sd = {0};
+     src->lpVtbl->GetDesc(src, &sd);
+@@ -22461,8 +22549,10 @@ static int d3d12_smaa_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RES
+     s_d3d.rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.rtv_heap, &rtv);
+     rtv.ptr += fi * s_d3d.rtv_descriptor_size;
+     cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
+-    vp.Width = (float)out_w; vp.Height = (float)out_h;
+-    sc.right = (LONG)out_w; sc.bottom = (LONG)out_h;
++    vp.TopLeftX = (float)pvx; vp.TopLeftY = (float)pvy;
++    vp.Width = (float)pvw; vp.Height = (float)pvh;
++    sc.left = (LONG)pvx; sc.top = (LONG)pvy;
++    sc.right = (LONG)(pvx + pvw); sc.bottom = (LONG)(pvy + pvh);
+     cl->lpVtbl->RSSetViewports(cl, 1, &vp);
+     cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
+     gpu.ptr += (UINT64)6 * s_d3d.srv_inc;
+@@ -22751,30 +22841,42 @@ static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RE
+ 
+     int sharp = (int)s_tj_fsr_sharpness;
+     sharp = sharp < 0 ? 0 : sharp > 100 ? 100 : sharp;
++    u32 pvx, pvy, pvw, pvh;
++    d3d12_present_inner_viewport(ds, out_w, out_h, &pvx, &pvy, &pvw, &pvh);
++    const int pbar = pvx != 0 || pvy != 0 || pvw != out_w || pvh != out_h;
+     const int do_rcas = !linear_only && sharp > 0;
++    d3d12_present_clear_bb_bars(fi, bb, bb_state, out_w, out_h, pbar);
+     if (do_rcas) {
+-        if (!d3d12_fsr_targets(out_w, out_h)) {
+-            fprintf(stderr, "[tj-fsr1] mid target %ux%u unavailable: FXAA / linear fallback\n",
+-                    out_w, out_h);
++        if (!d3d12_fsr_targets(pvw, pvh)) {
++            fprintf(stderr, "[tj-fsr1] mid target %ux%u unavailable: FXAA / fallback\n", pvw, pvh);
+             return 0;
+         }
+         d3d12_fsr_view(s_fsr.mid, DXGI_FORMAT_R8G8B8A8_UNORM, cpu1);
+     }
+ 
+     /* Pass 1: EASU into mid (when RCAS follows) or back buffer (sharpness 0),
+-     * or linear blit into back buffer for linear_only. */
++     * or Catmull-Rom blit into back buffer for linear_only. */
+     D3D12_CPU_DESCRIPTOR_HANDLE rtv;
++    u32 e_vx = 0, e_vy = 0;
+     if (linear_only || !do_rcas) {
+         d3d12_fsr_backbuffer_rt(fi, bb, bb_state, out_w, out_h, &rtv);
+         cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
++        e_vx = pvx; e_vy = pvy;
+     } else {
+         d3d12_fsr_transition(s_fsr.mid, s_fsr.mid_st, D3D12_RESOURCE_STATE_RENDER_TARGET);
+         s_fsr.mid_st = D3D12_RESOURCE_STATE_RENDER_TARGET;
+         s_fsr.rtv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fsr.rtv, &rtv);
+         cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
++        e_vx = e_vy = 0;   /* mid texture has its own 0-based origin */
++    }
++    const u32 p1_w = pvw, p1_h = pvh;
++    D3D12_VIEWPORT vp = {0, 0, (float)p1_w, (float)p1_h, 0.0f, 1.0f};
++    D3D12_RECT sc = {0, 0, (LONG)p1_w, (LONG)p1_h};
++    if (linear_only || !do_rcas) {
++        vp.TopLeftX = (float)pvx; vp.TopLeftY = (float)pvy;
++        sc.left = (LONG)pvx; sc.top = (LONG)pvy;
++        sc.right = (LONG)(pvx + pvw); sc.bottom = (LONG)(pvy + pvh);
+     }
+-    D3D12_VIEWPORT vp = {0, 0, (float)out_w, (float)out_h, 0.0f, 1.0f};
+-    D3D12_RECT sc = {0, 0, (LONG)out_w, (LONG)out_h};
+     cl->lpVtbl->RSSetViewports(cl, 1, &vp);
+     cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
+     d3d12_owned_root(s_fsr.root);
+@@ -22786,9 +22888,10 @@ static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RE
+     } else {
+         uint32_t c0[4], c1[4], c2[4], c3[4], con[16];
+         FsrEasuCon(c0, c1, c2, c3, (float)in_w, (float)in_h, (float)in_w, (float)in_h,
+-                   (float)out_w, (float)out_h);
++                   (float)p1_w, (float)p1_h);
+         memcpy(con, c0, sizeof(c0)); memcpy(con + 4, c1, sizeof(c1));
+         memcpy(con + 8, c2, sizeof(c2)); memcpy(con + 12, c3, sizeof(c3));
++        con[14] = e_vx; con[15] = e_vy;   /* c3.zw: backbuffer origin for pixel index */
+         cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 16, con, 0);
+         cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gpu0);
+     }
+@@ -22801,14 +22904,20 @@ static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RE
+         s_fsr.mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+         d3d12_fsr_backbuffer_rt(fi, bb, bb_state, out_w, out_h, &rtv);
+         cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
+-        cl->lpVtbl->RSSetViewports(cl, 1, &vp);
+-        cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
++        D3D12_VIEWPORT rvp = {0, 0, (float)pvw, (float)pvh, 0.0f, 1.0f};
++        D3D12_RECT rsc = {0, 0, (LONG)pvw, (LONG)pvh};
++        rvp.TopLeftX = (float)pvx; rvp.TopLeftY = (float)pvy;
++        rsc.left = (LONG)pvx; rsc.top = (LONG)pvy;
++        rsc.right = (LONG)(pvx + pvw); rsc.bottom = (LONG)(pvy + pvh);
++        cl->lpVtbl->RSSetViewports(cl, 1, &rvp);
++        cl->lpVtbl->RSSetScissorRects(cl, 1, &rsc);
+         d3d12_owned_root(s_fsr.root);
+         cl->lpVtbl->SetDescriptorHeaps(cl, 1, heaps);
+         d3d12_owned_pso(s_fsr.pso[1]);
+-        uint32_t rc[4];
++        uint32_t rc[8] = {0};
+         FsrRcasCon(rc, (float)(2.0 * (100 - sharp) / 100.0));
+-        cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 4, rc, 0);
++        rc[4] = pvx; rc[5] = pvy;         /* c1.xy: backbuffer origin for mid texels */
++        cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 8, rc, 0);
+         cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gpu1);
+         cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+         cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
+@@ -22816,8 +22925,8 @@ static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RE
+     static int logged;
+     if (!logged) {
+         logged = 1;
+-        fprintf(stderr, "[tj-fsr1] first %s present pass recorded (%ux%u -> %ux%u, sharpness %d%%)\n",
+-                linear_only ? "bicubic resample" : "FSR 1", in_w, in_h, out_w, out_h, sharp);
++        fprintf(stderr, "[tj-fsr1] first %s present pass recorded (%ux%u -> inner %ux%u, sharpness %d%%)\n",
++                linear_only ? "bicubic resample" : "FSR 1", in_w, in_h, p1_w, p1_h, sharp);
+     }
+     return 1;
+ }
+@@ -25781,9 +25890,13 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+             aa_rtv.ptr += fi * s_d3d.rtv_descriptor_size;
+             ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+             cl->lpVtbl->OMSetRenderTargets(cl, 1, &aa_rtv, FALSE, NULL);
+-            /* Output size: with TJ_RENDER_SCALE the 1:1 internal swap chain. */
+-            D3D12_VIEWPORT aa_vp = {0, 0, (float)backbuffer_w, (float)backbuffer_h, 0.0f, 1.0f};
+-            D3D12_RECT aa_sc = {0, 0, (LONG)backbuffer_w, (LONG)backbuffer_h};
++            u32 fx_vx, fx_vy, fx_vw, fx_vh;
++            d3d12_present_inner_viewport(aa_source_ds, backbuffer_w, backbuffer_h, &fx_vx, &fx_vy, &fx_vw, &fx_vh);
++            d3d12_present_clear_bb_bars(fi, &barrier, &before_present, backbuffer_w, backbuffer_h,
++                                        fx_vx != 0 || fx_vy != 0 || fx_vw != backbuffer_w || fx_vh != backbuffer_h);
++            cl->lpVtbl->OMSetRenderTargets(cl, 1, &aa_rtv, FALSE, NULL);
++            D3D12_VIEWPORT aa_vp = {(float)fx_vx, (float)fx_vy, (float)fx_vw, (float)fx_vh, 0.0f, 1.0f};
++            D3D12_RECT aa_sc = {(LONG)fx_vx, (LONG)fx_vy, (LONG)(fx_vx + fx_vw), (LONG)(fx_vy + fx_vh)};
+             cl->lpVtbl->RSSetViewports(cl, 1, &aa_vp);
+             cl->lpVtbl->RSSetScissorRects(cl, 1, &aa_sc);
+             d3d12_owned_root(s_d3d.root_signature);

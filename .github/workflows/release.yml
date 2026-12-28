@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}
-          key: zig-global-${{ env.ZIG_DIRNAME }}-${{ hashFiles('scripts/tj_build_all.ps1', 'patches/ps3recomp/**', 'CMakeLists.txt', 'src/**', 'tools/launcher/**', 'third_party/smaa/**') }}
+          key: zig-global-${{ env.ZIG_DIRNAME }}-${{ hashFiles('scripts/tj_build_all.ps1', 'patches/ps3recomp/**', 'CMakeLists.txt', 'src/**', 'tools/launcher/**', 'third_party/smaa/**', 'third_party/fsr1/**') }}
           restore-keys: |
             zig-global-${{ env.ZIG_DIRNAME }}-
 
@@ -160,6 +160,8 @@ jobs:
           # (also warms ZIG_GLOBAL_CACHE_DIR with console mingw CRT before the verify build).
           python -m unittest discover -s tests -p test_launcher_iso.py -v
           if ($LASTEXITCODE -ne 0) { throw "launcher ISO tests failed" }
+          python -m unittest discover -s tests -p test_horplus.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Hor+ tests failed" }
           python -m unittest discover -s tests -p test_launcher_update.py -v
           if ($LASTEXITCODE -ne 0) { throw "launcher update tests failed" }
 
@@ -237,7 +239,10 @@ jobs:
           $commitFile = (Get-Content -Raw (Join-Path $verify 'source\tokyojungle\COMMIT')).Trim()
           if ($commitFile -ne $head) { throw "COMMIT file ($commitFile) != HEAD ($head)" }
           $patchedHashes = ((Get-Content -Raw (Join-Path $verify 'source\ps3recomp\.tj-patched')).Trim() -split '\s+')
-          if ($patchedHashes.Count -ne 16) { throw "expected 16 patch hashes in .tj-patched, got $($patchedHashes.Count)" }
+          $tjBuild = Get-Content -Raw (Join-Path $verify 'source\tokyojungle\scripts\tj_build_all.ps1')
+          $patchNames = [regex]::Matches([regex]::Match($tjBuild, '(?s)\$Patches = @\((.*?)\)').Groups[1].Value, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value }
+          $expectedHashStr = ($patchNames | ForEach-Object { (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $verify "source\tokyojungle\patches\ps3recomp\$_")).Hash }) -join ' '
+          if (($patchedHashes -join ' ') -cne $expectedHashStr) { throw "ps3recomp .tj-patched stamp does not match the $($patchNames.Count) patches in tj_build_all.ps1" }
 
           # 3. Bundled Python works in isolated mode (-I, used by tj_build_all.ps1).
           & (Join-Path $verify 'tools\python\python.exe') -I -c "import capstone, Crypto, construct, tabulate, tqdm; print('bundled python isolated import OK')"

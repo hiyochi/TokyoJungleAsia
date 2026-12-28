@@ -60,6 +60,76 @@ by `hle_diff.py --imports --coverage`; `cellGcmGetLastFlipTime` deltas over 2.61
 (`0xB58970`) was echoed back in `event=2:1` `param1` and the game still reached 60 FPS 3D Survival (`教學模式`).
 Long multi-year Survival runs, Story mode completion and v1.01 updated binaries were not tested on the Asian build.
 
+FSR 1 / decoupled output checks (2026-12-28, 17th patch `tj-fsr1.patch`): clean-room `git apply` of all 17
+patches from `$Patches` on fresh `d7fff845` succeeds (`tests/test_fsr1_shader.py`). FSR 1 shaders (`fsr_vs`,
+`easu_ps`, `rcas_ps`, `blit_ps`) compile cleanly via `d3dcompiler_47.dll` `D3DCompile` with zero warnings;
+CPU `FsrEasuCon` / `FsrRcasCon` constants verified. `rsx_d3d12_backend.c` and full `tokyojungle.exe` build
+with `clang-cl` (MSVC) and `rsx_d3d12_backend.c` also builds with bundled `zig cc` (mingw-w64, 0 FSR warnings);
+launcher builds with both `zig cc` and `clang-cl`. Live runs on an RTX 3060 Ti / 1920×1080 monitor (Asian
+`NPHA80203`, `TJ_REGION=AS`) all exited with `rc=0` at 60 FPS: 720p internal -> FSR 1 to 1920×1080, 1440p
+internal -> FSR 1 downsample to 1920×1080, 720p -> SMAA at 1080p output, and 720p -> linear resample
+(`Smoothing=Off`); Survival tutorial gameplay screenshots showed clean grass/wolf edges and native 1080p
+UI/FPS overlay. With `D3D12_DBG=1` + `D3D12_IQ=1` the D3D12 debug layer reported 0 errors (`sev=0`/`sev=1`)
+and 0 barrier/hazard messages for FSR 1 frames. End-to-end launcher UI test (zh + en) verified the FSR 1
+toggle button repaints green, selects `Full screen`, writes `smoothing=3`, saves `[video] fsr=1` on Play and
+launches the game with FSR 1 active. The CI Python test gates (`test_hle_diff`, `test_log_sharing`,
+`test_launcher_iso`, `test_launcher_update`) plus `test_ce_imports` and `test_fsr1_shader` all pass.
+
+Bilingual F1/F2 overlay checks (2026-12-28, 18th patch `tj-overlay-zh.patch`): clean-room `git apply` of
+all 18 patches on fresh `d7fff845` succeeds and matches the local trees byte-for-byte. `tests/test_overlay_zh.py`
+compiles a `cellPad.c` harness via `zig cc`, verifies language priority (`TJ_OVERLAY_LANG` > `TJ_UI_LANG` >
+`TJ_OPTIONS_FILE` `ui_lang`), verifies every registered option label/help and all action labels have Chinese
+translations, and renders real 1024×640 GDI bitmaps for Chinese/English Options & Controls (Xbox and PS hints).
+Original `tests/pad_slots/main.c` harness also compiles and passes (`pad_slots: ok`). Live game runs on the
+patched `engine/tokyojungle.exe` (`rc=0` both) confirmed Chinese F1 (`游戏选项`) and F2 (`按键设置`) pages and
+forced-English F1 (`TJ_OVERLAY_LANG=en`) render sharply with Microsoft YaHei / Segoe UI without text clipping.
+
+Post-render resampling channel checks (2026-12-28, 19th patch `tj-output-resample.patch`): clean-room `git apply`
+of all 19 patches on fresh `d7fff845` passes; `tests/test_output_resample.py` verifies `tj_output_parse_wh_str`
+bounds via a compiled C harness, Catmull-Rom weight sums (== 1) and 1:1 identity, and full patch order.
+Launcher builds cleanly with both `zig cc` and `clang-cl`; game `tokyojungle.exe` builds and runs on an RTX 3060 Ti:
+1) ini-only `[video] output_res=1920x1080` (no `TJ_OUTPUT_*` env), Smoothing Off -> Catmull-Rom bicubic pass
+   `(1280x720 -> 1920x1080)`, borderless 1920×1080 1:1, D3D12 debug layer 0 `sev<=1` errors, `rc=0`;
+2) windowed `TJ_OUTPUT_RES=2560x1440` + FSR 1 -> back buffer 2560×1440 while window client auto-fits work area to
+   1765×993 (16:9 preserved), `rc=0`;
+3) internal 3x (`TJ_RENDER_SCALE=3`, 3840×2160) on a 1080p monitor with `TJ_OUTPUT_RES=1920x1080` + FSR 1 ->
+   `3840x2160 -> 1920x1080` pass recorded, `rc=0`;
+4) custom `TJ_OUTPUT_RES=1600x900` (×1.25 ratio) + SMAA -> exact 1600×900 window client and back buffer, full frame
+   centered without corner cropping, `rc=0`. Launcher GUI test: Output resolution selector steps through presets
+   via Left/Right, saves `output_res=1920x1080` to `launcher.ini` on Play, launches the game into the 1920×1080
+   resampling channel at 60 FPS, and closes cleanly (`rc=0`).
+
+Ultrawide / aspect-preserving output checks (2026-12-28, 20th patch `tj-ultrawide-output.patch`): clean-room apply
+of all 20 patches on fresh `d7fff845` passes (`tests/test_ultrawide_output.py`). Six live GPU runs at target
+3440×1440 from 1280×720 internal in a fitted 21:9 window (client 1904×797) all exited `rc=0`:
+- FSR 1 + RCAS, FSR 1 EASU-only (`sharpness=0`), Catmull-Rom bicubic (`Smoothing=Off`), SMAA and FXAA all computed
+  `inner 2560x1440 at +440,+0 inside 3440x1440` and measured identical screenshot content spans (`content=[243..1660]`,
+  fraction `0.7447` vs theoretical `2560/3440 = 0.7442`) with pure-black side bars (`max RGB sum` = 0 on both sides).
+  FSR-only and EASU-only screenshots matched pixel placement (verifying `c3.zw` EASU origin plumbing).
+- Bicubic with `D3D12_DBG=1` + `D3D12_IQ=1` reported 0 `sev<=1` errors (clear-to-black bars + inner draw).
+- `TJ_OUTPUT_ASPECT=stretch` filled the whole target (`inner 3440x1440`, measured span `[0..1903]`, fraction 1.0000).
+
+Hor+ experimental mode checks (2026-12-28, 21st patch `tj-horplus.patch`): patch 21 is purely additive
+with default-off behavior verified unchanged on GPU (`horplus=0`, target 3440×1440 still
+logs `aspect-fit inner 2560x1440 at +440,+0` and uses pillarbox, `rc=0`). With `[video] horplus=1` (no manual
+`output_aspect`) at target 3440×1440: log shows `[tj-horplus] active (experimental): k=0.7442 (internal 1280x720
+-> target 3440x1440), full present stretch engaged` and FSR 1 pass into `inner 3440x1440` (no pillarbox);
+screenshot at gameplay shows dog at identical natural proportions as the unstretched 16:9 picture while extra
+world (truck rear + tail lights on right, street/grass extension on left) fills the 21:9 width with clean
+full-width letterbox bars; with `D3D12_DBG=1` + `D3D12_IQ=1` D3D12 errors `sev<=1` = 0 (`rc=0`). With `TJ_HORPLUS=1`
+and 16:9 target 1920×1080 Hor+ does not activate (no `[tj-horplus]` log, normal 1080p pass, `rc=0`).
+Repeat the visual comparison with the Asian build at 1280×720 internal and FSR 1.
+Use a window with 3440×1440 output and Hor+ off as the control. Enable Hor+ and
+repeat at 3440×1440 and 5120×1440. Check the target size in the log because the
+desktop may scale the window. The two active runs reported k=0.7442 and k=0.5000.
+Watch the moving title clouds near the right edge. The previous vertical seam was
+absent at both widths after classifying adjacent tiles by span and depth.
+Enter Survival and watch the opening tutorial pan toward the blue car. Compare
+the crosswalk and the rightmost dog as the camera moves. At both widths the dog
+disappeared while its shadow was still visible. The projection change cannot
+restore geometry omitted before submission. The exact culling stage is unconfirmed.
+`tests/test_horplus.py` verifies `k` math, activation threshold, patch order and clean apply of all 21 patches.
+
 ### GitHub Actions release (`v0.1.0`, 2026-12-28)
 
 - Workflow `.github/workflows/release.yml` (`Release`) builds the `scripts/make_release.ps1` bundle on

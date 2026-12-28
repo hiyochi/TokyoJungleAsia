@@ -1,0 +1,398 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index aacec4a..ccf0ce5 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -900,6 +900,110 @@ static int  s_ovl_combo_down;
+ static char s_ovl_status[160];         /* Controls page messages */
+ static char s_ovl_opt_status[160];     /* Options page messages */
+ 
++/* Overlay UI language (Simplified Chinese or English). Priority:
++ * TJ_OVERLAY_LANG=zh|en > TJ_UI_LANG=zh|en > TJ_OPTIONS_FILE [launcher] ui_lang
++ * > Windows UI language (Simplified Chinese Windows -> Chinese). Cached once.
++ * Only affects display strings; ini keys, values and option indices never change. */
++static int pad_ovl_lang_zh(void)
++{
++    static int cached = -1;
++    if (cached >= 0) return cached;
++    int zh = -1;
++    const char* v = getenv("TJ_OVERLAY_LANG");
++    if (v && *v) {
++        if (!_stricmp(v, "zh") || !_stricmp(v, "zh-cn") || !_stricmp(v, "zh-hans")) zh = 1;
++        else if (!_stricmp(v, "en")) zh = 0;
++    }
++    if (zh < 0 && (v = getenv("TJ_UI_LANG")) != NULL && *v) {
++        if (!_stricmp(v, "zh")) zh = 1;
++        else if (!_stricmp(v, "en")) zh = 0;
++    }
++    if (zh < 0) {
++        char file[MAX_PATH];
++        DWORD n = GetEnvironmentVariableA("TJ_OPTIONS_FILE", file, (DWORD)sizeof(file));
++        if (n > 0 && n < (DWORD)sizeof(file)) {
++            char ui[16] = {0};
++            GetPrivateProfileStringA("launcher", "ui_lang", "", ui, (DWORD)sizeof(ui), file);
++            if (!_stricmp(ui, "zh")) zh = 1;
++            else if (!_stricmp(ui, "en")) zh = 0;
++        }
++    }
++    if (zh < 0) {
++        const LANGID lid = GetUserDefaultUILanguage();
++        /* SUB_LANG_CHINESE_SIMPLIFIED (0x02) / SUB_LANG_CHINESE_SINGAPORE (0x04). */
++        zh = PRIMARYLANGID(lid) == LANG_CHINESE &&
++             (SUBLANGID(lid) == 0x02 || SUBLANGID(lid) == 0x04);
++    }
++    cached = zh;
++    return cached;
++}
++
++/* English source string -> Simplified Chinese (UTF-8). Unknown strings
++ * (key names, SMAA/FXAA/FSR 1, percentages, etc.) pass through unchanged. */
++static const char* pad_ovl_tr(const char* en)
++{
++    static const struct { const char* en; const char* zh; } s_tr[] = {
++        /* Options page labels and help (from rsx_d3d12_backend.c). */
++        {"FPS counter", "帧率计数器"},
++        {"Smoothing", "抗锯齿与超分"},
++        {"Sharpening", "锐度（FSR 1）"},
++        {"Button prompts", "按键提示图标"},
++        {"Vibration", "手柄振动"},
++        {"Volume", "主音量"},
++        {"Skip intro", "跳过片头动画"},
++        {"Quit to desktop", "退出到桌面"},
++        {"Frames per second in the top-left corner.", "在左上角显示每秒帧数（FPS）。"},
++        {"Softens jagged edges. FSR 1 also upscales and sharpens to the screen.",
++         "柔化锯齿；FSR 1 还可把画面超分锐化到屏幕分辨率。"},
++        {"Softens jagged edges. SMAA keeps more detail than FXAA.",
++         "柔化锯齿边缘，SMAA 保留细节优于 FXAA。"},
++        {"FSR 1 sharpness (RCAS). Used when Smoothing is FSR 1.",
++         "FSR 1 的 RCAS 锐化强度（仅在超分选 FSR 1 时生效）。"},
++        {"Auto: your keys, or Xbox buttons with an Xbox controller. PS3: the original buttons.",
++         "自动：显示你的键盘键或 Xbox 键位；PS3：原版按键图标。"},
++        {"Controller rumble.", "手柄震动反馈。"},
++        {"All game sound: music, effects and movies.", "所有游戏声音：音乐、音效和过场影片。"},
++        {"Goes straight to the title screen when the game starts.", "启动游戏时跳过片头，直接进入标题画面。"},
++        {"Closes the game. Anything not saved yet is lost.", "关闭游戏（未保存的进度会丢失）。"},
++        /* Values and prompts. */
++        {"Off", "关闭"}, {"On", "开启"}, {"Auto", "自动"}, {"Quit", "退出"},
++        {"Press again", "再次确认"}, {"None", "无"},
++        {"left stick", "左摇杆"}, {"right stick", "右摇杆"},
++        {"press a key...", "请按按键..."}, {"press a button...", "请按手柄键..."},
++        /* Column headers. */
++        {"Option", "选项"}, {"Setting", "设置"}, {"Action", "动作"},
++        {"Key 1", "按键 1"}, {"Key 2", "按键 2"}, {"Key 3", "按键 3"}, {"Controller", "手柄按键"},
++        /* Controls page action labels. */
++        {"Jump  (Cross)", "跳跃（×）"},
++        {"Eat / mark / carry  (Circle)", "进食/标记/叼起（○）"},
++        {"Claw attack  (Square)", "利爪攻击（□）"},
++        {"Pack: fight / decoy  (Triangle)", "群体：战斗/诱饵（△）"},
++        {"Creep  (L1)", "潜行 / 慢行（L1）"},
++        {"Bite  (R1)", "撕咬（R1）"},
++        {"Pack commands  (L2)", "群体指令（L2）"},
++        {"L3 (left stick click)", "L3（左摇杆按下）"},
++        {"Roar  (R3)", "咆哮（R3）"},
++        {"Pause / map  (Start)", "暂停 / 地图（Start）"},
++        {"Info  (Select)", "信息（Select）"},
++        {"Items  (D-pad up)", "道具（十字键上）"},
++        {"D-pad down", "十字键下"},
++        {"D-pad left", "十字键左"},
++        {"D-pad right", "十字键右"},
++        {"Move up", "向上移动"},
++        {"Move down", "向下移动"},
++        {"Move left", "向左移动"},
++        {"Move right", "向右移动"},
++        {"Dodge up  (right stick)", "闪避上（右摇杆）"},
++        {"Dodge down", "闪避下"},
++        {"Dodge left", "闪避左"},
++        {"Dodge right", "闪避右"},
++    };
++    if (!en || !pad_ovl_lang_zh()) return en;
++    for (size_t i = 0; i < sizeof(s_tr) / sizeof(s_tr[0]); i++)
++        if (!strcmp(en, s_tr[i].en)) return s_tr[i].zh;
++    return en;
++}
++
+ /* What each PS3 input does in Tokyo Jungle (from the game's own tutorial text
+  * and player guides); inputs with no known action show just the button. */
+ static const char* const s_ovl_labels[PAD_ACT_COUNT] = {
+@@ -962,7 +1066,9 @@ static int pad_bindings_save(void)
+     FILE* f = fopen(tmp, "w");
+     if (!f) {
+         fprintf(stderr, "[cellPad] controls NOT saved: cannot write %s\n", tmp);
+-        snprintf(s_ovl_status, sizeof(s_ovl_status), "Could not save the controls file (it will retry on close).");
++        snprintf(s_ovl_status, sizeof(s_ovl_status),
++                 pad_ovl_lang_zh() ? "无法保存按键文件（关闭时会重试）。"
++                                   : "Could not save the controls file (it will retry on close).");
+         return 0;
+     }
+     fprintf(f, "; Tokyo Jungle PC controls. Change them in game with F2, with \"Tokyo Jungle Controls\", or by hand.\n");
+@@ -992,7 +1098,9 @@ static int pad_bindings_save(void)
+     if (!ok || err) {
+         DeleteFileA(tmp);
+         fprintf(stderr, "[cellPad] controls NOT saved to %s (Win32 %lu)\n", s_pad_controls_path, (unsigned long)err);
+-        snprintf(s_ovl_status, sizeof(s_ovl_status), "Could not save the controls file (Win32 %lu); it will retry on close.",
++        snprintf(s_ovl_status, sizeof(s_ovl_status),
++                 pad_ovl_lang_zh() ? "无法保存按键文件（Win32 %lu），关闭时会重试。"
++                                   : "Could not save the controls file (Win32 %lu); it will retry on close.",
+                  (unsigned long)err);
+         return 0;
+     }
+@@ -1064,7 +1172,9 @@ static void pad_ovl_open_at(int col)
+     s_ovl_page = PAD_OVL_PAGE_CONTROLS;
+     s_ovl_row = 0; s_ovl_col = col; s_ovl_capture = 0; s_ovl_reset_armed = 0;
+     if (!s_pad_controls_path[0])
+-        snprintf(s_ovl_status, sizeof(s_ovl_status), "No controls file set: changes last until the game closes.");
++        snprintf(s_ovl_status, sizeof(s_ovl_status),
++                 pad_ovl_lang_zh() ? "未设置按键文件：改动仅在本次运行有效。"
++                                   : "No controls file set: changes last until the game closes.");
+     else if (!s_ovl_dirty)
+         s_ovl_status[0] = 0;   /* keep a pending "could not save" message */
+     InterlockedExchange(&s_ovl_open, 1);
+@@ -1092,7 +1202,9 @@ static void pad_ovl_show_page(int page)
+         if (s_ovl_col >= pad_ovl_cols_for_row(s_ovl_row)) s_ovl_col = 0;
+         /* Same messages as opening with F2. */
+         if (!s_pad_controls_path[0])
+-            snprintf(s_ovl_status, sizeof(s_ovl_status), "No controls file set: changes last until the game closes.");
++            snprintf(s_ovl_status, sizeof(s_ovl_status),
++                 pad_ovl_lang_zh() ? "未设置按键文件：改动仅在本次运行有效。"
++                                   : "No controls file set: changes last until the game closes.");
+         else if (!s_ovl_dirty)
+             s_ovl_status[0] = 0;   /* keep a pending "could not save" message */
+     }
+@@ -1123,7 +1235,9 @@ static void pad_ovl_option_step(int index, int dir)
+     if (o->count == 1) {   /* an action: the second press runs it */
+         if (s_ovl_opt_armed != index) {
+             s_ovl_opt_armed = index;
+-            snprintf(s_ovl_opt_status, sizeof(s_ovl_opt_status), "%s: press again to confirm.", o->label);
++            snprintf(s_ovl_opt_status, sizeof(s_ovl_opt_status),
++                     pad_ovl_lang_zh() ? "%s：请再按一次确认" : "%s: press again to confirm.",
++                     pad_ovl_tr(o->label));
+             return;
+         }
+         s_ovl_opt_armed = -1;
+@@ -1137,9 +1251,12 @@ static void pad_ovl_option_step(int index, int dir)
+     const int saved = o->set(next);
+     int now = o->get();
+     if (now < 0 || now >= o->count) now = 0;
+-    snprintf(s_ovl_opt_status, sizeof(s_ovl_opt_status), "%s: %s%s", o->label, o->values[now],
+-             saved < 0 ? "  (not available)"
+-                       : saved ? "  (saved)" : "  (could not save: lasts until the game closes)");
++    const int zh = pad_ovl_lang_zh();
++    snprintf(s_ovl_opt_status, sizeof(s_ovl_opt_status), zh ? "%s：%s%s" : "%s: %s%s",
++             pad_ovl_tr(o->label), pad_ovl_tr(o->values[now]),
++             zh ? (saved < 0 ? "（当前不可用）" : saved ? "（已保存）" : "（保存失败，仅本次有效）")
++                : (saved < 0 ? "  (not available)"
++                             : saved ? "  (saved)" : "  (could not save: lasts until the game closes)"));
+ }
+ 
+ static void pad_ovl_options_key(int vk, long lp)
+@@ -1210,11 +1327,12 @@ void cellPad_overlay_key(int vk, long lp)
+         if (repeat) return;
+         if (vk == VK_ESCAPE) {
+             s_ovl_capture = 0;
+-            snprintf(s_ovl_status, sizeof(s_ovl_status), "Cancelled.");
++            snprintf(s_ovl_status, sizeof(s_ovl_status), pad_ovl_lang_zh() ? "已取消。" : "Cancelled.");
+         } else if (s_ovl_col < PAD_OVL_COL_PAD && vk != VK_F1 && vk != VK_F2 && pad_vk_name(vk)) {
+             pad_ovl_set_key(s_ovl_row, s_ovl_col, vk);
+             s_ovl_capture = 0;
+-            snprintf(s_ovl_status, sizeof(s_ovl_status), "%s set to %s.", s_ovl_labels[s_ovl_row], pad_vk_name(vk));
++            snprintf(s_ovl_status, sizeof(s_ovl_status), pad_ovl_lang_zh() ? "%s 已设为 %s" : "%s set to %s.",
++                     pad_ovl_tr(s_ovl_labels[s_ovl_row]), pad_vk_name(vk));
+         }
+         pad_ovl_changed();
+         return;
+@@ -1234,13 +1352,15 @@ void cellPad_overlay_key(int vk, long lp)
+     case VK_DELETE: case VK_BACK:
+         if (repeat) return;
+         pad_ovl_set_key(s_ovl_row, s_ovl_col, 0);
+-        snprintf(s_ovl_status, sizeof(s_ovl_status), "Cleared.");
++        snprintf(s_ovl_status, sizeof(s_ovl_status), pad_ovl_lang_zh() ? "已清除。" : "Cleared.");
+         break;
+     case VK_F5:
+         if (repeat) return;
+         if (!s_ovl_reset_armed) {   /* F5 is a common quick-save key: ask for a second press */
+             s_ovl_reset_armed = 1;
+-            snprintf(s_ovl_status, sizeof(s_ovl_status), "Press F5 again to reset ALL controls to the defaults.");
++            snprintf(s_ovl_status, sizeof(s_ovl_status),
++                     pad_ovl_lang_zh() ? "再按一次 F5 将重置全部按键为默认。"
++                                       : "Press F5 again to reset ALL controls to the defaults.");
+             break;
+         }
+         s_ovl_reset_armed = 0;
+@@ -1249,7 +1369,8 @@ void cellPad_overlay_key(int vk, long lp)
+         pad_prompt_publish();
+         pad_state_unlock();
+         s_ovl_dirty = 1;
+-        snprintf(s_ovl_status, sizeof(s_ovl_status), "All controls reset to defaults.");
++        snprintf(s_ovl_status, sizeof(s_ovl_status),
++                 pad_ovl_lang_zh() ? "所有按键已恢复默认。" : "All controls reset to defaults.");
+         break;
+     case VK_ESCAPE:
+         if (repeat) return;
+@@ -1331,7 +1452,8 @@ void cellPad_overlay_tick(void)
+         if (s_ovl_col == PAD_OVL_COL_PAD && new_pad) {
+             pad_ovl_set_key(s_ovl_row, s_ovl_col, (int)new_pad);
+             s_ovl_capture = 0;
+-            snprintf(s_ovl_status, sizeof(s_ovl_status), "%s set to %s.", s_ovl_labels[s_ovl_row], pad_xi_label(new_pad));
++            snprintf(s_ovl_status, sizeof(s_ovl_status), pad_ovl_lang_zh() ? "%s 已设为 %s" : "%s set to %s.",
++                     pad_ovl_tr(s_ovl_labels[s_ovl_row]), pad_ovl_tr(pad_xi_label(new_pad)));
+             pad_ovl_changed();
+         } else if (s_ovl_col < PAD_OVL_COL_PAD && (pressed_any & XINPUT_GAMEPAD_B)) {
+             cellPad_overlay_key(VK_ESCAPE, 0);   /* B cancels waiting for a key */
+@@ -1349,10 +1471,14 @@ void cellPad_overlay_tick(void)
+ 
+ static void pad_ovl_text(HDC dc, HFONT font, COLORREF color, int x, int y, int w, int h, const char* s, UINT fmt)
+ {
++    wchar_t wide[512];
++    const int cap = (int)(sizeof(wide) / sizeof(wide[0]));
++    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, wide, cap);
++    if (!n) MultiByteToWideChar(CP_ACP, 0, s, -1, wide, cap);
+     RECT r = {x, y, x + w, y + h};
+     SelectObject(dc, font);
+     SetTextColor(dc, color);
+-    DrawTextA(dc, s, -1, &r, fmt | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
++    DrawTextW(dc, wide, -1, &r, fmt | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+ }
+ 
+ static void pad_ovl_box(HDC dc, int x, int y, int w, int h, COLORREF fill, COLORREF edge)
+@@ -1397,11 +1523,12 @@ int cellPad_overlay_render(void* bgra, unsigned pitch, unsigned w, unsigned h)
+         if (!dc || !bmp) return 0;
+         SelectObject(dc, bmp);
+         bw = w; bh = h;
+-        f_title = CreateFontA(-34, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Segoe UI");
+-        f_head  = CreateFontA(-17, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Segoe UI");
++        const char* face = pad_ovl_lang_zh() ? "Microsoft YaHei" : "Segoe UI";
++        f_title = CreateFontA(-34, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
++        f_head  = CreateFontA(-17, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+         /* 15 px text fits the 20 px rows without clipping descenders. */
+-        f_row   = CreateFontA(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Segoe UI");
+-        f_small = CreateFontA(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Segoe UI");
++        f_row   = CreateFontA(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
++        f_small = CreateFontA(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+     }
+     pad_ovl_box(dc, 0, 0, (int)w, (int)h, RGB(14, 16, 20), RGB(90, 90, 90));
+     SetBkMode(dc, TRANSPARENT);
+@@ -1440,25 +1567,32 @@ static void pad_ovl_draw_controls(HDC dc, int w, int h, HFONT f_title, HFONT f_h
+     memcpy(xi, s_pad_xi, sizeof(xi));
+     pad_state_unlock();
+ 
+-    pad_ovl_text(dc, f_title, accent, 32, 14, 400, 44, "CONTROLS", DT_LEFT);
++    const int zh = pad_ovl_lang_zh();
++    pad_ovl_text(dc, f_title, accent, 32, 14, 400, 44, zh ? "按键设置" : "CONTROLS", DT_LEFT);
+     pad_ovl_text(dc, f_small, dim, (int)w - 532, 8, 500, 26,
+-                 s_ps_pad ? s_ovl_opt_count ? "F2 / Esc / Circle: save and close    F1 / L1 / R1: Options"
+-                                            : "F2 / Esc / Circle: save and close"
+-                 : s_ovl_opt_count ? "F2 / Esc / B: save and close    F1 / LB / RB: Options"
+-                                   : "F2 / Esc / B: save and close", DT_RIGHT);
++                 zh ? (s_ps_pad ? (s_ovl_opt_count ? "F2 / Esc / ○：保存并关闭    F1 / L1 / R1：选项"
++                                                    : "F2 / Esc / ○：保存并关闭")
++                                : (s_ovl_opt_count ? "F2 / Esc / B：保存并关闭    F1 / LB / RB：选项"
++                                                   : "F2 / Esc / B：保存并关闭"))
++                 : (s_ps_pad ? (s_ovl_opt_count ? "F2 / Esc / Circle: save and close    F1 / L1 / R1: Options"
++                                                : "F2 / Esc / Circle: save and close")
++                             : (s_ovl_opt_count ? "F2 / Esc / B: save and close    F1 / LB / RB: Options"
++                                                : "F2 / Esc / B: save and close")), DT_RIGHT);
+     pad_ovl_text(dc, f_small, dim, (int)w - 532, 32, 500, 22,
+-                 s_ps_pad ? "The game keeps running: pause it first (Options button)."
+-                          : "The game keeps running: pause it first (Start).", DT_RIGHT);
++                 zh ? (s_ps_pad ? "菜单打开时游戏仍在运行：请先按 Options 暂停。"
++                                : "菜单打开时游戏仍在运行：请先按 Start 暂停。")
++                    : (s_ps_pad ? "The game keeps running: pause it first (Options button)."
++                                : "The game keeps running: pause it first (Start)."), DT_RIGHT);
+ 
+     const int col_x[5] = {32, 326, 470, 614, 790};
+     const int col_w[5] = {288, 140, 140, 140, 190};
+     const char* heads[5] = {"Action", "Key 1", "Key 2", "Key 3", "Controller"};
+-    for (int c = 0; c < 5; c++) pad_ovl_text(dc, f_head, dim, col_x[c], 64, col_w[c], 24, heads[c], DT_LEFT);
++    for (int c = 0; c < 5; c++) pad_ovl_text(dc, f_head, dim, col_x[c], 64, col_w[c], 24, pad_ovl_tr(heads[c]), DT_LEFT);
+     const int row_y0 = 92, row_h = 20;   /* 24 rows end at 572; footer + status fit in 640 */
+     for (int a = 0; a < PAD_ACT_COUNT; a++) {
+         const int y = row_y0 + a * row_h;
+         if (a == s_ovl_row) pad_ovl_box(dc, 24, y, (int)w - 48, row_h, RGB(30, 33, 40), RGB(30, 33, 40));
+-        pad_ovl_text(dc, f_row, fg, col_x[0], y, col_w[0], row_h, s_ovl_labels[a], DT_LEFT);
++        pad_ovl_text(dc, f_row, fg, col_x[0], y, col_w[0], row_h, pad_ovl_tr(s_ovl_labels[a]), DT_LEFT);
+         for (int c = 0; c < 4; c++) {
+             char cell[48];
+             COLORREF color = fg;
+@@ -1481,13 +1615,15 @@ static void pad_ovl_draw_controls(HDC dc, int w, int h, HFONT f_title, HFONT f_h
+                     snprintf(cell, sizeof(cell), "%s", c < PAD_KEYS_PER_ACT ? "press a key..." : "press a button...");
+                 color = s_ovl_capture ? RGB(255, 255, 255) : accent;
+             }
+-            pad_ovl_text(dc, f_row, color, col_x[c + 1], y, col_w[c + 1] - 12, row_h, cell, DT_LEFT);
++            pad_ovl_text(dc, f_row, color, col_x[c + 1], y, col_w[c + 1] - 12, row_h, pad_ovl_tr(cell), DT_LEFT);
+         }
+     }
+     const int foot_y = row_y0 + PAD_ACT_COUNT * row_h + 8;
+     pad_ovl_text(dc, f_small, dim, 32, foot_y, (int)w - 64, 22,
+-                 s_ps_pad ? "Arrows / D-pad: move    Enter / Cross: change    Delete / Square: clear    F5 twice: all defaults    Esc / Circle while changing: cancel"
+-                          : "Arrows / D-pad: move    Enter / A: change    Delete / X: clear    F5 twice: all defaults    Esc / B while changing: cancel",
++                 zh ? (s_ps_pad ? "方向键 / 十字键：移动    Enter / ×：改键    Delete / □：清除    连按两次 F5：恢复默认    改键中 Esc / ○：取消"
++                                : "方向键 / 十字键：移动    Enter / A：改键    Delete / X：清除    连按两次 F5：恢复默认    改键中 Esc / B：取消")
++                    : (s_ps_pad ? "Arrows / D-pad: move    Enter / Cross: change    Delete / Square: clear    F5 twice: all defaults    Esc / Circle while changing: cancel"
++                                : "Arrows / D-pad: move    Enter / A: change    Delete / X: clear    F5 twice: all defaults    Esc / B while changing: cancel"),
+                  DT_LEFT);
+     if (s_ovl_status[0])
+         pad_ovl_text(dc, f_small, accent, 32, foot_y + 22, (int)w - 64, 22, s_ovl_status, DT_LEFT);
+@@ -1498,40 +1634,50 @@ static void pad_ovl_draw_controls(HDC dc, int w, int h, HFONT f_title, HFONT f_h
+ static void pad_ovl_draw_options(HDC dc, int w, int h, HFONT f_title, HFONT f_head, HFONT f_row, HFONT f_small)
+ {
+     const COLORREF fg = s_ovl_fg, dim = s_ovl_dim, accent = s_ovl_accent;
+-    pad_ovl_text(dc, f_title, accent, 32, 14, 400, 44, "OPTIONS", DT_LEFT);
++    const int zh = pad_ovl_lang_zh();
++    pad_ovl_text(dc, f_title, accent, 32, 14, 400, 44, zh ? "游戏选项" : "OPTIONS", DT_LEFT);
+     pad_ovl_text(dc, f_small, dim, w - 532, 8, 500, 26,
+-                 s_ps_pad ? "F1 / Esc / Circle: close    F2 / L1 / R1: Controls"
+-                          : "F1 / Esc / B: close    F2 / LB / RB: Controls", DT_RIGHT);
++                 zh ? (s_ps_pad ? "F1 / Esc / ○：关闭    F2 / L1 / R1：按键"
++                                : "F1 / Esc / B：关闭    F2 / LB / RB：按键")
++                    : (s_ps_pad ? "F1 / Esc / Circle: close    F2 / L1 / R1: Controls"
++                                : "F1 / Esc / B: close    F2 / LB / RB: Controls"), DT_RIGHT);
+     pad_ovl_text(dc, f_small, dim, w - 532, 32, 500, 22,
+-                 s_ps_pad ? "The game keeps running: pause it first (Options button)."
+-                          : "The game keeps running: pause it first (Start).", DT_RIGHT);
+-    pad_ovl_text(dc, f_head, dim, 32, 64, 500, 24, "Option", DT_LEFT);
+-    pad_ovl_text(dc, f_head, dim, 760, 64, 200, 24, "Setting", DT_LEFT);
++                 zh ? (s_ps_pad ? "菜单打开时游戏仍在运行：请先按 Options 暂停。"
++                                : "菜单打开时游戏仍在运行：请先按 Start 暂停。")
++                    : (s_ps_pad ? "The game keeps running: pause it first (Options button)."
++                                : "The game keeps running: pause it first (Start)."), DT_RIGHT);
++    pad_ovl_text(dc, f_head, dim, 32, 64, 500, 24, pad_ovl_tr("Option"), DT_LEFT);
++    pad_ovl_text(dc, f_head, dim, 760, 64, 200, 24, pad_ovl_tr("Setting"), DT_LEFT);
+     const int n = (int)s_ovl_opt_count;
+     const int row_y0 = 96, row_h = 48;
+     if (!n)
+-        pad_ovl_text(dc, f_row, dim, 32, row_y0, w - 64, 24, "No options for this game.", DT_LEFT);
++        pad_ovl_text(dc, f_row, dim, 32, row_y0, w - 64, 24,
++                     zh ? "没有可用选项。" : "No options for this game.", DT_LEFT);
+     for (int i = 0; i < n; i++) {
+         const PadOvlOption* o = &s_ovl_opts[i];
+         const int y = row_y0 + i * row_h;
+         const int selected = i == s_ovl_opt_row;
+         if (selected) pad_ovl_box(dc, 24, y, w - 48, row_h - 4, RGB(30, 33, 40), RGB(30, 33, 40));
+-        pad_ovl_text(dc, f_head, fg, 32, y + 2, 700, 24, o->label, DT_LEFT);
+-        if (o->help) pad_ovl_text(dc, f_small, dim, 32, y + 24, 700, 20, o->help, DT_LEFT);
++        pad_ovl_text(dc, f_head, fg, 32, y + 2, 700, 24, pad_ovl_tr(o->label), DT_LEFT);
++        if (o->help) pad_ovl_text(dc, f_small, dim, 32, y + 24, 700, 20, pad_ovl_tr(o->help), DT_LEFT);
+         int cur = o->get();
+         if (cur < 0 || cur >= o->count) cur = 0;
+         char cell[64];
+         snprintf(cell, sizeof(cell), selected ? "<   %s   >" : "%s",
+-                 s_ovl_opt_armed == i ? "Press again" : o->values[cur]);
++                 pad_ovl_tr(s_ovl_opt_armed == i ? "Press again" : o->values[cur]));
+         if (selected) pad_ovl_box(dc, 754, y + 8, 200, row_h - 20, RGB(52, 46, 24), accent);
+         pad_ovl_text(dc, f_row, selected ? accent : fg, 760, y + 8, 188, row_h - 20, cell,
+                      selected ? DT_CENTER : DT_LEFT);
+     }
+     const int foot_y = h - 74;
+-    pad_ovl_text(dc, f_small, dim, 32, foot_y - 24, w - 64, 22, "Changes apply at once and are remembered.", DT_LEFT);
++    pad_ovl_text(dc, f_small, dim, 32, foot_y - 24, w - 64, 22,
++                 zh ? "修改立即生效并自动保存（记入 launcher.ini）。"
++                    : "Changes apply at once and are remembered.", DT_LEFT);
+     pad_ovl_text(dc, f_small, dim, 32, foot_y, w - 64, 22,
+-                 s_ps_pad ? "Up / Down / D-pad: select    Left / Right / Enter / Cross: change    F1 / Esc / Circle: close"
+-                          : "Up / Down / D-pad: select    Left / Right / Enter / A: change    F1 / Esc / B: close",
++                 zh ? (s_ps_pad ? "上下 / 十字键：选择    左右 / Enter / ×：修改    F1 / Esc / ○：关闭"
++                                : "上下 / 十字键：选择    左右 / Enter / A：修改    F1 / Esc / B：关闭")
++                    : (s_ps_pad ? "Up / Down / D-pad: select    Left / Right / Enter / Cross: change    F1 / Esc / Circle: close"
++                                : "Up / Down / D-pad: select    Left / Right / Enter / A: change    F1 / Esc / B: close"),
+                  DT_LEFT);
+     if (s_ovl_opt_status[0])
+         pad_ovl_text(dc, f_small, accent, 32, foot_y + 22, w - 64, 22, s_ovl_opt_status, DT_LEFT);

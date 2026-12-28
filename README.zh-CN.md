@@ -21,7 +21,7 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 - **美版与欧版 PSN**：支持北美版与欧洲版，包含欧版的 13 种语言（意大利语、法语、德语、西班牙语等），启动器可选语言。
 - **亚洲版（本 Fork 新增）**：支持亚洲 PSN 版（`NPHA80203`）与亚洲光盘版（`BCAS20233`）v1.00，提供繁体中文与韩文文本、
   CJK 系统字体回退加韩文 Hangul 伴侣字库补字；**无需 `.rap` 授权文件，也没有 `tj.edat`**。
-- **60 FPS、2K 与 4K**：支持 SMAA 或 FXAA 抗锯齿平滑，自带帧率计数器。
+- **60 FPS、2K 与 4K，支持 FSR 1 超分**：支持 SMAA、FXAA 或 **AMD FSR 1**（EASU 空间超分 + RCAS 锐化）平滑/超分，自带帧率计数器。
 - **PC 操控**：键盘、鼠标按键、Xbox 手柄与 PlayStation 手柄（DualSense / DualShock 4）均可使用，游戏内可改键；
   菜单会显示你的按键而非 PS3 按键。
 - **更安全的存档**：单次存档失败不会破坏上一份存档（事务式写入）。
@@ -31,7 +31,7 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 - **直接 ISO 构建与免 `.rap` 安装界面**：启动器本身（`v0.1.1+`）就能直接选 `.iso` 文件并自动发现旁边的 `.iso`（支持启动器同级、上一级目录及解包子目录），
   直接读取 ISO 内的 `PARAM.SFO` 显示亚版标识并点亮 **Build the game**（显示 `License not required`）；构建时自动用自带纯标准库 `scripts/extract_iso.py` 把 `PS3_GAME` 解到 `gamedata\<ISO 名>`。
   `tj_build_all.ps1` 支持 `-Iso`（或自动扫描 `-Root` 根目录 ISO）与 `-Game <目录或 .iso>`，自动识别 `PS3_GAME` 外层父目录并更新 `launcher.ini`。
-- **GitHub Actions 预编译一键构建包**：本仓库 [Releases](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 发布自带源码、16 个补丁与便携工具链的
+- **GitHub Actions 预编译一键构建包**：本仓库 [Releases](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 发布自带源码、21 个补丁与便携工具链的
   压缩包（不含游戏数据），发版前 CI 自动做版权黑名单扫描、Python 隔离导入与内置 zig 编译自检。
 - **独立移植的音频与 GCM 修正**：修复了 8 声道下混硬削波导致的爆音，修正了 `cellGcmGetLastFlipTime` 微秒时钟单位，回传了 SAIL 回调丢失的 `userParam`，
   并附带可选开启的 HLE/系统调用追踪与 RPCS3 差分对比工具（`tools/hle_trace/`）。
@@ -180,7 +180,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 <summary><b>构建过程具体做了什么</b></summary>
 
 1. 检查/获取构建工具（zig C/C++ 编译器、Python、CMake、Ninja、FFmpeg 用于解码影片）。
-2. 固定使用 `ps3recomp` 提交 `d7fff845aca42b5083791801a01d150f5f0ec18c`，按顺序打上 `patches/ps3recomp/` 中的 16 个补丁。
+2. 固定使用 `ps3recomp` 提交 `d7fff845aca42b5083791801a01d150f5f0ec18c`，按顺序打上 `patches/ps3recomp/` 中的 21 个补丁。
 3. 用 **你的** RPCS3 解密 `EBOOT.BIN`（以及美/欧版的 `tj.edat`）。解密后的 `EBOOT.ELF` 必须与已验证哈希逐字节一致
    （见[哈希清单](docs/GAME_INPUT_HASHES.md)）。从 RecompLauncher 构建时解密后的 `tj.edat` 放在 `engine\`，不改动原游戏目录。
 4. 把 PPU 代码和 18 个 SPU 程序重编译为 C/C++（含后处理 Hook、SPU 循环融合），再用 clang/zig 编译链接为原生程序。
@@ -196,12 +196,14 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 
 | 选项 | 说明 |
 |---|---|
-| **Resolution（分辨率）** | 1280×720（PS3 原生，最轻量）· 2560×1440（2K，更清晰；在 1080p 屏幕上相当于超采样）· 3840×2160（4K 全屏，仅在屏幕物理分辨率至少 3840×2160 时出现）。详见[分辨率与抗锯齿](#分辨率与抗锯齿)。 |
+| **内部渲染分辨率** | 1280×720（×1，最轻量）· 2560×1440（×2，2K）· 3840×2160（×3，4K；仅在未开启重采样输出且屏幕达 4K 时列出）。这是游戏内部实际绘制的尺寸。 |
+| **目标输出分辨率（重采样）** | `<` `>` 选择器切换（支持鼠标左右半区点击和键盘左右方向键）：`跟随内部渲染（不重采样）`（默认，旧行为）· `显示器原生分辨率（1:1）` · `1280 × 720 (720p)` · `1600 × 900 (900p)` · `1920 × 1080 (1080p)` · `2560 × 1080 (21:9)` · `2560 × 1440 (1440p / 2K)` · `3440 × 1440 (21:9)` · `3840 × 2160 (4K)`。超宽目标默认保持原画面比例（两侧纯黑边，不拉宽人物），在 `launcher.ini` 的 `[video]` 加 `output_aspect=stretch` 可改为拉伸铺满。窗口和全屏模式都可用（窗口模式下窗口客户区会自适应屏幕工作区，交换链仍保持精确的目标输出尺寸）。保存在 `launcher.ini` 的 `[video] output_res`。 |
 | **Display（显示模式）** | 窗口 · 全屏 |
 | **Language（语言）** | 取决于拷贝自带语言：美版（英/法/西/葡）；欧版 13 种语言；**亚版为繁體中文（`lang/CH`）和 한국어（`lang/KO`）**。默认匹配你的 Windows 显示语言（亚版中文 Windows 自动选繁体中文）。 |
 | **Show the FPS counter（显示帧率）** | 左上角显示 FPS；游戏内按 **F1** 选项菜单也可切换，两处设置互通。 |
 | **Skip the intro（跳过开场）** | 直接进入标题画面，跳过 logo 和片头动画；游戏内 **F1** 菜单也有此项。 |
 | **Start the game directly next time（下次直接启动游戏）** | 跳过启动器窗口。启动时按住 **Shift** 可再次显示该窗口。 |
+| **AMD FSR 1 upscaling to the screen（FSR 1 超分一键快捷开关）** | 一键快捷方式：开启后把目标输出设为 `显示器原生分辨率`、切到全屏并把平滑设为 `FSR 1`（保存 `fsr=1`、`output_res=monitor`）；关闭后把目标输出恢复为 `跟随内部渲染`、平滑恢复 `SMAA`。如果你想独立指定任意输出尺寸（例如内部 720p 超到 1440p，或内部 1440p 缩到 1080p），直接用上面的 **目标输出分辨率（重采样）** 选择器即可，之后按 F1 自由选滤波方式。 |
 | **Saves** · **Logs** | **Saves（存档）** 打开存档目录（`engine\savedata`）；**Logs（日志）** 在启动器内置日志界面直接查看上次运行日志（默认 `logs\stdout.log`，可切换 `build.log` / `stderr.log` 标签，也可点“打开目录”用资源管理器打开 `logs\`）。 |
 | **Updates（检查更新 / 立即升级）** | 检查 GitHub 是否有更新的正式版；有新版本时变为绿色 **立即升级**，经 SHA-256 校验后一键自升级独立 Release 包（见上文“更新版本”）。 |
 
@@ -211,23 +213,41 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 
 命令行参数（方便做 Steam 快捷方式）：`-play` 按已保存设置直接启动，`-2k` 强制 2560×1440，`-4k` 强制 3840×2160 全屏（需 4K 显示器），`-fullscreen` 强制全屏，`--check-update` 强制打开启动器窗口并立即检查版本更新。
 
-### 分辨率与抗锯齿
+### 分辨率、重采样通道与抗锯齿
 
-游戏以 PS3 的 1280×720 按整数倍绘制：×1（1280×720）、×2（2560×1440）或 ×3（3840×2160）。因此没有 1920×1080（×1.5 渲染器不支持）。
+游戏内部场景以 PS3 的 1280×720 按整数倍绘制：×1（1280×720）、×2（2560×1440）或 ×3（3840×2160）。内部渲染本身没有非整数倍，但**渲染后重采样通道**（`tj-fsr1.patch` + `tj-output-resample.patch`）把交换链 backbuffer 的尺寸（目标输出分辨率）与内部渲染尺寸解耦，管线为：
+
+`内部场景（整数倍 1280×720） → 离屏显示面 → 重采样通道（FSR 1 / SMAA / FXAA / Catmull-Rom 双三次） → 目标输出 backbuffer（任意常见分辨率） → 屏幕`
+
+- **支持的目标输出分辨率**：启动器提供 跟随内部（不重采样）、显示器原生 1:1、720p（1280×720）、900p（1600×900）、1080p（1920×1080）、21:9（2560×1080）、1440p/2K（2560×1440）、21:9（3440×1440）、4K（3840×2160）预设。手写配置或环境变量还支持**任意分辨率**（包括 16:10 的 1920×1200 等）：
+  - `launcher.ini`：`[video] output_res = 1920x1080`（或 `monitor` / `internal`），也可写 `output_width` / `output_height` 整数或 `output_monitor=1`；
+  - 环境变量（优先级高于 ini）：`TJ_OUTPUT_RES=1920x1080`（`monitor`/`native` 表示显示器原生，`internal`/`off` 显式关闭），或 `TJ_OUTPUT_WIDTH=1920` + `TJ_OUTPUT_HEIGHT=1080`，或 `TJ_OUTPUT_MONITOR=1`。
+  - 所有重采样输出模式都需要 `TJ_DISABLE_MLAA=1`（启动器默认已设置）并禁用捕获类诊断环境变量。
+- **滤波方式怎么选**：由游戏内 **F1 → 抗锯齿与超分（Smoothing）** 决定，四种模式都会输出到目标 backbuffer（全幅或超宽内部画幅）：`FSR 1`（EASU 空间超分 + RCAS 锐化，放大首选）、`SMAA`（在内部尺寸做抗锯齿后采样到输出尺寸）、`FXAA`、`Off`（**Catmull-Rom 双三次重采样**，4 次双线性采样近似，适合纯缩放超采样或不想加锐化时使用）。
+- **超宽屏输出**。在启动器中选择显示器原生分辨率或超宽预设，例如 `3440x1440`。下列模式都可以配合 F1 平滑设置使用。
+  - **默认 `fit`（保持比例加黑边，零伪影）**：不设额外选项（或写 `output_aspect=fit`）。16:9 画面等比居中到 `2560×1440`（3440 宽时每侧精确 440 像素纯黑边），人物和建筑不拉伸，无接缝。游戏画面历史读取仍用未后处理的内部显示面。
+  - **`output_aspect=stretch`（拉伸铺满，扩视野不变）**：写 `output_aspect=stretch`（或环境变量 `TJ_OUTPUT_ASPECT=stretch`）。画面横向拉满全屏，但 3D 物体和 2D 文字都会被拉宽（不推荐）。
+  - **Hor+ 视野扩展（实验性）**。勾选目标输出分辨率右侧的开关，点击「开始游戏」保存。也可以在 `launcher.ini` 的 `[video]` 下设置 `horplus=1`。非空环境变量 `TJ_HORPLUS` 优先。默认关闭，输出画幅宽于 16:9 时才生效，无需另设 `output_aspect`。
+    - 水平视野扩大，垂直构图和 3D 物体比例保持不变。内部渲染分辨率固定时，水平方向的采样密度会降低。
+    - 标题云层的相邻图块已统一缩放。部分 HUD 仍居中显示，预渲染动画可能拉伸。教程开场镜头移动时，扩展区域内的小狗可能提前消失，地面仍有影子。遇到这些问题可关闭 Hor+ 并使用 `fit`。
+- **组合举例**：内部 `1280×720` + 目标 `1920×1080` + `FSR 1`（1.5 倍超分 Quality 比例）；内部 `2560×1440` + 目标 `1920×1080` + `FSR 1` 或 `Off` 双三次（2K 超采样缩到 1080p）；内部 `3840×2160`（×3）+ 目标 `1920×1080`（开启重采样后 4K 内部不再受显示器必须 4K 的限制）。
 
 | 你的显示器 | 推荐选择 | 原因 |
 |---|---|---|
-| 1080p | 2560×1440 | 以 1440p 渲染再缩小到屏幕（超采样），比原生 1080p 更锐利。 |
-| 1440p | 2560×1440 | 原生分辨率点对点。 |
+| 1080p（开 FSR 1） | 分辨率 2560×1440 + 开启 **AMD FSR 1** | 内部 1440p 超采样，再经 FSR 1 缩到 1080p 原生输出（比 DXGI 默认拉伸更干净，无鬼影）。 |
+| 1080p / 4K 屏（开 FSR 1，轻载） | 分辨率 1280×720 + 开启 **AMD FSR 1** | 内部只画 720p，用 FSR 1（720p→1080p 正好 1.5 倍线性，即 FSR 官方 Quality 比例）超到屏幕原生分辨率。 |
+| 1080p（不开 FSR 1） | 2560×1440 | 以 1440p 渲染后交给系统/交换链缩小到屏幕（超采样）。 |
 | 4K | 3840×2160 | 全屏 4K，像素点对点。 |
-| 显卡较弱（如笔记本核显） | 1280×720 | 负载最轻；全屏时 Windows 会自动拉伸填满屏幕。 |
+| 显卡较弱（如笔记本核显） | 1280×720 + FSR 1 | 内部渲染负载最轻，画面锐度仍比纯拉伸好。 |
 
-**4K 仅限 4K 显示器：** 渲染器目前不能将 4K 画面下采样到较小屏幕，所以只有显示器像素数达到 3840×2160 时才列出 4K 选项。
+**旧路径的 4K 限制与重采样例外：** 当目标输出为 `跟随内部渲染`（不重采样）时，4K（×3）仅限物理像素达到 3840×2160 的显示器，因为它走的是旧的整数倍交换链路径。只要设定了重采样目标输出（选择 `显示器原生`、任意 `WxH` 预设，或设 `TJ_OUTPUT_RES` / `output_res` 等），交换链本身就是目标输出尺寸，内部 ×3 不再受显示器物理尺寸限制（例如 `launcher.ini` 里 `scale=3` 内部 4K 超采样输出到 1080p）。
 
-**抗锯齿平滑**（游戏内 **F1**）：关闭、FXAA 或 **SMAA**（默认）。SMAA 保留细节优于 FXAA。它们替代了 PS3 原生抗锯齿（MLAA）——
-移植版跳过了 MLAA，因为它是单帧最耗时的环节。
+**平滑与锐度**（游戏内 **F1**）：Smoothing 有 `Off`、`FXAA`、**`SMAA`**（默认）和 **`FSR 1`** 四种；选 `FSR 1` 时还可调下一项 **Sharpening**（`0%`/`25%`/`50%`/`75%`/`100%`，默认 `50%`，对应 RCAS 锐度 2.0～0.0 stops，保存到 `launcher.ini` 的 `[game] sharpness`）。FSR 1 若初始化失败会自动回退 FXAA。`SMAA`、`FXAA` 替代了 PS3 原生的 MLAA（移植版跳过了 MLAA，因为它是单帧最耗时的环节）。
 
-**没有 DLSS 或 FSR：** 游戏本身很轻量（测试机上 4K 即可流畅运行），且 DLSS/FSR 2/3 需要 PS3 游戏不产出的运动矢量等数据。
+**为什么有 FSR 1，但没有 DLSS / FSR 2 / FSR 3：**
+- **DLSS 与 FSR 2 / FSR 3 都是时域算法**，依赖逐像素运动矢量（Motion Vectors）、相机投影矩阵抖动（jitter）和深度/曝光等输入。PS3 游戏的 RSX 指令流与渲染后端并不产出这些数据，直接接到呈现层后处理会产生严重鬼影和拖影，尤其在快速转向镜头和大片 alpha 测试的草丛/毛发上。
+- **DLSS 还依赖 NVIDIA NGX SDK 与专有的 `nvngx_dlss.dll`**，受 NVIDIA 单独许可约束，不能作为 MIT 代码随意内置分发；FSR 2/3 也需要引入完整的 FidelityFX SDK / 计算管线与运动矢量基础设施。
+- 因此本移植选择了官方开源（MIT）的 **AMD FSR 1**：纯单帧**空间**超分（EASU）+ 自适应锐化（RCAS），**不需要运动矢量、不需要外部 DLL、A 卡 / N 卡 / 核显通用**，对草丛这类 alpha 测试材质没有时域拖影。若你是 RTX 显卡且还想尝试其他驱动层放大，也可自行在 NVIDIA App 中开启 NIS / DSR（与本功能相互独立）。
 
 ![Grass at the PS3's 720p (left) and in 2K mode (right)](assets/grass-720p-vs-2k.png)
 
@@ -238,7 +258,9 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 键盘、鼠标侧键、Xbox 风格手柄和 PlayStation 手柄（DualSense 与 DualShock 4，USB 或蓝牙连接）都能使用。游戏内按 **F2**
 （或手柄 **Back + Start**）可改键；修改保存在 `engine\controls.ini` 并立即生效。
 
-**F1** 打开游戏内选项菜单：帧率显示、平滑（关闭/FXAA/SMAA）、按键提示样式、振动、音量、跳过开场和退出游戏。修改立即生效并记入 `launcher.ini`。
+**F1** 打开游戏内选项菜单：帧率计数器、抗锯齿与超分（Off/FXAA/SMAA/FSR 1）、锐度（FSR 1 锐度）、按键提示图标、手柄振动、主音量、跳过片头动画和退出到桌面；**F2** 打开按键设置页（共 24 项动作的中英文动作名与改键）。修改立即生效并记入 `launcher.ini`。
+
+**游戏内菜单支持中文 / 英文双语**：默认跟随启动器的 `[launcher] ui_lang`（`zh`/`en`/`auto`）和 Windows 系统语言（简体中文 Windows 自动显示简体中文，其他系统默认英文）；也可在 `launcher.ini` 里设 `ui_lang=zh` 或 `ui_lang=en`，或设置环境变量 `TJ_OVERLAY_LANG=zh` / `TJ_OVERLAY_LANG=en` 单独指定游戏内菜单语言（优先级 `TJ_OVERLAY_LANG` > `TJ_UI_LANG` > `ui_lang` > 系统语言）。中文模式使用微软雅黑 + UTF-16 绘制，英文模式保持原有 `Segoe UI` 外观不变。
 
 | 动作 | 键盘 | 手柄 |
 |------|------|------|
@@ -379,6 +401,11 @@ EBOOT.BIN ──RPCS3 + 你的 .rap（亚版光盘不需要 .rap）──► EBO
 - 跳过开场：`patches/ps3recomp/tj-skip-intro.patch` 与 `src/tj_crt_overrides.cpp` 中的 `tj_title_skip_intro`。
 - **亚版支持（本 Fork）**：`patches/ps3recomp/tj-asia.patch` 提供中文字体优先 + 韩文 Hangul 伴侣字体回退（`TJ_FONT_FILE`、`TJ_FONT_HANGUL_FILE`）、`PS3_HDD_GAME_ALIASES` VFS 别名映射（亚版光盘直接读解包目录跳过安装）、只读文件 `fsync` 直接成功、`cellGame` 报告 64 GB 可用空间、`cellMsgDialog` SDK 对话框语义与 `cellSysutil` 确认键返回；`scripts/tj_region.py` 与 `src/tj_region.h` 保存 US -> AS 地址与 TOC 偏移映射（`TJ_REGION=AS`），`TJ_SAVE_DIR_PREFIX` 指定 `BCAS20233-AUTO-` 存档前缀。`scripts/extract_iso.py` 负责从 ISO 提取 `PS3_GAME`。`tests/test_asia_region.py` 对照亚版 ELF 验证映射表。
 - **音频、GCM 修正与差分工具（移植自 `ps3recomp-ce`）**：`patches/ps3recomp/tj-ce-imports.patch` 修复 8 声道下混爆音（标准 ITU-R 下混 + 峰值限幅），检查 WASAPI `Start` 失败并清理句柄，将 `cellGcmGetLastFlipTime` 改为与 `sys_time_get_system_time` 同源的微秒值，返回索尼官方默认 GCM FIFO 字大小，并新增可选 HLE/系统调用追踪（`PS3_HLE_CALLTRACE`）和 `tools/hle_trace/` 下的差分工具（见 [docs/HLE_TRACE_DIFF.md](docs/HLE_TRACE_DIFF.md)）。用该追踪实机还发现 `cellSail` 的 `PLAYER_CALL_COMPLETED` 丢失了调用方传入的 `userParam`，现已在 `src/main.cpp` 中按索尼 `libSail` 约定在 `param1` 原样回传（`Boot`/`OpenStream`/`CloseStream`/`Stop` 取 `r4`，`Start` 取 `r5`）。
+- **AMD FSR 1 与输出分辨率解耦（本 Fork）**：`patches/ps3recomp/tj-fsr1.patch`（第 17 个补丁）在 D3D12 呈现阶段加入官方 AMD FSR 1（`third_party/fsr1`，MIT；`CMakeLists.txt` 与 SMAA 一样把 `ffx_a.h`/`ffx_fsr1.h` 转为 C 数组并用 `tj_shader_compile_cached` 编译缓存着色器），并支持通过 `TJ_OUTPUT_MONITOR` / `TJ_OUTPUT_WIDTH`+`TJ_OUTPUT_HEIGHT` 让交换链输出尺寸独立于整数倍内部渲染尺寸；启动器新增 `FSR 1` 开关（`[video] fsr`），游戏内 F1 的 Smoothing 增加 `FSR 1` 并新增 `Sharpening`（`[game] sharpness`）。测试见 `tests/test_fsr1_shader.py`（`D3DCompile` 编译校验、CPU 常量校验与干净提交全补丁顺序应用）。
+- **游戏内覆盖菜单中英文双语（本 Fork）**：`patches/ps3recomp/tj-overlay-zh.patch`（第 18 个补丁）修改 `libs/input/cellPad.c`：新增 `pad_ovl_lang_zh()` 语言判定与 `pad_ovl_tr()` 字符串映射，`pad_ovl_text` 改为 UTF-8 转 UTF-16 的 `DrawTextW`（中文用微软雅黑、英文用 Segoe UI），F1 选项页和 F2 按键页的所有标题、选项、帮助、按键动作名与状态提示全部支持中文，注册 ABI 与保存键值完全不变。测试见 `tests/test_overlay_zh.py`（语言优先级、覆盖率、GDI 位图真实渲染）。
+- **通用后渲染重采样通道（本 Fork）**：`patches/ps3recomp/tj-output-resample.patch`（第 19 个补丁）扩展了输出尺寸解析（环境变量 `TJ_OUTPUT_RES` 与 ini `[video] output_res` 等优先级链）、任意目标尺寸下的窗口工作区自适应、开启重采样时对内部 3x（4K）限制的解除，并把默认重采样滤波从双线性升级为 Catmull-Rom 双三次（在 `third_party/fsr1/tj_fsr1_wrap.h` 的 `blit_ps`）。启动器新增 `目标输出分辨率（重采样）` 选择器（`[video] output_res`）。测试见 `tests/test_output_resample.py`。
+- **超宽 21:9 输出与比例保持黑边（本 Fork）**：`patches/ps3recomp/tj-ultrawide-output.patch`（第 20 个补丁）在重采样通道里加入内画幅视口计算 `d3d12_present_inner_viewport` 与 `output_aspect`（`fit` 默认保持比例、黑边清黑 `d3d12_present_clear_bb_bars`；`stretch` 铺满），FSR 1 的 EASU/RCAS 通过未用常量槽传画幅原点偏移，SMAA pass 3 与 FXAA 改视口/裁剪矩形到内画幅，四种滤波全部支持超宽输出。启动器预设新增 `2560 × 1080 (21:9)` 与 `3440 × 1440 (21:9)`。测试见 `tests/test_ultrawide_output.py`（几何计算与全补丁干净应用）及实机像素测量（`docs/TESTING.md`）。
+- **实验性 Hor+ 视野扩展**。第 21 个补丁 `patches/ps3recomp/tj-horplus.patch` 在主场景顶点着色器中按内部与输出宽高比的比值缩放横坐标，呈现时恢复物体比例。`tests/test_horplus.py` 检查补丁顺序、缩放比例和绘制分类。
 
 </details>
 
@@ -407,6 +434,11 @@ git apply ../tokyojungle/patches/ps3recomp/tj-xbox-prompts.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-skip-intro.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-asia.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-ce-imports.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-fsr1.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-overlay-zh.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-output-resample.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-ultrawide-output.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-horplus.patch
 cd ../tokyojungle
 pip install -r requirements.txt
 cp /path/to/EBOOT.ELF /path/to/PARAM.SFO input/
@@ -434,11 +466,11 @@ cmake --build build-clang
 |---|---|
 | `src/` | 游戏专用运行时代码：入口点、HLE 桥接、覆盖函数、存档事务与地区地址表 |
 | `scripts/` | 重编译各阶段脚本、ISO 解包（`extract_iso.py`）、一键构建（`tj_build_all.ps1`）与发布打包（`make_release.ps1`） |
-| `patches/ps3recomp/` | 对 `ps3recomp` 的全部修改补丁（共 16 个），构建时按顺序应用 |
+| `patches/ps3recomp/` | 对 `ps3recomp` 的全部修改补丁（共 21 个），构建时按顺序应用 |
 | `tools/launcher/` | 游戏启动器源码（`TokyoJungle.exe`） |
 | `tools/hle_trace/` | 可选 HLE/系统调用 JSONL 追踪对比工具与 `EBOOT.imports.json` 生成脚本 |
 | `.github/workflows/` | GitHub Actions 发布工作流（`release.yml`），配合 `.github/release-notes-template.md` 自动生成 Release |
-| `third_party/` | 附带各自许可证的第三方库（SMAA） |
+| `third_party/` | 附带各自许可证的第三方库（SMAA、AMD FSR 1） |
 | `tests/` | 原生测试与分析/单元测试脚本（含亚版地址表与对话框语义测试、CE 差分与音频限幅测试） |
 | `docs/`、`assets/` | 文档、游戏文件哈希、截图与应用图标 |
 
@@ -455,6 +487,7 @@ cmake --build build-clang
 - **亚版适配与本 Fork 整合**：本仓库维护者（`hiyochi` 等）与 AI 辅助开发。
 - 影片解码使用 [FFmpeg](https://ffmpeg.org)；解密使用 [RPCS3](https://rpcs3.net)。两者均不包含在本仓库中。
 - 抗锯齿：[SMAA](https://github.com/iryoku/smaa)，作者 Jorge Jimenez、Jose I. Echevarria、Belen Masia、Fernando Navarro、Diego Gutierrez。
+- 空间超分与锐化：[AMD FidelityFX Super Resolution 1.0 (FSR 1)](https://github.com/GPUOpen-Effects/FidelityFX-FSR)，Advanced Micro Devices, Inc.
 
 ## 法律声明
 
@@ -469,6 +502,7 @@ Tokyo Jungle Recomp 基于 [MIT 许可证](LICENSE)开源。
 
 - [ps3recomp](https://github.com/sp00nznet/ps3recomp)（MIT），构建时取固定提交并应用 `patches/ps3recomp/` 补丁
 - [SMAA](https://github.com/iryoku/smaa)（MIT，`third_party/smaa/LICENSE.txt`）
+- [AMD FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)（MIT，`third_party/fsr1/LICENSE.txt`，固定提交 `a21ffb8f6c13233ba336352bdff293894c706575`）
 
 发布压缩包所附工具及许可证列在 `THIRD-PARTY.txt` 中。本许可证仅覆盖项目自身的代码，不授予你对索尼游戏、代码或素材的任何权利，也不授予由你的游戏拷贝生成物的任何权利。
 

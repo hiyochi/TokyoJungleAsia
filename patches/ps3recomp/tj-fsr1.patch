@@ -1,0 +1,663 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index d0cfc56..cd6b610 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -663,10 +663,12 @@ typedef struct {
+     int  window_closed;
+     /* TJ_RENDER_SCALE (opt-in; 0/1 = off). width/height stay the guest size
+      * every RSX-facing path uses; internal_* is the scaled display size and
+-     * out_* the swap chain (equal to internal_* in this slice). */
++     * out_* the swap chain (equal to internal_*, or the screen's size when the
++     * TJ_OUTPUT_* present resample is active; out_scaled marks the difference). */
+     u32  scale;
+     u32  internal_w, internal_h;
+     u32  out_w, out_h;
++    u32  out_scaled;
+ 
+     /* D3D12 core */
+     ID3D12Device*              device;
+@@ -4925,6 +4927,50 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+     return result;
+ }
+ 
++/* tj-fsr1.patch: TJ_OUTPUT_MONITOR=1 or explicit TJ_OUTPUT_WIDTH/HEIGHT asks
++ * for a present output size independent of the internal render size. */
++static int tj_output_resample_requested(void)
++{
++    const char* m = getenv("TJ_OUTPUT_MONITOR");
++    if (m && m[0] == '1' && !m[1]) return 1;
++    const char* w = getenv("TJ_OUTPUT_WIDTH");
++    const char* h = getenv("TJ_OUTPUT_HEIGHT");
++    return w && *w && h && *h;
++}
++
++/* Validated output size from the environment; needs TJ_DISABLE_MLAA=1 so guest
++ * MLAA cannot overwrite display surfaces with a 1x image afterwards. */
++static int tj_output_present_size(u32* out_w, u32* out_h)
++{
++    u32 w = 0, h = 0;
++    const char* m = getenv("TJ_OUTPUT_MONITOR");
++    if (m && m[0] == '1' && !m[1]) {
++        DEVMODEA dm;
++        memset(&dm, 0, sizeof(dm));
++        dm.dmSize = sizeof(dm);
++        if (!EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm)) return 0;
++        w = dm.dmPelsWidth; h = dm.dmPelsHeight;
++    } else {
++        const char* ws = getenv("TJ_OUTPUT_WIDTH");
++        const char* hs = getenv("TJ_OUTPUT_HEIGHT");
++        if (!ws || !*ws || !hs || !*hs) return 0;
++        char *we = NULL, *he = NULL;
++        long lw = strtol(ws, &we, 10), lh = strtol(hs, &he, 10);
++        if (!we || *we || !he || *he || lw < 64 || lh < 64 || lw > 16384 || lh > 16384)
++            return 0;
++        w = (u32)lw; h = (u32)lh;
++    }
++    if (!w || !h || w > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
++        h > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION) return 0;
++    const char* mlaa = getenv("TJ_DISABLE_MLAA");
++    if (!(mlaa && mlaa[0] == '1' && mlaa[1] == '\0')) {
++        fprintf(stderr, "[tj-out] output %ux%u ignored: needs TJ_DISABLE_MLAA=1\n", w, h);
++        return 0;
++    }
++    *out_w = w; *out_h = h;
++    return 1;
++}
++
+ /* ---------------------------------------------------------------------------
+  * TJ_RENDER_SCALE (opt-in). Parsed once per backend init, before the window,
+  * swap chain or any shader exists, and never changed afterwards. Unset or 1
+@@ -4963,9 +5009,9 @@ static u32 d3d12_render_scale_parse(void)
+             return 1;
+         }
+     }
+-    if (n > 2) {
+-        /* 3x on a smaller output needs the owned present resample (not in this
+-         * build). Full screen on a monitor of at least 3x the guest size shows
++    if (n > 2 && !tj_output_resample_requested()) {
++        /* 3x on a smaller output needs the owned present resample. Full screen
++         * on a monitor of at least 3x the guest size shows
+          * the internal image 1:1 (DXGI stretches it up on a bigger one), so 3x
+          * is allowed there. The monitor's real pixels, whatever the DPI scale. */
+         const u32 gw = s_d3d.width ? s_d3d.width : 1280u;
+@@ -5510,7 +5556,7 @@ static int init_d3d12(u32 width, u32 height)
+         /* TJ_RENDER_SCALE: zeta-less draws into internal-size displays and
+          * the swap chain need the same cover in host pixels (2560x2048 at 2x),
+          * or HUD draws clip at x=2048. 1x keeps 2048x2048. */
+-        if (s_d3d.scale > 1) {
++        if (s_d3d.scale > 1 || s_d3d.out_w || s_d3d.out_h) {
+             const u32 cover_w = s_d3d.internal_w > s_d3d.out_w ? s_d3d.internal_w : s_d3d.out_w;
+             const u32 cover_h = s_d3d.internal_h > s_d3d.out_h ? s_d3d.internal_h : s_d3d.out_h;
+             if (cover_w > depth_desc.Width) depth_desc.Width = cover_w;
+@@ -11231,8 +11277,8 @@ static u8 rs_backbuffer_scale(void)
+ 
+ static void rs_backbuffer_size(u32* w, u32* h)
+ {
+-    *w = s_d3d.scale > 1 ? s_d3d.out_w : s_d3d.width;
+-    *h = s_d3d.scale > 1 ? s_d3d.out_h : s_d3d.height;
++    *w = s_d3d.out_w ? s_d3d.out_w : s_d3d.width;
++    *h = s_d3d.out_h ? s_d3d.out_h : s_d3d.height;
+ }
+ 
+ /* Main-zeta rule from canonical identity only, never from one draw's clip or
+@@ -19262,7 +19308,7 @@ static int display_history_commit(u32 frame_index, u32 completed_raw,
+     }
+     if (!count) return 0;
+     const DisplaySurface* display = NULL;
+-    if (s_d3d.scale > 1) {
++    if (s_d3d.scale > 1 || s_d3d.out_scaled) {
+         if (source_display < 0 || source_display >= MAX_DISPLAY_SURFACES ||
+             !s_d3d.display_surface[source_display].res)
+             return 0;
+@@ -22378,21 +22424,403 @@ static int d3d12_smaa_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RES
+ }
+ #endif
+ 
+-/* Smoothing: 0 off, 1 FXAA, 2 SMAA (FXAA stands in when SMAA cannot run).
+- * Without the FXAA pipeline (TJ_HOST_AA=0) the whole choice is "not available". */
++/* ---------------------------------------------------------------------------
++ * AMD FSR 1 (third_party/fsr1, MIT, GPUOpen-Effects/FidelityFX-FSR commit
++ * a21ffb8f6c13233ba336352bdff293894c706575): spatial EASU upsampling from the
++ * display surface into an out_w x out_h target, then RCAS sharpening into the
++ * back buffer (Sharpness 0% skips RCAS and draws EASU straight to the back
++ * buffer). Also provides a plain linear-resample blit for Smoothing=Off when
++ * the back buffer size differs from the display surface's host size. Spatial
++ * only: no motion vectors, depth or frame history needed. render_frame drains
++ * the GPU on entry, so views and targets are safe to rewrite here.
++ * -----------------------------------------------------------------------*/
++#ifdef TJ_FSR1
++#include <stdint.h>
++#include "tj_fsr1_hlsl.h"          /* tj_ffx_a_h[], tj_ffx_fsr1_h[]: bytes of ffx_a.h / ffx_fsr1.h */
++#include "tj_fsr1_wrap.h"          /* tj_fsr1_pre/mid/post_hlsl: HLSL defines, callbacks, entries */
++#ifdef __clang__
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunused-function"
++#pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
++#endif
++#define A_CPU 1
++#include "ffx_a.h"                 /* CPU-side FsrEasuCon / FsrRcasCon constant setup */
++#include "ffx_fsr1.h"
++#undef A_CPU
++#ifdef __clang__
++#pragma clang diagnostic pop
++#endif
++
++static struct {
++    ID3D12RootSignature* root;
++    ID3D12PipelineState* pso[3];   /* 0 EASU, 1 RCAS, 2 linear resample */
++    ID3D12Resource*      mid;      /* EASU output (out_w x out_h), shader-readable */
++    D3D12_RESOURCE_STATES mid_st;
++    u32                  mid_w, mid_h;
++    ID3D12DescriptorHeap* srv;     /* shader-visible: 2 per swap-chain image (src, mid) */
++    ID3D12DescriptorHeap* rtv;     /* 1 CPU RTV for mid */
++    int                  failed;
++} s_fsr;
++
++static volatile LONG s_tj_fsr_sharpness = 50;   /* percent, 0..100 (ini: sharpness) */
++static int tj_sharp_get(void) { return ((int)s_tj_fsr_sharpness + 12) / 25; }
++
++static int d3d12_fsr_possible(void) { return !s_fsr.failed; }
++
++static void d3d12_fsr_release_all(void)
++{
++    if (s_fsr.mid) { s_fsr.mid->lpVtbl->Release(s_fsr.mid); s_fsr.mid = NULL; }
++    s_fsr.mid_w = s_fsr.mid_h = 0;
++    s_fsr.mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    IUnknown** objs[] = {(IUnknown**)&s_fsr.root, (IUnknown**)&s_fsr.pso[0],
++                         (IUnknown**)&s_fsr.pso[1], (IUnknown**)&s_fsr.pso[2],
++                         (IUnknown**)&s_fsr.srv, (IUnknown**)&s_fsr.rtv};
++    for (u32 i = 0; i < sizeof(objs) / sizeof(objs[0]); i++)
++        if (*objs[i]) { (*objs[i])->lpVtbl->Release(*objs[i]); *objs[i] = NULL; }
++}
++
++static ID3D12Resource* d3d12_fsr_texture(u32 w, u32 h, D3D12_RESOURCE_STATES state)
++{
++    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
++    D3D12_RESOURCE_DESC td = {0};
++    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++    td.Width = w; td.Height = h; td.DepthOrArraySize = 1; td.MipLevels = 1;
++    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
++    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
++    ID3D12Resource* r = NULL;
++    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE,
++            &td, state, NULL, &IID_ID3D12Resource, (void**)&r)))
++        r = NULL;
++    return r;
++}
++
++static void d3d12_fsr_view(ID3D12Resource* r, DXGI_FORMAT fmt, D3D12_CPU_DESCRIPTOR_HANDLE h)
++{
++    D3D12_SHADER_RESOURCE_VIEW_DESC sv = {0};
++    sv.Format = fmt;
++    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
++    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
++    sv.Texture2D.MipLevels = 1;
++    s_d3d.device->lpVtbl->CreateShaderResourceView(s_d3d.device, r, &sv, h);
++}
++
++static void d3d12_fsr_transition(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
++{
++    if (from == to) return;
++    D3D12_RESOURCE_BARRIER b = {0};
++    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++    b.Transition.pResource = r;
++    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++    b.Transition.StateBefore = from;
++    b.Transition.StateAfter = to;
++    d3d12_owned_barriers(1, &b);
++}
++
++static ID3DBlob* d3d12_fsr_compile(const char* src, size_t len, const char* entry, const char* target)
++{
++    ID3DBlob *code = NULL, *err = NULL;
++    HRESULT hr = tj_shader_compile_cached(src, len, "tj_fsr1", entry, target, 0, 0, &code, &err, NULL);
++    if (FAILED(hr))
++        fprintf(stderr, "[tj-fsr1] %s compile failed: %s\n", entry,
++                err ? (const char*)err->lpVtbl->GetBufferPointer(err) : "?");
++    if (err) err->lpVtbl->Release(err);
++    if (FAILED(hr) && code) { code->lpVtbl->Release(code); code = NULL; }
++    return code;
++}
++
++static ID3D12PipelineState* d3d12_fsr_pso(ID3DBlob* vs, ID3DBlob* ps)
++{
++    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {0};
++    pd.pRootSignature = s_fsr.root;
++    pd.VS.pShaderBytecode = vs->lpVtbl->GetBufferPointer(vs);
++    pd.VS.BytecodeLength  = vs->lpVtbl->GetBufferSize(vs);
++    pd.PS.pShaderBytecode = ps->lpVtbl->GetBufferPointer(ps);
++    pd.PS.BytecodeLength  = ps->lpVtbl->GetBufferSize(ps);
++    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
++    pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
++    pd.RasterizerState.DepthClipEnable = TRUE;
++    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
++    pd.SampleMask = UINT_MAX;
++    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
++    pd.NumRenderTargets = 1;
++    pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
++    pd.DSVFormat = DXGI_FORMAT_UNKNOWN;
++    pd.SampleDesc.Count = 1;
++    ID3D12PipelineState* pso = NULL;
++    if (FAILED(s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
++            s_d3d.device, &pd, &IID_ID3D12PipelineState, (void**)&pso)))
++        pso = NULL;
++    return pso;
++}
++
++static int d3d12_fsr_ensure(void)
++{
++    if (s_fsr.pso[0] && s_fsr.pso[1] && s_fsr.pso[2]) return 1;
++    if (s_fsr.failed) return 0;
++    s_fsr.failed = 1;   /* cleared once everything below exists */
++
++    /* b0: 16 root constants (EASU con0..con3, or RCAS con in c0); t0 SRV; s0 linear clamp. */
++    D3D12_DESCRIPTOR_RANGE range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
++                                    D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
++    D3D12_ROOT_PARAMETER rp[2] = {0};
++    rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
++    rp[0].Constants.Num32BitValues = 16;
++    rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
++    rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++    rp[1].DescriptorTable.NumDescriptorRanges = 1;
++    rp[1].DescriptorTable.pDescriptorRanges = &range;
++    rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
++    D3D12_STATIC_SAMPLER_DESC ss = {0};
++    ss.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
++    ss.AddressU = ss.AddressV = ss.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
++    ss.MaxLOD = D3D12_FLOAT32_MAX;
++    ss.ShaderRegister = 0;
++    ss.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
++    D3D12_ROOT_SIGNATURE_DESC rd = {2, rp, 1, &ss, D3D12_ROOT_SIGNATURE_FLAG_NONE};
++    ID3DBlob *sig = NULL, *serr = NULL;
++    HRESULT hr = D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &serr);
++    if (SUCCEEDED(hr))
++        hr = s_d3d.device->lpVtbl->CreateRootSignature(s_d3d.device, 0, sig->lpVtbl->GetBufferPointer(sig),
++                sig->lpVtbl->GetBufferSize(sig), &IID_ID3D12RootSignature, (void**)&s_fsr.root);
++    if (sig) sig->lpVtbl->Release(sig);
++    if (serr) serr->lpVtbl->Release(serr);
++    int ok = SUCCEEDED(hr);
++
++    const size_t n_pre = sizeof(tj_fsr1_pre_hlsl) - 1, n_a = sizeof(tj_ffx_a_h) - 1;
++    const size_t n_mid = sizeof(tj_fsr1_mid_hlsl) - 1, n_fsr = sizeof(tj_ffx_fsr1_h) - 1;
++    const size_t n_post = sizeof(tj_fsr1_post_hlsl) - 1, total = n_pre + n_a + n_mid + n_fsr + n_post;
++    char* src = ok ? (char*)malloc(total) : NULL;
++    ok = src != NULL;
++    static const char* const entry[4] = {"fsr_vs", "easu_ps", "rcas_ps", "blit_ps"};
++    static const char* const target[4] = {"vs_5_0", "ps_5_0", "ps_5_0", "ps_5_0"};
++    ID3DBlob* blob[4] = {0};
++    if (ok) {
++        memcpy(src, tj_fsr1_pre_hlsl, n_pre);
++        memcpy(src + n_pre, tj_ffx_a_h, n_a);
++        memcpy(src + n_pre + n_a, tj_fsr1_mid_hlsl, n_mid);
++        memcpy(src + n_pre + n_a + n_mid, tj_ffx_fsr1_h, n_fsr);
++        memcpy(src + n_pre + n_a + n_mid + n_fsr, tj_fsr1_post_hlsl, n_post);
++        for (int i = 0; ok && i < 4; i++)
++            ok = (blob[i] = d3d12_fsr_compile(src, total, entry[i], target[i])) != NULL;
++    }
++    free(src);
++    for (int i = 0; ok && i < 3; i++)
++        ok = (s_fsr.pso[i] = d3d12_fsr_pso(blob[0], blob[i + 1])) != NULL;
++    for (int i = 0; i < 4; i++)
++        if (blob[i]) blob[i]->lpVtbl->Release(blob[i]);
++
++    if (ok) {
++        D3D12_DESCRIPTOR_HEAP_DESC hd = {0};
++        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
++        hd.NumDescriptors = 2 * s_d3d.swap_buffer_count;
++        hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
++        ok = SUCCEEDED(s_d3d.device->lpVtbl->CreateDescriptorHeap(
++                 s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_fsr.srv));
++        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
++        hd.NumDescriptors = 1;
++        hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
++        ok = ok && SUCCEEDED(s_d3d.device->lpVtbl->CreateDescriptorHeap(
++                 s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_fsr.rtv));
++    }
++    if (!ok) {
++        d3d12_fsr_release_all();
++        fprintf(stderr, "[tj-fsr1] UNAVAILABLE (D3D12 setup failed): FXAA / linear instead\n");
++        return 0;
++    }
++    s_fsr.mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    s_fsr.failed = 0;
++    fprintf(stderr, "[tj-fsr1] ready\n");
++    return 1;
++}
++
++/* Intermediate EASU target at the output (backbuffer) size. */
++static int d3d12_fsr_targets(u32 w, u32 h)
++{
++    if (s_fsr.mid && s_fsr.mid_w == w && s_fsr.mid_h == h) return 1;
++    if (s_fsr.mid) { s_fsr.mid->lpVtbl->Release(s_fsr.mid); s_fsr.mid = NULL; }
++    s_fsr.mid_w = s_fsr.mid_h = 0;
++    s_fsr.mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    s_fsr.mid = d3d12_fsr_texture(w, h, s_fsr.mid_st);
++    if (!s_fsr.mid) return 0;
++    D3D12_CPU_DESCRIPTOR_HANDLE rtv;
++    s_fsr.rtv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fsr.rtv, &rtv);
++    s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_fsr.mid, NULL, rtv);
++    s_fsr.mid_w = w; s_fsr.mid_h = h;
++    return 1;
++}
++
++/* Back buffer fi bound as RT in RENDER_TARGET state over out_w x out_h. */
++static void d3d12_fsr_backbuffer_rt(u32 fi, D3D12_RESOURCE_BARRIER* bb, D3D12_RESOURCE_STATES* bb_state,
++                                    u32 out_w, u32 out_h, D3D12_CPU_DESCRIPTOR_HANDLE* rtv_out)
++{
++    if (*bb_state != D3D12_RESOURCE_STATE_RENDER_TARGET) {
++        bb->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++        bb->Transition.pResource = s_d3d.render_targets[fi];
++        bb->Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++        bb->Transition.StateBefore = *bb_state;
++        bb->Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
++        d3d12_owned_barriers(1, bb);
++        *bb_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
++    }
++    s_d3d.rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.rtv_heap, rtv_out);
++    rtv_out->ptr += fi * s_d3d.rtv_descriptor_size;
++}
++
++static int d3d12_fsr_common(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RESOURCE_STATES* bb_state,
++                            u32 out_w, u32 out_h, int linear_only)
++{
++    if (!d3d12_fsr_ensure() || out_w == 0 || out_h == 0) return 0;
++    ID3D12Resource* src = s_d3d.display_surface[ds].res;
++    if (!src) return 0;
++    D3D12_RESOURCE_DESC sd = {0};
++    src->lpVtbl->GetDesc(src, &sd);
++    const u32 in_w = (u32)sd.Width, in_h = (u32)sd.Height;
++    if (!in_w || !in_h) return 0;
++
++    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
++    D3D12_CPU_DESCRIPTOR_HANDLE cpu0 = {0}, cpu1 = {0};
++    D3D12_GPU_DESCRIPTOR_HANDLE gpu0 = {0}, gpu1 = {0};
++    s_fsr.srv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fsr.srv, &cpu0);
++    s_fsr.srv->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_fsr.srv, &gpu0);
++    cpu0.ptr += (SIZE_T)fi * 2 * s_d3d.srv_inc;
++    gpu0.ptr += (UINT64)fi * 2 * s_d3d.srv_inc;
++    cpu1 = cpu0; cpu1.ptr += s_d3d.srv_inc;
++    gpu1 = gpu0; gpu1.ptr += s_d3d.srv_inc;
++
++    d3d12_fsr_view(src, sd.Format, cpu0);
++    display_surface_transition(ds, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++
++    int sharp = (int)s_tj_fsr_sharpness;
++    sharp = sharp < 0 ? 0 : sharp > 100 ? 100 : sharp;
++    const int do_rcas = !linear_only && sharp > 0;
++    if (do_rcas) {
++        if (!d3d12_fsr_targets(out_w, out_h)) {
++            fprintf(stderr, "[tj-fsr1] mid target %ux%u unavailable: FXAA / linear fallback\n",
++                    out_w, out_h);
++            return 0;
++        }
++        d3d12_fsr_view(s_fsr.mid, DXGI_FORMAT_R8G8B8A8_UNORM, cpu1);
++    }
++
++    /* Pass 1: EASU into mid (when RCAS follows) or back buffer (sharpness 0),
++     * or linear blit into back buffer for linear_only. */
++    D3D12_CPU_DESCRIPTOR_HANDLE rtv;
++    if (linear_only || !do_rcas) {
++        d3d12_fsr_backbuffer_rt(fi, bb, bb_state, out_w, out_h, &rtv);
++        cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
++    } else {
++        d3d12_fsr_transition(s_fsr.mid, s_fsr.mid_st, D3D12_RESOURCE_STATE_RENDER_TARGET);
++        s_fsr.mid_st = D3D12_RESOURCE_STATE_RENDER_TARGET;
++        s_fsr.rtv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fsr.rtv, &rtv);
++        cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
++    }
++    D3D12_VIEWPORT vp = {0, 0, (float)out_w, (float)out_h, 0.0f, 1.0f};
++    D3D12_RECT sc = {0, 0, (LONG)out_w, (LONG)out_h};
++    cl->lpVtbl->RSSetViewports(cl, 1, &vp);
++    cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
++    d3d12_owned_root(s_fsr.root);
++    ID3D12DescriptorHeap* heaps[] = {s_fsr.srv};
++    cl->lpVtbl->SetDescriptorHeaps(cl, 1, heaps);
++    d3d12_owned_pso(s_fsr.pso[linear_only ? 2 : 0]);
++    if (linear_only) {
++        cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gpu0);
++    } else {
++        uint32_t c0[4], c1[4], c2[4], c3[4], con[16];
++        FsrEasuCon(c0, c1, c2, c3, (float)in_w, (float)in_h, (float)in_w, (float)in_h,
++                   (float)out_w, (float)out_h);
++        memcpy(con, c0, sizeof(c0)); memcpy(con + 4, c1, sizeof(c1));
++        memcpy(con + 8, c2, sizeof(c2)); memcpy(con + 12, c3, sizeof(c3));
++        cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 16, con, 0);
++        cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gpu0);
++    }
++    cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
++
++    if (do_rcas) {
++        d3d12_fsr_transition(s_fsr.mid, D3D12_RESOURCE_STATE_RENDER_TARGET,
++                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++        s_fsr.mid_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++        d3d12_fsr_backbuffer_rt(fi, bb, bb_state, out_w, out_h, &rtv);
++        cl->lpVtbl->OMSetRenderTargets(cl, 1, &rtv, FALSE, NULL);
++        cl->lpVtbl->RSSetViewports(cl, 1, &vp);
++        cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
++        d3d12_owned_root(s_fsr.root);
++        cl->lpVtbl->SetDescriptorHeaps(cl, 1, heaps);
++        d3d12_owned_pso(s_fsr.pso[1]);
++        uint32_t rc[4];
++        FsrRcasCon(rc, (float)(2.0 * (100 - sharp) / 100.0));
++        cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 4, rc, 0);
++        cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gpu1);
++        cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++        cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
++    }
++    static int logged;
++    if (!logged) {
++        logged = 1;
++        fprintf(stderr, "[tj-fsr1] first %s present pass recorded (%ux%u -> %ux%u, sharpness %d%%)\n",
++                linear_only ? "linear" : "FSR 1", in_w, in_h, out_w, out_h, sharp);
++    }
++    return 1;
++}
++
++static int d3d12_fsr_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RESOURCE_STATES* bb_state,
++                          u32 out_w, u32 out_h)
++{
++    if (!host_aa_enabled()) return 0;
++    return d3d12_fsr_common(fi, ds, bb, bb_state, out_w, out_h, 0);
++}
++
++static int d3d12_fsr_blit_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RESOURCE_STATES* bb_state,
++                               u32 out_w, u32 out_h)
++{
++    return d3d12_fsr_common(fi, ds, bb, bb_state, out_w, out_h, 1);
++}
++#else
++static int d3d12_fsr_possible(void) { return 0; }
++static int d3d12_fsr_draw(u32 fi, int ds, D3D12_RESOURCE_BARRIER* bb, D3D12_RESOURCE_STATES* bb_state,
++                          u32 out_w, u32 out_h)
++{
++    (void)fi; (void)ds; (void)bb; (void)bb_state; (void)out_w; (void)out_h;
++    return 0;
++}
++#endif
++
++/* Smoothing: 0 off, 1 FXAA, 2 SMAA, 3 FSR 1 (FXAA stands in when the chosen
++ * filter cannot run; linear resample covers Smoothing=Off size differences). */
+ static volatile LONG s_tj_aa_mode = 2;
+-static const char* const s_tj_aa_values[] = {"Off", "FXAA", "SMAA"};
++static const char* const s_tj_aa_values[] = {
++    "Off", "FXAA", "SMAA",
++#ifdef TJ_FSR1
++    "FSR 1"
++#endif
++};
+ static int tj_aa_get(void)
+ {
+-    if (!s_d3d.pipeline_state_aa) return 0;
+-    return s_tj_aa_mode == 2 && !d3d12_smaa_possible() ? 1 : (int)s_tj_aa_mode;
++    if (!s_d3d.pipeline_state_aa && s_tj_aa_mode != 3) return 0;
++    if (s_tj_aa_mode == 2 && !d3d12_smaa_possible()) return 1;
++    if (s_tj_aa_mode == 3 && !d3d12_fsr_possible()) return 1;
++    return (int)s_tj_aa_mode;
+ }
+ static int tj_aa_set(int mode)
+ {
+-    if (!s_d3d.pipeline_state_aa || (mode == 2 && !d3d12_smaa_possible())) return -1;
++    const int count = (int)(sizeof(s_tj_aa_values) / sizeof(s_tj_aa_values[0]));
++    if (mode < 0 || mode >= count) return -1;
++    if (mode == 3) {
++        if (!d3d12_fsr_possible()) return -1;
++    } else if (!s_d3d.pipeline_state_aa || (mode == 2 && !d3d12_smaa_possible())) {
++        return -1;
++    }
+     InterlockedExchange(&s_tj_aa_mode, mode);
+     return tj_option_save("smoothing", mode);
+ }
++#ifdef TJ_FSR1
++static int tj_sharp_set(int i)
++{
++    const int pct = i * 25;
++    InterlockedExchange(&s_tj_fsr_sharpness, pct);
++    return tj_option_save("sharpness", pct);
++}
++#endif
+ static int tj_prompts_set(int on) { cellPad_prompts_set(on); return tj_option_save("key_prompts", on != 0); }
+ static int tj_rumble_set(int on) { cellPad_rumble_set(on); return tj_option_save("vibration", on != 0); }
+ static const char* const s_tj_volume_values[] = {"0%", "25%", "50%", "75%", "100%"};
+@@ -22425,7 +22853,12 @@ static void d3d12_options_register(void)
+     const char* v = getenv("TJ_SHOW_FPS");
+     s_tj_fps_on = v && v[0] == '1' && !v[1];
+     const int aa = tj_option_load("smoothing", 2);
+-    s_tj_aa_mode = aa >= 0 && aa <= 2 ? aa : 2;
++    const int aa_count = (int)(sizeof(s_tj_aa_values) / sizeof(s_tj_aa_values[0]));
++    s_tj_aa_mode = aa >= 0 && aa < aa_count ? aa : 2;
++#ifdef TJ_FSR1
++    const int sh = tj_option_load("sharpness", 50);
++    s_tj_fsr_sharpness = sh < 0 ? 0 : sh > 100 ? 100 : sh;
++#endif
+     if (!getenv("TJ_PROMPTS")) cellPad_prompts_set(tj_option_load("key_prompts", 1));  /* env wins (tests) */
+     cellPad_rumble_set(tj_option_load("vibration", 1));
+     cellAudio_set_volume_percent(tj_option_load("volume", 100));
+@@ -22434,8 +22867,12 @@ static void d3d12_options_register(void)
+             cellPad_prompts_get(), cellPad_rumble_get(), cellAudio_volume_percent(), tj_skip_intro_get());
+     cellPad_overlay_register_option("FPS counter", "Frames per second in the top-left corner.",
+                                     s_tj_fps_values, 2, tj_fps_get, tj_fps_set);
+-    cellPad_overlay_register_option("Smoothing", "Softens jagged edges. SMAA keeps more detail than FXAA.",
+-                                    s_tj_aa_values, 3, tj_aa_get, tj_aa_set);
++    cellPad_overlay_register_option("Smoothing", "Softens jagged edges. FSR 1 also upscales and sharpens to the screen.",
++                                    s_tj_aa_values, aa_count, tj_aa_get, tj_aa_set);
++#ifdef TJ_FSR1
++    cellPad_overlay_register_option("Sharpening", "FSR 1 sharpness (RCAS). Used when Smoothing is FSR 1.",
++                                    s_tj_volume_values, 5, tj_sharp_get, tj_sharp_set);
++#endif
+     static const char* const prompt_values[] = {"PS3", "Auto"};
+     cellPad_overlay_register_option("Button prompts",
+                                     "Auto: your keys, or Xbox buttons with an Xbox controller. PS3: the original buttons.",
+@@ -25169,9 +25606,9 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+           D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
+           dst.pResource = s_d3d.render_targets[fi]; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+           src.pResource = s->res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+-          if (s_d3d.scale > 1) {
+-              /* TJ_RENDER_SCALE: out == internal here, so this is 1:1; the
+-               * box only guards a display whose host size differs. */
++          if (s_d3d.scale > 1 || s_d3d.out_scaled) {
++              /* Bounded raw copy (the post-process pass below resamples the
++               * whole display surface over the backbuffer). */
+               const u32 copy_w = s->w * rs_factor(s->scale) < backbuffer_w
+                   ? s->w * rs_factor(s->scale) : backbuffer_w;
+               const u32 copy_h = s->h * rs_factor(s->scale) < backbuffer_h
+@@ -25208,7 +25645,7 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+      * copy reads the swap chain (COPY_SOURCE), the scaled one reads the
+      * selected display surface and leaves the backbuffer where it was. */
+     const D3D12_RESOURCE_STATES backbuffer_after_history =
+-        history_committed && s_d3d.scale <= 1
++        history_committed && s_d3d.scale <= 1 && !s_d3d.out_scaled
+             ? D3D12_RESOURCE_STATE_COPY_SOURCE : present_backbuffer_state;
+ #ifdef PS3RECOMP_PROMPT_ART
+     /* Button prompts: latch the bindings signature once per final present
+@@ -25243,14 +25680,21 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+         d3d12_owned_barriers(1, &barrier);
+     } else {
+         D3D12_RESOURCE_STATES before_present = backbuffer_after_history;
+-        /* Host FXAA: after history/capture took the un-filtered copy, redraw
+-         * the backbuffer from the same display surface through the AA pass.
+-         * Game-visible history stays un-AA'd. Skipped under prefix owners.
+-         * SMAA (Smoothing = 2) goes first; FXAA stands in when it cannot run. */
+-        const int smaa_drawn = aa_source_ds >= 0 && s_tj_aa_mode == 2 &&
+-            !s_d3d.prefix_owner_active && s_d3d.display_surface[aa_source_ds].res &&
+-            d3d12_smaa_draw(fi, aa_source_ds, &barrier, &before_present, backbuffer_w, backbuffer_h);
+-        if (!smaa_drawn && aa_source_ds >= 0 && s_d3d.pipeline_state_aa && s_d3d.aa_srv_heap &&
++        /* Host post-process: after history/capture took the un-filtered copy,
++         * redraw the backbuffer from the same display surface through FSR 1
++         * (Smoothing = 3), SMAA (2) or FXAA (1). Game-visible history stays
++         * un-filtered. Skipped under prefix owners; FXAA stands in on failure. */
++        int post_drawn = 0;
++        if (aa_source_ds >= 0 && !s_d3d.prefix_owner_active &&
++            s_d3d.display_surface[aa_source_ds].res) {
++            if (s_tj_aa_mode == 3)
++                post_drawn = d3d12_fsr_draw(fi, aa_source_ds, &barrier, &before_present,
++                                            backbuffer_w, backbuffer_h);
++            if (!post_drawn && s_tj_aa_mode == 2)
++                post_drawn = d3d12_smaa_draw(fi, aa_source_ds, &barrier, &before_present,
++                                             backbuffer_w, backbuffer_h);
++        }
++        if (!post_drawn && aa_source_ds >= 0 && s_d3d.pipeline_state_aa && s_d3d.aa_srv_heap &&
+             s_tj_aa_mode && !s_d3d.prefix_owner_active &&
+             s_d3d.display_surface[aa_source_ds].res) {
+             ID3D12Resource* src_res = s_d3d.display_surface[aa_source_ds].res;
+@@ -25292,7 +25736,17 @@ static void render_frame(u32 selected_buffer_id, u32 selected_display_raw,
+             cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
+             static int aa_logged;
+             if (!aa_logged) { aa_logged = 1; fprintf(stderr, "[tj-host-aa] first FXAA present pass recorded\n"); }
+-        }
++            post_drawn = 1;
++        }
++#ifdef TJ_FSR1
++        /* Back buffer size != internal render size with Smoothing Off (or when
++         * the chosen filter could not run): resample the whole frame linearly
++         * instead of showing only the corner of the raw copy. */
++        if (!post_drawn && s_d3d.out_scaled && aa_source_ds >= 0 &&
++            !s_d3d.prefix_owner_active && s_d3d.display_surface[aa_source_ds].res)
++            d3d12_fsr_blit_draw(fi, aa_source_ds, &barrier, &before_present,
++                                backbuffer_w, backbuffer_h);
++#endif
+         /* FPS counter, then the in-game Controls/Options screen (F2/F1) over the final image. */
+         d3d12_fps_count();
+         if (!s_d3d.prefix_owner_active) {
+@@ -29545,6 +29999,20 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
+             fprintf(stderr, "[tj-scale] TJ_MAIN_OVERWRITE ignored at scale %u\n",
+                     s_d3d.scale);
+     }
++    /* Optional present output size (FSR 1 / screen-native resample): the swap
++     * chain is out_w x out_h while RSX surfaces stay at the internal size. */
++    {
++        u32 ow = 0, oh = 0;
++        if (tj_output_present_size(&ow, &oh)) {
++            const u32 iw = s_d3d.scale > 1 ? s_d3d.internal_w : width;
++            const u32 ih = s_d3d.scale > 1 ? s_d3d.internal_h : height;
++            s_d3d.out_w = ow; s_d3d.out_h = oh;
++            s_d3d.out_scaled = (ow != iw || oh != ih) ? 1u : 0u;
++            fprintf(stderr, "[tj-out] present output %ux%u, internal %ux%u "
++                    "(scale %u, resample %s)\n", ow, oh, iw, ih,
++                    s_d3d.scale, s_d3d.out_scaled ? "on" : "1:1");
++        }
++    }
+     rsx_fp_set_wpos_host_scale(s_d3d.scale > 1);
+     s_d3d.clear_color[0] = 0.0f;
+     s_d3d.clear_color[1] = 0.0f;
+@@ -29572,16 +30040,16 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
+         snprintf(g_rsx_title_base, sizeof(g_rsx_title_base), "%s",
+                  title ? title : "ps3recomp");
+     }
+-    s_d3d.hwnd = create_window(s_d3d.scale > 1 ? s_d3d.internal_w : width,
+-                               s_d3d.scale > 1 ? s_d3d.internal_h : height, title);
++    s_d3d.hwnd = create_window(s_d3d.out_w ? s_d3d.out_w : (s_d3d.scale > 1 ? s_d3d.internal_w : width),
++                               s_d3d.out_h ? s_d3d.out_h : (s_d3d.scale > 1 ? s_d3d.internal_h : height), title);
+     if (!s_d3d.hwnd) {
+         printf("[D3D12] ERROR: Window creation failed\n");
+         return -1;
+     }
+ 
+     /* Initialize D3D12 (swap chain at the output size; guest size at 1x). */
+-    if (init_d3d12(s_d3d.scale > 1 ? s_d3d.out_w : width,
+-                   s_d3d.scale > 1 ? s_d3d.out_h : height) != 0) {
++    if (init_d3d12(s_d3d.out_w ? s_d3d.out_w : width,
++                   s_d3d.out_h ? s_d3d.out_h : height) != 0) {
+         printf("[D3D12] ERROR: D3D12 initialization failed\n");
+         return -1;
+     }

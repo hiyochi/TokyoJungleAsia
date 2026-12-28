@@ -142,6 +142,31 @@ int main(int argc, char** argv) {
                                   (SUBLANGID(lid) == 0x02 || SUBLANGID(lid) == 0x04);
             if (g_ui_zh != expect_zh) { printf("FAIL auto UI language mismatch\n"); return 1; }
         }
+        /* A wider target is independent of the saved Hor+ preference. */
+        load_settings();
+        if (is_on(ID_HORPLUS)) return 1;
+        wcscpy(g_settings.out_res, L"5120x1440");
+        if (!wcsstr(out_res_display_name(), L"32:9")) return 1;
+        HWND parent = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 560, 100,
+                                    NULL, NULL, GetModuleHandleW(NULL), NULL);
+        if (!parent) return 1;
+        add(parent, ID_HORPLUS, 0, 0, 184, TOGGLE_H);
+        HWND toggle = GetDlgItem(parent, ID_HORPLUS);
+        if (!toggle) return 1;
+        for (int on = 1; on >= 0; --on) {
+            settings_proc(parent, WM_COMMAND, MAKEWPARAM(ID_HORPLUS, BN_CLICKED), (LPARAM)toggle);
+            wchar_t label[200];
+            if (!GetWindowTextW(toggle, label, 200) || !wcsstr(label, L"Hor+") ||
+                !wcsstr(label, ui_str(on ? S_STATE_ON : S_STATE_OFF))) return 1;
+            save_settings();
+            g_settings.horplus = !on;
+            load_settings();
+            if (is_on(ID_HORPLUS) != on || wcscmp(g_settings.out_res, L"5120x1440")) return 1;
+            step_out_res(1);
+            if (is_on(ID_HORPLUS) != on) return 1;
+            wcscpy(g_settings.out_res, L"5120x1440");
+        }
+        DestroyWindow(parent);
         /* Protocol strings must never be localized. */
         if (GetFileAttributesW(g_ini) == INVALID_FILE_ATTRIBUTES) return 1;
         DeleteFileW(g_ini);

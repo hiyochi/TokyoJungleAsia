@@ -33,7 +33,7 @@ supported for the US (`NPUA80523`) and European (`NPEA00275`) PSN releases. **Wh
 | **Native Asian console behaviour** | `○` (Circle) confirms in menus by default (keyboard `F`; `Space` / Cross does not confirm). Switch to `×` with `[game] enter_button=1` in `launcher.ini` or `TJ_ENTER_BUTTON_ASSIGN=1` (read in `cellSysutilGetSystemParamInt` for `ENTER_BUTTON_ASSIGN`; language is likewise read there for `CELL_SYSUTIL_SYSTEMPARAM_ID_LANG` via `tj_system_language()`). |
 | **Disc reads straight from extracted folder** | `PS3_HDD_GAME_ALIASES` (set to `NPHA80203,BCAS20233`) plus VFS path mappings resolve `/dev_hdd0/game/NPHA80203` and `/dev_hdd0/game/BCAS20233` onto the extracted game root, so the disc's HDD-install check passes without installing ~2 GB. Save directory prefix is `BCAS20233-AUTO-` (matching the game's embedded prefix) with atomic save transactions. Also fixes read-only `fsync` returning `EBADF` (`failed to sync file`), reports 64 GB free HDD space in `cellGame` checks, and applies SDK-correct `cellMsgDialog` type/close semantics (`TJ_REGION_AS`) that eliminate `DIALOG_NOT_OPENED` close loops. |
 | **ISO & folder-friendly build and setup UI** | The launcher itself works straight from a disc **`.iso` or an extracted folder** (`v0.1.1+`): clicking **Game ISO or folder** lets you pick either one, and on startup it auto-fills an extracted folder next to the launcher (including `gamedata\<name>`) or an `.iso` next to the launcher or one folder above it. It reads `PARAM.SFO` directly out of the ISO9660 image in C to label `NPHA80203` / `BCAS20233`, shows `License not required` and enables **Build the game** without unpacking anything by hand (and remembers the extracted folder via `launcher.ini` for future launches). Underneath, `scripts/extract_iso.py` (stdlib Python) pulls `PS3_GAME` into `gamedata\<iso name>` (skipping `PS3_UPDATE` and stray root PKGs), and `scripts/tj_build_all.ps1` accepts `-Iso <file>`, `-Game <dir-or-.iso>` (game folder, `PS3_GAME`, outer `PS3_GAME` parent or `.iso` file), `-Ps3Recomp <dir>` and `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` env overrides. It always updates `launcher.ini` `game=` to the resolved folder, caps parallel compile jobs by RAM, and adds a Windows SDK lib fallback for sandboxed shells. |
-| **GitHub Actions prebuilt release bundle** | `.github/workflows/release.yml` builds the self-contained one-click build bundle (`TokyoJungle-Recomp-<version>-Windows-x64.zip` + `SHA256SUMS.txt`) via `scripts/make_release.ps1`. Zip brings the launcher, this source tree, pinned `ps3recomp` with all **16 patches** applied, and portable zig 0.14.1, CPython 3.12 (with `requirements.txt`), CMake, Ninja and FFmpeg 9.1 — **no Visual Studio, Git or winget needed** on the player's PC, and **no game data inside**. Release gates before publishing: pure-Python tests, copyrighted-filename blacklist scan, `COMMIT` / 16-patch stamp checks, bundled Python `-I` import test, and a real CMake + bundled-zig compilation of `ps3recomp_runtime` (`TJ_REGION=AS`). |
+| **GitHub Actions prebuilt release bundle** | `.github/workflows/release.yml` builds the self-contained one-click build bundle (`TokyoJungle-Recomp-<version>-Windows-x64.zip` + `SHA256SUMS.txt`) via `scripts/make_release.ps1`. Zip brings the launcher, this source tree, pinned `ps3recomp` with all **21 patches** applied, and portable zig 0.14.1, CPython 3.12 (with `requirements.txt`), CMake, Ninja and FFmpeg 9.1 — **no Visual Studio, Git or winget needed** on the player's PC, and **no game data inside**. Release gates before publishing: pure-Python tests, copyrighted-filename blacklist scan, `COMMIT` / patch-stamp checks, bundled Python `-I` import test, and a real CMake + bundled-zig compilation of `ps3recomp_runtime` (`TJ_REGION=AS`). |
 | **Fixes & tools from `dysasm/ps3recomp-ce`** | Patch #16 `tj-ce-imports.patch` ports standalone CE fixes without replacing SPURS / draw engine / pacing: proper ITU-R 7.1 downmix + 1 ms lookahead peak limiter (the game opens an 8-channel port; `AUDIO_DOWNMIX=0` / `AUDIO_LIMITER=0` opt out), WASAPI `GetService`/`Start` failure cleanup so streams reopen cleanly, `cellGcmGetLastFlipTime` in **microseconds** from the same clock as `sys_time_get_system_time` (verified live within ~53 µs over 2.6 s), and Sony's default GCM FIFO word sizes (`cmdSize/4`, `0x2000`). Also adds opt-in HLE / syscall JSONL tracing (`PS3_HLE_CALLTRACE`, renamed from CE's `PS3_CALLTRACE` to avoid colliding with the loader's legacy indirect-call counter) and the full RPCS3 differential toolkit under `tools/hle_trace/` (including `make_imports_json.py` for retail EBOOTs). |
 | **SAIL `userParam` callback fix** | Found by running the new live HLE tracer on the title: `cellSailPlayerBoot` receives a non-zero `userParam` (the player's wrapper object), which `PLAYER_CALL_COMPLETED` was dropping. `src/main.cpp` now echoes `userParam` back in callback `param1` for `Boot` / `OpenStream` / `CloseStream` / `Start` / `Stop`, as Sony's `libSail` does. |
 | **Unified multi-region address tables & tests** | `scripts/tj_region.py` and `src/tj_region.h` hold matching `AS_SHIFTS` / `AS_EXACT` and `TJ_TOC_OFF()` tables (`src` hardcoded guest addresses and TOC offsets are wrapped in `TJ_ADDR` / `TJ_TOC_OFF`). Cross-checked: all **578** vector-compare PCs map to the exact instruction + registers on the Asian ELF, C and Python tables agree, and 18/18 SPU fingerprints match. New tests: `tests/test_asia_region.py` (incl. compiled AS dialog test), `tests/test_ce_imports.py`, `tests/test_hle_diff.py`, `tests/test_audio_stereo.c`. |
@@ -45,7 +45,7 @@ supported for the US (`NPUA80523`) and European (`NPEA00275`) PSN releases. **Wh
 - **Asian release (this fork)**: Asian PSN (`NPHA80203`) and Asian disc (`BCAS20233`) v1.00, with
   Traditional Chinese and Korean text, CJK font fallback plus a Korean glyph companion face, and
   no `.rap` license file or `tj.edat` needed
-- **60 FPS, 2K and 4K**, with SMAA or FXAA smoothing and an FPS counter
+- **60 FPS, 2K and 4K, with FSR 1**: SMAA, FXAA or **AMD FSR 1** (EASU spatial upscale + RCAS sharpening) smoothing/upscaling and an FPS counter
 - **PC controls**: keyboard, mouse buttons, Xbox and PlayStation controllers, remappable in the
   game; menus show your keys instead of PS3 buttons
 - **Safer saves**: a save that fails keeps the previous one
@@ -225,12 +225,14 @@ opens a window before the game, with your copy's own `PIC1.PNG` art on top:
 
 | Option | Choices |
 |---|---|
-| **Resolution** | 1280×720 (the PS3's, lighter) · 2560×1440 (2K, sharper; on a 1080p screen it acts as supersampling) · 3840×2160 (4K, full screen; listed only on a monitor with at least 3840×2160 pixels). See [Resolution and smoothing](#resolution-and-smoothing). |
+| **Internal render resolution** | 1280×720 (×1, lightest) · 2560×1440 (×2, 2K) · 3840×2160 (×3, 4K; listed on 4K monitors when resampled output is off). The internal scene rendering size. |
+| **Output resolution (resample target)** | `<` `>` selector (click halves or Left/Right keys): `Same as internal render (off)` (default) · `Monitor native (1:1)` · `1280 × 720 (720p)` · `1600 × 900 (900p)` · `1920 × 1080 (1080p)` · `2560 × 1080 (21:9)` · `2560 × 1440 (1440p / 2K)` · `3440 × 1440 (21:9)` · `3840 × 2160 (4K)`. Ultrawide targets keep the 16:9 aspect with side bars by default (`[video] output_aspect=stretch` fills instead). Works in both windowed and full screen (windowed client fits the work area while the back buffer stays at the exact target size). Saved as `[video] output_res` in `launcher.ini`. |
 | **Display** | Window · Full screen (any monitor) |
 | **Language** | The languages your copy has: English, French, Spanish, Portuguese (North America); English, French, German, Italian, Spanish, Dutch, Portuguese, Russian, Finnish, Swedish, Danish, Norwegian, Polish (Europe); Traditional Chinese (`lang/CH`) and Korean (`lang/KO`) (Asia). Starts on your Windows language when the game has it. |
 | **Show the FPS counter** | Frames per second in the top-left corner. In the game, **F1** (Options) turns it on and off too; both places keep the same choice. |
 | **Skip the intro** | Goes straight to the title screen, without the logos and the title animation. Also in the game's Options (**F1**). |
 | **Start the game directly next time** | Skips the window. Hold **Shift** while opening it to see the window again. |
+| **AMD FSR 1 upscaling to the screen (one-click shortcut)** | Shortcut that sets the Output resolution target to `Monitor native`, switches to full screen and sets Smoothing to `FSR 1` (`fsr=1`, `output_res=monitor`). Turning it off restores `Same as internal render` and `SMAA`. To pick a specific output size independently, use the **Output resolution** selector above and choose the filter in F1. |
 | **Saves** · **Logs** | **Saves** opens the saves folder (`engine\savedata`); **Logs** opens the launcher's built-in live log viewer on `logs\stdout.log` (switch tabs for `build.log` / `stderr.log`, or **Open folder** to open `logs\` in Explorer). |
 | **Updates** | Checks GitHub Releases for a newer official version; when one is available it becomes **Update now** and self-upgrades the standalone release bundle after verification (see [Updates](#play-it)). |
 
@@ -248,8 +250,43 @@ Command line (handy for Steam shortcuts): `-play` uses the saved choice, `-2k` f
 
 ### Resolution and smoothing
 
-The game draws at the PS3's 1280×720 multiplied by a whole number: ×1 (1280×720), ×2 (2560×1440)
-or ×3 (3840×2160). That's why there is no 1920×1080: it would be ×1.5, which the renderer can't do.
+The game renders internally at the PS3's 1280×720 multiplied by a whole number: ×1 (1280×720), ×2 (2560×1440)
+or ×3 (3840×2160) — internal rendering has no non-integer ratio. The **post-render resampling channel**
+(`tj-fsr1.patch` + `tj-output-resample.patch`) decouples the swap-chain back buffer size (target output
+resolution) from the internal size:
+
+`internal scene (integer × 1280×720) -> display surface -> resampling channel (FSR 1 / SMAA / FXAA / Catmull-Rom bicubic) -> target output back buffer -> screen`
+
+- **Target output resolutions:** the launcher selector offers internal (no resample), monitor native 1:1,
+  720p, 900p, 1080p, 21:9 (2560×1080), 1440p/2K, 21:9 (3440×1440) and 4K presets. Arbitrary `WxH` sizes (including 16:10 like `1920x1200`) also work
+  via `launcher.ini` `[video] output_res=1920x1080` (`monitor` / `internal` also accepted; or `output_width` +
+  `output_height`, or `output_monitor=1`) and environment variables `TJ_OUTPUT_RES=1920x1080` (`monitor`/`native`
+  or `internal`/`off`), `TJ_OUTPUT_WIDTH` + `TJ_OUTPUT_HEIGHT`, or `TJ_OUTPUT_MONITOR=1`. Priority: explicit
+  `TJ_OUTPUT_MONITOR`/`WIDTH`/`HEIGHT` > `TJ_OUTPUT_RES` > ini `[video]`. All require `TJ_DISABLE_MLAA=1`
+  (the launcher sets this by default).
+- **Resample filter:** chosen with in-game **F1 Smoothing**: `FSR 1` (EASU + RCAS sharpening — best for upscaling),
+  `SMAA` (AA at internal size then scaled blend to output), `FXAA`, or `Off` (now **Catmull-Rom bicubic**
+  resampling via 4 bilinear taps instead of plain bilinear — exact 1:1 pass-through). All four modes write into the
+  target back buffer (full frame or the aspect-preserved inner rect); game history readbacks use the raw display surface.
+- **21:9 ultrawide modes:** on a 3440×1440 (or 2560×1080) monitor, pick `Monitor native (1:1)` or the
+  `3440 × 1440 (21:9)` target preset, then use the Hor+ checkbox or choose an aspect mode in `launcher.ini [video]` (all work with FSR 1, SMAA, FXAA and Off bicubic):
+  - **Default `fit` (aspect bars, artifact-free)**: 16:9 is centered inside 3440×1440 as a `2560×1440` inner rect
+    (`440px` pure-black bars on each side). Nothing stretches and no layer seams appear. `output_aspect=fit` (default).
+  - **`output_aspect=stretch` (stretch fill)**: stretches the 16:9 frame horizontally to fill 21:9 (objects look wide — not recommended).
+  - **Experimental Hor+ true FOV widening (select Hor+ FOV next to Output Resolution, set `horplus=1` under `[video]`, or env `TJ_HORPLUS=1`)**: widens horizontal
+    field of view without stretching 3D geometry — characters, vehicles and buildings keep natural proportions
+    while more of the world is revealed on left and right, and cinematic letterbox bars span the full width.
+    How: per-draw `vp_posscale.x` is multiplied by exact `k = internal_aspect / output_aspect` (e.g. `0.7442` for
+    1280×720 -> 3440×1440) on main-scene VP draws so the 16:9 internal buffer holds an X-compressed wider-FOV scene,
+    and Hor+ automatically engages full-buffer present stretch (no manual `output_aspect` needed) which cancels `k`
+    for 3D proportions. Internal RSX surface sizes and depth values are untouched. When target output is not wider
+    than internal (e.g. a 1920×1080 target), Hor+ stays inactive automatically.
+    The setting defaults to off. Selecting Play saves the checkbox. A nonempty `TJ_HORPLUS` overrides it.
+    Full-width scrolling title tiles use the same scale. Some HUD elements stay in the central 16:9 area.
+    During the opening tutorial camera pan, an animal can disappear in the extra side area while its shadow
+    remains visible. Pre-rendered movies may stretch. Disable Hor+ and choose `fit` to avoid these artifacts.
+- With resampled output active, the legacy restriction that 3x internal rendering needs a 4K monitor is lifted
+  (e.g. 3840×2160 internal downsampled via FSR 1 to a 1920×1080 output target).
 
 | Your screen | Pick | Why |
 |---|---|---|
@@ -258,15 +295,35 @@ or ×3 (3840×2160). That's why there is no 1920×1080: it would be ×1.5, which
 | 4K | 3840×2160 | Full screen, one game pixel per screen pixel. |
 | Any, with a weak graphics card (e.g. a laptop's integrated graphics) | 1280×720 | The lightest; in full screen Windows stretches it to fill the monitor. |
 
-**4K only on 4K monitors:** the renderer can't shrink a 4K image to a smaller screen yet, so the
-launcher lists 3840×2160 only when your monitor has at least that many pixels.
+**4K only on 4K monitors (when output follows internal):** the legacy present path needs a 4K output monitor
+for 3x (3840×2160), so the launcher lists 3840×2160 internal resolution only on at least a 4K monitor when no
+resample target is set. With an Output resolution target (`monitor` or a `WxH` preset, `TJ_OUTPUT_RES` or
+`TJ_OUTPUT_MONITOR=1` / `TJ_OUTPUT_WIDTH`+`HEIGHT`) a resample pass renders into the target back buffer, so
+the 3x internal restriction is lifted (e.g. `[video] scale=3` internal 4K downsampled to a 1080p target).
 
-**Smoothing** (in the game, **F1**): Off, FXAA or **SMAA** (the default). Both soften jagged edges;
-SMAA keeps more detail than FXAA. They replace the PS3's own anti-aliasing (MLAA), which the port
-skips because it was the slowest part of each frame.
+**Smoothing** (in the game, **F1**): Off, FXAA, **SMAA** (the default) or **FSR 1**. SMAA keeps
+more detail than FXAA and replaces the PS3's own MLAA, which the port skips because it was the
+slowest part of each frame. With `FSR 1`, **Sharpening** in F1 sets RCAS sharpness (`0%`–`100%`,
+default `50%`, saved as `[game] sharpness` in `launcher.ini`).
 
-**No DLSS or FSR:** the game is light (4K plays smoothly on the PC it was tested on), and DLSS and
-FSR 2/3 need data a PS3 game doesn't produce, such as how each pixel moves between frames.
+**FSR 1 upscaling:** the launcher toggle **AMD FSR 1 upscaling to the screen** renders internally
+at the Resolution above (×1, ×2 or ×3 of 1280×720) and presents through AMD FSR 1 (EASU spatial
+upscaler + RCAS sharpening, MIT, in `third_party/fsr1/`) into a swap chain sized to the monitor's
+physical pixels — no DXGI stretch in between. For example on a 1080p screen: 1280×720 internal ->
+FSR 1 -> 1920×1080 (a 1.5x ratio, FSR's Quality sweet spot), or 2560×1440 internal -> FSR 1 downsampled
+to 1920×1080. Because the swap chain is output-sized in this mode, `TJ_OUTPUT_MONITOR=1` (or explicit
+`TJ_OUTPUT_WIDTH` + `TJ_OUTPUT_HEIGHT`, with `TJ_DISABLE_MLAA=1`) also lifts the old restriction that
+3x internal rendering needs a 4K monitor (3x internal can downsample to a smaller screen). When
+Smoothing is `Off` but internal and output sizes differ, the output uses Catmull-Rom bicubic resampling.
+
+**Why FSR 1, and no DLSS or FSR 2/3:** DLSS and FSR 2/3 are *temporal* upscalers/frame generators.
+They require per-pixel motion vectors, jittered camera projection matrices and depth/exposure data
+that a PS3 game's RSX command stream does not produce, so feeding them a post-processed frame would
+cause heavy ghosting and smearing on fast camera turns and alpha-tested grass/fur. DLSS additionally
+requires NVIDIA's proprietary NGX SDK and `nvngx_dlss.dll` under a separate license that cannot simply
+be bundled in an MIT repository. FSR 1 is purely spatial (single frame, no motion vectors, no external
+DLL, runs on any vendor's GPU) and handles alpha-tested foliage without temporal ghosting. On NVIDIA
+GPUs, driver-level NIS or DSR in the NVIDIA App remains an independent alternative.
 
 ![Grass at the PS3's 720p (left) and in 2K mode (right)](assets/grass-720p-vs-2k.png)
 
@@ -278,8 +335,16 @@ Keyboard, mouse buttons, Xbox-style controllers and PlayStation ones (DualSense 
 USB or Bluetooth) all work. Press **F2** in game (or **Back + Start** on a controller) to change any
 key or button; changes save to `engine\controls.ini` and apply right away.
 
-**F1** opens the in-game Options: FPS counter, smoothing (off, FXAA or SMAA), button prompts,
-vibration, volume, skip intro and Quit to desktop. Changes apply at once and are remembered (`launcher.ini`).
+**F1** opens the in-game Options: FPS counter, smoothing (off, FXAA, SMAA or FSR 1), Sharpening (for FSR 1),
+button prompts, vibration, volume, skip intro and Quit to desktop. **F2** opens Controls (24 actions).
+Changes apply at once and are remembered (`launcher.ini`).
+
+**Bilingual F1/F2 overlay (English / Simplified Chinese):** the in-game overlay follows the launcher's
+`[launcher] ui_lang` (`zh`/`en`/`auto`) and the Windows UI language (Simplified Chinese on Simplified
+Chinese Windows, English otherwise). Force it with `TJ_OVERLAY_LANG=zh` or `TJ_OVERLAY_LANG=en` (priority:
+`TJ_OVERLAY_LANG` > `TJ_UI_LANG` > `launcher.ini` `ui_lang` > OS UI language). Chinese mode renders UTF-8
+strings via `DrawTextW` with Microsoft YaHei; English mode keeps the original Segoe UI look. Option keys,
+stored indices and ini values never change with display language (`tj-overlay-zh.patch`, 18th patch).
 
 | Action | Keyboard | Controller |
 |--------|----------|------------|
@@ -447,6 +512,33 @@ newer ps3recomp tools and steps than they listed. This project scripts all of it
   — see [docs/HLE_TRACE_DIFF.md](docs/HLE_TRACE_DIFF.md). (Running that tracer on the title caught
   `cellSail` `PLAYER_CALL_COMPLETED` dropping the caller's `userParam`; `src/main.cpp` now echoes it
   back in `param1` for Boot/OpenStream/CloseStream/Start/Stop, as Sony's libSail does.)
+- AMD FSR 1 and decoupled output size (this fork): `patches/ps3recomp/tj-fsr1.patch` (17th patch)
+  adds official AMD FSR 1 (`third_party/fsr1`, MIT; CMake embeds `ffx_a.h`/`ffx_fsr1.h` as C arrays
+  and shaders compile via `tj_shader_compile_cached`) to the D3D12 present pass, plus optional
+  screen-native output size independent of the integer internal render scale (`TJ_OUTPUT_MONITOR`,
+  `TJ_OUTPUT_WIDTH`/`TJ_OUTPUT_HEIGHT`). The launcher adds an FSR 1 toggle (`[video] fsr`), and F1
+  Smoothing gains `FSR 1` plus a `Sharpening` option (`[game] sharpness`). Checked by
+  `tests/test_fsr1_shader.py` (D3DCompile compile, CPU constants, clean full-stack apply).
+- Bilingual F1/F2 overlay (this fork): `patches/ps3recomp/tj-overlay-zh.patch` (18th patch) adds Simplified
+  Chinese / English support to the in-game Options and Controls overlay in `libs/input/cellPad.c`
+  (`TJ_OVERLAY_LANG`, `TJ_UI_LANG`, `launcher.ini [launcher] ui_lang` or OS language; `DrawTextW` + Microsoft
+  YaHei for Chinese, `Segoe UI` for English). Checked by `tests/test_overlay_zh.py` and `tests/pad_slots`.
+- Post-render output resampling channel (this fork): `patches/ps3recomp/tj-output-resample.patch` (19th patch)
+  generalizes the target output resolution sources (`TJ_OUTPUT_RES`, ini `[video] output_res` / `output_width` /
+  `output_height` / `output_monitor`), fits windowed clients to the work area at any target size while keeping
+  the exact target back buffer, lifts the 3x internal monitor restriction whenever resampling is active, and
+  upgrades the plain resample filter (`Smoothing = Off` and fallback) to Catmull-Rom bicubic. The launcher adds
+  the **Output resolution (resample target)** selector (`[video] output_res`). Checked by
+  `tests/test_output_resample.py`.
+- Ultrawide 21:9 aspect-preserved output (this fork): `patches/ps3recomp/tj-ultrawide-output.patch` (20th patch)
+  adds inner-viewport aspect-fit math and pure-black bar clearing across FSR 1 (with EASU/RCAS offset constants),
+  SMAA and FXAA, selectable via `[video] output_aspect` / `TJ_OUTPUT_ASPECT` (`fit` default, `stretch` to fill).
+  The launcher adds `2560 × 1080 (21:9)` and `3440 × 1440 (21:9)` presets. Checked by `tests/test_ultrawide_output.py`.
+- Experimental Hor+ FOV widening (this fork): `patches/ps3recomp/tj-horplus.patch` (21st patch, purely additive,
+  default off via `TJ_HORPLUS=1` or `[video] horplus=1`) scales `vp_posscale.x` by exact `k = internal_aspect /
+  output_aspect` on selected main-scene draws (`tj_horplus_should_scale`) and engages full present stretch
+  (`tj_output_aspect_fit` returns 0 while active) to cancel the compression for 3D proportions. Checked by
+  `tests/test_horplus.py`.
 
 </details>
 
@@ -476,6 +568,11 @@ git apply ../tokyojungle/patches/ps3recomp/tj-xbox-prompts.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-skip-intro.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-asia.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-ce-imports.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-fsr1.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-overlay-zh.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-output-resample.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-ultrawide-output.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-horplus.patch
 cd ../tokyojungle
 pip install -r requirements.txt
 cp /path/to/EBOOT.ELF /path/to/PARAM.SFO input/
@@ -514,7 +611,7 @@ More: [docs/TESTING.md](docs/TESTING.md) (play-test log), [docs/HISTORY-2026-09.
 | `tools/launcher/` | the launcher (`TokyoJungle.exe`) |
 | `tools/hle_trace/` | opt-in HLE/syscall trace & RPCS3 diff tools (`make_imports_json.py`, `calltrace.py`, `hle_diff.py`, `rpcs3_probe/`) |
 | `.github/` | GitHub Actions release workflow (`workflows/release.yml`) and release notes template |
-| `third_party/` | libraries with their own licenses (SMAA) |
+| `third_party/` | libraries with their own licenses (SMAA, AMD FSR 1) |
 | `tests/` | native tests and analysis scripts |
 | `docs/`, `assets/` | documentation, game file hashes, screenshots and the icon |
 | `README.zh-CN.md` | Simplified Chinese README for this fork |
@@ -541,6 +638,8 @@ Never commit game files or anything made from them: the decrypted EBOOT, `tj.eda
   Neither is included in this repository.
 - Anti-aliasing: [SMAA](https://github.com/iryoku/smaa) by Jorge Jimenez, Jose I. Echevarria,
   Belen Masia, Fernando Navarro and Diego Gutierrez.
+- Spatial upscaling and sharpening: [AMD FidelityFX Super Resolution 1.0 (FSR 1)](https://github.com/GPUOpen-Effects/FidelityFX-FSR)
+  by Advanced Micro Devices, Inc.
 
 ## Legal
 
@@ -559,6 +658,7 @@ It builds on code under other licenses, which keep their own terms:
 - [ps3recomp](https://github.com/sp00nznet/ps3recomp) (MIT), which the build takes at a pinned commit
   and patches with `patches/ps3recomp/`
 - [SMAA](https://github.com/iryoku/smaa) (MIT, `third_party/smaa/LICENSE.txt`)
+- [AMD FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) (MIT, `third_party/fsr1/LICENSE.txt`, pinned commit `a21ffb8f6c13233ba336352bdff293894c706575`)
 
 The release zip lists the tools it ships with their licenses in `THIRD-PARTY.txt`. The license
 covers this project's own code only. It grants no rights to Sony's game, code or assets, or to
