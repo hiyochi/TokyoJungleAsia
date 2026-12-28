@@ -186,16 +186,26 @@ import NIDs / HLE slots (no `fix_import_slots.py` changes), and 18 byte-identica
 | `TJ_OUTPUT_RES` (`monitor` / `WxH` / `internal`) and ini `[video] output_res` | Target output resolution of the post-render resampling channel (`tj-output-resample.patch`). Priority: `TJ_OUTPUT_MONITOR` / `TJ_OUTPUT_WIDTH`+`HEIGHT` > `TJ_OUTPUT_RES` > `TJ_OPTIONS_FILE` `[video] output_res` / `output_width`+`output_height` / `output_monitor=1`. |
 | `TJ_OUTPUT_ASPECT` (`fit` / `stretch`) and ini `[video] output_aspect` | Aspect handling when output aspect differs from internal (`tj-ultrawide-output.patch`): `fit` (default) keeps aspect with centered black bars (pillarbox/letterbox); `stretch` fills the target back buffer. Overridden automatically to full stretch while Hor+ is actively widening. |
 | `TJ_HORPLUS=1` / ini `[video] horplus=1` | Experimental horizontal FOV widening, off by default. For wider outputs, the renderer and the main-scene SPU geometry job share `k = internal_aspect / output_aspect` for projection and culling. Presenting at the target width restores 3D proportions. The standalone launcher saves the preference on Play. See `patches/ps3recomp/README.md`. |
+| `TJ_ANISO` / ini `[video] aniso` (`0` or `2..16`) | Opt-in forced anisotropic filtering on non-comparison linear fragment samplers (`tj-hq-enhancements.patch`). |
+| `TJ_LOD_BIAS` / ini `[video] lod_bias` (`-2..2` or `auto`) | Opt-in mipmap LOD bias delta; `auto` uses `-0.5 * log2(scale)` when `TJ_RENDER_SCALE > 1`. |
+| `TJ_SMAA_ULTRA=1` (`TJ_SMAA_PRESET=ultra`) / ini `[game] smaa_ultra=1` | Switches `SMAA.hlsl` from `SMAA_PRESET_HIGH` to `SMAA_PRESET_ULTRA`. |
+| `TJ_POST_SHARP` / ini `[game] post_sharp` (`0..100`) | Standalone RCAS sharpening pass for `SMAA`, `FXAA` or `Off` (F1 `Extra sharp`). Skipped at `0`. |
+| `TJ_COLOR_GRADE` / ini `[game] color_grade` (`0..3`) | Post-FX color/contrast preset (`0` Off, `1` Vivid, `2` Crisp, `3` Custom via `TJ_COLOR_CONTRAST` / `SAT` / `GAMMA` / `VIBRANCE` / `LIFT` / `GAIN`; F1 `Color grade`). |
+| `TJ_SHADOW_SCALE` / ini `[video] shadow_scale` (`1`, `2`, `4`) | Scales the 1024×1024 shadow zeta independently of `TJ_RENDER_SCALE`. |
+| `TJ_OFFRT_SCALE` / ini `[video] offrt_scale` (`1..3`) | Scales eligible `RGBA8`/`RGBA16F` offscreen RTs (`logical_w >= 320`, `logical_h >= 180`), excluding packed views. |
+| `TJ_BACKBUFFER_10BIT=1` / ini `[video] backbuffer_10bit=1` | Requests `DXGI_FORMAT_R10G10B10A2_UNORM` for the swap chain and back-buffer-targeting PSOs (automatic fallback to `R8G8B8A8_UNORM`). |
+| `TJ_TEX_DUMP=1` / `TJ_TEX_REPLACE=1` / `TJ_TEX_DIR` (ini `[video] tex_dump` / `tex_replace` / `tex_dir`) | Runtime DDS texture hash dump & replacement (`DXT1`/`DXT3`/`DXT5`/`RGBA8`/`BGRA8`, DX10 `BC1`/`BC2`/`BC3`/`BC7`/`RGBA8`, arbitrary upscaled dims and mip chains). |
 | `TJ_TROPHY_DIR` | Folder where ps3recomp `sceNpTrophy` stores `<commId>.json` unlock files. The launcher sets it to `engine/savedata/trophies` (inside `recomplauncher.json` `saves`) so trophy unlocks are backed up/synced; our bridge reads the same folder to report prior unlocks via `rl_ach_native_earlier`. |
 | `RL_SESSION` | Set by RecompLauncher to a named pipe (`\\.\pipe\...`) for Recomp Achievements. When non-empty, `src/tj_achievements.cpp` initializes `rl_achievements` (`console = "ps3"`), sends `native_list` from `TROPHY.TRP`, and reports live trophy unlocks via `rl_ach_native` over `\\.\pipe` messages. Inherited by `tokyojungle.exe` from `TokyoJungle.exe`. |
 | `RL_ACH_TEST` (+ `RL_ACH_TEST_LOG`) and `TJ_ACH_TEST_UNLOCK` | Local Test Mode without RecompLauncher (ignored by SDK when `RL_SESSION` is set). `RL_ACH_TEST` points to a list JSON (or `1`), `RL_ACH_TEST_LOG` chooses the log file. Test-only bridge trigger `TJ_ACH_TEST_UNLOCK=0,9` (+ `TJ_ACH_TEST_DELAY_MS`) fires sample `rl_ach_native` events inside the running game; only honored when `RL_ACH_TEST` is set and `RL_SESSION` is absent. |
 
-Patch stack (21 patches applied in order to pinned `ps3recomp` `d7fff845aca42b5083791801a01d150f5f0ec18c`):
+Patch stack (22 patches applied in order to pinned `ps3recomp` `d7fff845aca42b5083791801a01d150f5f0ec18c`):
 the upstream 14 patches, then `tj-asia.patch` (15th), `tj-ce-imports.patch` (16th), `tj-fsr1.patch` (17th,
 AMD FSR 1 EASU + RCAS and decoupled present output size), `tj-overlay-zh.patch` (18th, bilingual overlay),
 `tj-output-resample.patch` (19th, arbitrary target output resampling + Catmull-Rom bicubic filter),
-`tj-ultrawide-output.patch` (20th, aspect-preserving ultrawide output) and `tj-horplus.patch` (21st,
-experimental opt-in Hor+ FOV widening).
+`tj-ultrawide-output.patch` (20th, aspect-preserving ultrawide output), `tj-horplus.patch` (21st,
+experimental opt-in Hor+ FOV widening) and `tj-hq-enhancements.patch` (22nd, opt-in AF, LOD bias,
+SMAA Ultra, standalone RCAS/color grade, shadow/OffRT scaling, 10-bit swap chain and DDS texture override).
 Full per-patch descriptions are in [`patches/ps3recomp/README.md`](../patches/ps3recomp/README.md).
 
 ## RPCS3 Compatibility Notes

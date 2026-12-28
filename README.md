@@ -33,7 +33,7 @@ supported for the US (`NPUA80523`) and European (`NPEA00275`) PSN releases. **Wh
 | **Native Asian console behaviour** | `○` (Circle) confirms in menus by default (keyboard `F`; `Space` / Cross does not confirm). Switch to `×` with `[game] enter_button=1` in `launcher.ini` or `TJ_ENTER_BUTTON_ASSIGN=1` (read in `cellSysutilGetSystemParamInt` for `ENTER_BUTTON_ASSIGN`; language is likewise read there for `CELL_SYSUTIL_SYSTEMPARAM_ID_LANG` via `tj_system_language()`). |
 | **Disc reads straight from extracted folder** | `PS3_HDD_GAME_ALIASES` (set to `NPHA80203,BCAS20233`) plus VFS path mappings resolve `/dev_hdd0/game/NPHA80203` and `/dev_hdd0/game/BCAS20233` onto the extracted game root, so the disc's HDD-install check passes without installing ~2 GB. Save directory prefix is `BCAS20233-AUTO-` (matching the game's embedded prefix) with atomic save transactions. Also fixes read-only `fsync` returning `EBADF` (`failed to sync file`), reports 64 GB free HDD space in `cellGame` checks, and applies SDK-correct `cellMsgDialog` type/close semantics (`TJ_REGION_AS`) that eliminate `DIALOG_NOT_OPENED` close loops. |
 | **ISO & folder-friendly build and setup UI** | The launcher itself works straight from a disc **`.iso` or an extracted folder** (`v0.1.1+`): clicking **Game ISO or folder** lets you pick either one, and on startup it auto-fills an extracted folder next to the launcher (including `gamedata\<name>`) or an `.iso` next to the launcher or one folder above it. It reads `PARAM.SFO` directly out of the ISO9660 image in C to label `NPHA80203` / `BCAS20233`, shows `License not required` and enables **Build the game** without unpacking anything by hand (and remembers the extracted folder via `launcher.ini` for future launches). Underneath, `scripts/extract_iso.py` (stdlib Python) pulls `PS3_GAME` into `gamedata\<iso name>` (skipping `PS3_UPDATE` and stray root PKGs), and `scripts/tj_build_all.ps1` accepts `-Iso <file>`, `-Game <dir-or-.iso>` (game folder, `PS3_GAME`, outer `PS3_GAME` parent or `.iso` file), `-Ps3Recomp <dir>` and `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` env overrides. It always updates `launcher.ini` `game=` to the resolved folder, caps parallel compile jobs by RAM, and adds a Windows SDK lib fallback for sandboxed shells. |
-| **GitHub Actions prebuilt release bundle** | `.github/workflows/release.yml` builds the self-contained one-click build bundle (`TokyoJungle-Recomp-<version>-Windows-x64.zip` + `SHA256SUMS.txt`) via `scripts/make_release.ps1`. Zip brings the launcher, this source tree, pinned `ps3recomp` with all **21 patches** applied, and portable zig 0.14.1, CPython 3.12 (with `requirements.txt`), CMake, Ninja and FFmpeg 9.1 — **no Visual Studio, Git or winget needed** on the player's PC, and **no game data inside**. Release gates before publishing: pure-Python tests, copyrighted-filename blacklist scan, `COMMIT` / patch-stamp checks, bundled Python `-I` import test, and a real CMake + bundled-zig compilation of `ps3recomp_runtime` (`TJ_REGION=AS`). |
+| **GitHub Actions prebuilt release bundle** | `.github/workflows/release.yml` builds the self-contained one-click build bundle (`TokyoJungle-Recomp-<version>-Windows-x64.zip` + `SHA256SUMS.txt`) via `scripts/make_release.ps1`. Zip brings the launcher, this source tree, pinned `ps3recomp` with all **22 patches** applied, and portable zig 0.14.1, CPython 3.12 (with `requirements.txt`), CMake, Ninja and FFmpeg 9.1 — **no Visual Studio, Git or winget needed** on the player's PC, and **no game data inside**. Release gates before publishing: pure-Python tests, copyrighted-filename blacklist scan, `COMMIT` / patch-stamp checks, bundled Python `-I` import test, and a real CMake + bundled-zig compilation of `ps3recomp_runtime` (`TJ_REGION=AS`). |
 | **Fixes & tools from `dysasm/ps3recomp-ce`** | Patch #16 `tj-ce-imports.patch` ports standalone CE fixes without replacing SPURS / draw engine / pacing: proper ITU-R 7.1 downmix + 1 ms lookahead peak limiter (the game opens an 8-channel port; `AUDIO_DOWNMIX=0` / `AUDIO_LIMITER=0` opt out), WASAPI `GetService`/`Start` failure cleanup so streams reopen cleanly, `cellGcmGetLastFlipTime` in **microseconds** from the same clock as `sys_time_get_system_time` (verified live within ~53 µs over 2.6 s), and Sony's default GCM FIFO word sizes (`cmdSize/4`, `0x2000`). Also adds opt-in HLE / syscall JSONL tracing (`PS3_HLE_CALLTRACE`, renamed from CE's `PS3_CALLTRACE` to avoid colliding with the loader's legacy indirect-call counter) and the full RPCS3 differential toolkit under `tools/hle_trace/` (including `make_imports_json.py` for retail EBOOTs). |
 | **SAIL `userParam` callback fix** | Found by running the new live HLE tracer on the title: `cellSailPlayerBoot` receives a non-zero `userParam` (the player's wrapper object), which `PLAYER_CALL_COMPLETED` was dropping. `src/main.cpp` now echoes `userParam` back in callback `param1` for `Boot` / `OpenStream` / `CloseStream` / `Start` / `Stop`, as Sony's `libSail` does. |
 | **Unified multi-region address tables & tests** | `scripts/tj_region.py` and `src/tj_region.h` hold matching `AS_SHIFTS` / `AS_EXACT` and `TJ_TOC_OFF()` tables (`src` hardcoded guest addresses and TOC offsets are wrapped in `TJ_ADDR` / `TJ_TOC_OFF`). Cross-checked: all **578** vector-compare PCs map to the exact instruction + registers on the Asian ELF, C and Python tables agree, and 18/18 SPU fingerprints match. New tests: `tests/test_asia_region.py` (incl. compiled AS dialog test), `tests/test_ce_imports.py`, `tests/test_hle_diff.py`, `tests/test_audio_stereo.c`. |
@@ -330,7 +330,18 @@ the 3x internal restriction is lifted (e.g. `[video] scale=3` internal 4K downsa
 **Smoothing** (in the game, **F1**): Off, FXAA, **SMAA** (the default) or **FSR 1**. SMAA keeps
 more detail than FXAA and replaces the PS3's own MLAA, which the port skips because it was the
 slowest part of each frame. With `FSR 1`, **Sharpening** in F1 sets RCAS sharpness (`0%`–`100%`,
-default `50%`, saved as `[game] sharpness` in `launcher.ini`).
+default `50%`, saved as `[game] sharpness` in `launcher.ini`). F1 also exposes **Extra sharp**
+(standalone RCAS sharpening for `SMAA`, `FXAA` or `Off`, `[game] post_sharp`) and **Color grade**
+(`Off` / `Vivid` / `Crisp` / `Custom`, `[game] color_grade`).
+
+**Optional HQ rendering knobs (all default off, zero overhead):** `launcher.ini` / env vars also
+support forced anisotropic filtering (`[video] aniso=16` / `TJ_ANISO`), mipmap LOD bias
+(`[video] lod_bias=auto` / `TJ_LOD_BIAS`), `SMAA_PRESET_ULTRA` (`[game] smaa_ultra=1` /
+`TJ_SMAA_ULTRA`), shadow map scaling (`[video] shadow_scale=2` / `TJ_SHADOW_SCALE`), safe offscreen
+RT scaling (`[video] offrt_scale=2` / `TJ_OFFRT_SCALE`), a 10-bit swap chain
+(`[video] backbuffer_10bit=1` / `TJ_BACKBUFFER_10BIT`), and runtime DDS texture dump/replacement
+(`tex_dump` / `tex_replace` / `tex_dir`). See [docs/TECHNICAL.md](docs/TECHNICAL.md) and
+[patches/ps3recomp/README.md](patches/ps3recomp/README.md).
 
 **FSR 1 upscaling:** the launcher toggle **AMD FSR 1 upscaling to the screen** renders internally
 at the Resolution above (×1, ×2 or ×3 of 1280×720) and presents through AMD FSR 1 (EASU spatial
@@ -598,6 +609,11 @@ newer ps3recomp tools and steps than they listed. This project scripts all of it
   shares the horizontal scale between main-scene draws and the SPU geometry job generated by
   `scripts/tj_lift_spu.py`. Presenting at the target width restores 3D proportions. For manual upgrades,
   regenerate the SPU sources and recompile after applying the patch. See `tests/test_horplus.py`.
+- Optional HQ rendering enhancements (this fork): the 22nd patch, `patches/ps3recomp/tj-hq-enhancements.patch`
+  (paired with `postfx_ps` in `third_party/fsr1/tj_fsr1_wrap.h`), adds opt-in forced anisotropic filtering,
+  mipmap LOD bias, `SMAA_PRESET_ULTRA`, standalone RCAS sharpening and color grading (F1 **Extra sharp** /
+  **Color grade**), shadow map scaling, safe offscreen RT scaling, a 10-bit swap chain with `RGBA8` fallback,
+  and runtime DDS texture hash dump/replacement. Checked by `tests/test_hq_enhancements.py`.
 
 </details>
 
@@ -632,6 +648,7 @@ git apply ../tokyojungle/patches/ps3recomp/tj-overlay-zh.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-output-resample.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-ultrawide-output.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-horplus.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-hq-enhancements.patch
 cd ../tokyojungle
 pip install -r requirements.txt
 cp /path/to/EBOOT.ELF /path/to/PARAM.SFO input/

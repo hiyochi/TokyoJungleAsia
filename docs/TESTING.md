@@ -137,6 +137,19 @@ scaled window. The two output resolutions were confirmed in the FSR 1 log.
 With Zig available it compiles the renderer functions and generated SPU hook together
 and checks draw classification, scale sharing, inactive cases and shadow-pass exclusion.
 
+### Opt-in HQ rendering enhancements (2026-12-28)
+
+- Added the 22nd patch `patches/ps3recomp/tj-hq-enhancements.patch` (all options default to off/neutral).
+- `cmake --build build-clang --target tokyojungle -j 8` built and linked cleanly with Clang 23.1.7.
+- `git apply --check patches/ps3recomp/tj-hq-enhancements.patch` succeeded on top of the 21-patch baseline.
+- `tests/test_hq_enhancements.py` (3/3 OK) compiled all 5 HLSL entry points (`fsr_vs`, `easu_ps`,
+  `rcas_ps`, `blit_ps`, `postfx_ps`) via `d3dcompiler_47.dll`, verified patch registration, and ran
+  a compiled C DDS dump/replace/negative-cache round-trip test for `libs/video/rsx_tex_override.h`.
+- Existing video regressions remained green: `test_fsr1_shader.py` (4/4), `test_overlay_zh.py` (2/2),
+  `test_output_resample.py` (2/2), `test_ultrawide_output.py` (2/2), and `test_horplus.py` (4/4).
+- Live in-game visual verification of `shadow_scale`, `offrt_scale`, `backbuffer_10bit`, and
+  `color_grade` combinations is still pending.
+
 ### GitHub Actions release (`v0.1.0`, 2026-12-28)
 
 - Workflow `.github/workflows/release.yml` (`Release`) builds the `scripts/make_release.ps1` bundle on

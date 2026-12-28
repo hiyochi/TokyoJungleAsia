@@ -32,7 +32,7 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 - **直接 ISO 构建与免 `.rap` 安装界面**：启动器本身（`v0.1.1+`）就能直接选 `.iso` 文件并自动发现旁边的 `.iso`（支持启动器同级、上一级目录及解包子目录），
   直接读取 ISO 内的 `PARAM.SFO` 显示亚版标识并点亮 **Build the game**（显示 `License not required`）；构建时自动用自带纯标准库 `scripts/extract_iso.py` 把 `PS3_GAME` 解到 `gamedata\<ISO 名>`。
   `tj_build_all.ps1` 支持 `-Iso`（或自动扫描 `-Root` 根目录 ISO）与 `-Game <目录或 .iso>`，自动识别 `PS3_GAME` 外层父目录并更新 `launcher.ini`。
-- **GitHub Actions 预编译一键构建包**：本仓库 [Releases](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 发布自带源码、21 个补丁与便携工具链的
+- **GitHub Actions 预编译一键构建包**：本仓库 [Releases](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 发布自带源码、22 个补丁与便携工具链的
   压缩包（不含游戏数据），发版前 CI 自动做版权黑名单扫描、Python 隔离导入与内置 zig 编译自检。
 - **独立移植的音频与 GCM 修正**：修复了 8 声道下混硬削波导致的爆音，修正了 `cellGcmGetLastFlipTime` 微秒时钟单位，回传了 SAIL 回调丢失的 `userParam`，
   并附带可选开启的 HLE/系统调用追踪与 RPCS3 差分对比工具（`tools/hle_trace/`）。
@@ -188,7 +188,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 <summary><b>构建过程具体做了什么</b></summary>
 
 1. 检查/获取构建工具（zig C/C++ 编译器、Python、CMake、Ninja、FFmpeg 用于解码影片）。
-2. 固定使用 `ps3recomp` 提交 `d7fff845aca42b5083791801a01d150f5f0ec18c`，按顺序打上 `patches/ps3recomp/` 中的 21 个补丁。
+2. 固定使用 `ps3recomp` 提交 `d7fff845aca42b5083791801a01d150f5f0ec18c`，按顺序打上 `patches/ps3recomp/` 中的 22 个补丁。
 3. 用 **你的** RPCS3 解密 `EBOOT.BIN`（以及美/欧版的 `tj.edat`）。解密后的 `EBOOT.ELF` 必须与已验证哈希逐字节一致
    （见[哈希清单](docs/GAME_INPUT_HASHES.md)）。从 RecompLauncher 构建时解密后的 `tj.edat` 放在 `engine\`，不改动原游戏目录。
 4. 把 PPU 代码和 18 个 SPU 程序重编译为 C/C++（含后处理 Hook、SPU 循环融合），再用 clang/zig 编译链接为原生程序。
@@ -250,7 +250,9 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 
 **旧路径的 4K 限制与重采样例外：** 当目标输出为 `跟随内部渲染`（不重采样）时，4K（×3）仅限物理像素达到 3840×2160 的显示器，因为它走的是旧的整数倍交换链路径。只要设定了重采样目标输出（选择 `显示器原生`、任意 `WxH` 预设，或设 `TJ_OUTPUT_RES` / `output_res` 等），交换链本身就是目标输出尺寸，内部 ×3 不再受显示器物理尺寸限制（例如 `launcher.ini` 里 `scale=3` 内部 4K 超采样输出到 1080p）。
 
-**平滑与锐度**（游戏内 **F1**）：Smoothing 有 `Off`、`FXAA`、**`SMAA`**（默认）和 **`FSR 1`** 四种；选 `FSR 1` 时还可调下一项 **Sharpening**（`0%`/`25%`/`50%`/`75%`/`100%`，默认 `50%`，对应 RCAS 锐度 2.0～0.0 stops，保存到 `launcher.ini` 的 `[game] sharpness`）。FSR 1 若初始化失败会自动回退 FXAA。`SMAA`、`FXAA` 替代了 PS3 原生的 MLAA（移植版跳过了 MLAA，因为它是单帧最耗时的环节）。
+**平滑与锐度**（游戏内 **F1**）：Smoothing 有 `Off`、`FXAA`、**`SMAA`**（默认）和 **`FSR 1`** 四种；选 `FSR 1` 时还可调下一项 **Sharpening**（`0%`/`25%`/`50%`/`75%`/`100%`，默认 `50%`，对应 RCAS 锐度 2.0～0.0 stops，保存到 `launcher.ini` 的 `[game] sharpness`）。另外新增 **额外锐化（Extra sharp）**（在 SMAA / FXAA / Off 下叠加独立 RCAS 锐化，`[game] post_sharp`）与 **色彩调校（Color grade）**（`关闭` / `鲜艳` / `通透` / `自定义`，`[game] color_grade`）。FSR 1 若初始化失败会自动回退 FXAA。`SMAA`、`FXAA` 替代了 PS3 原生的 MLAA（移植版跳过了 MLAA，因为它是单帧最耗时的环节）。
+
+**可选高画质增强参数（默认关闭，零额外开销）：** 在 `launcher.ini` 或环境变量中按需开启：强制 16× 各向异性过滤（`[video] aniso=16` / `TJ_ANISO`）、Mipmap LOD Bias（`[video] lod_bias=auto` / `TJ_LOD_BIAS`）、SMAA Ultra 预设（`[game] smaa_ultra=1` / `TJ_SMAA_ULTRA`）、阴影贴图放大（`[video] shadow_scale=2` / `TJ_SHADOW_SCALE`）、离屏 RT 安全放大（`[video] offrt_scale=2` / `TJ_OFFRT_SCALE`）、10-bit 交换链（`[video] backbuffer_10bit=1` / `TJ_BACKBUFFER_10BIT`）及 DDS 纹理导出/替换（`tex_dump` / `tex_replace` / `tex_dir`）。完整说明见 [docs/TECHNICAL.md](docs/TECHNICAL.md) 与 [patches/ps3recomp/README.md](patches/ps3recomp/README.md)。
 
 **为什么有 FSR 1，但没有 DLSS / FSR 2 / FSR 3：**
 - **DLSS 与 FSR 2 / FSR 3 都是时域算法**，依赖逐像素运动矢量（Motion Vectors）、相机投影矩阵抖动（jitter）和深度/曝光等输入。PS3 游戏的 RSX 指令流与渲染后端并不产出这些数据，直接接到呈现层后处理会产生严重鬼影和拖影，尤其在快速转向镜头和大片 alpha 测试的草丛/毛发上。
@@ -426,6 +428,7 @@ EBOOT.BIN ──RPCS3 + 你的 .rap（亚版光盘不需要 .rap）──► EBO
 - **通用后渲染重采样通道（本 Fork）**：`patches/ps3recomp/tj-output-resample.patch`（第 19 个补丁）扩展了输出尺寸解析（环境变量 `TJ_OUTPUT_RES` 与 ini `[video] output_res` 等优先级链）、任意目标尺寸下的窗口工作区自适应、开启重采样时对内部 3x（4K）限制的解除，并把默认重采样滤波从双线性升级为 Catmull-Rom 双三次（在 `third_party/fsr1/tj_fsr1_wrap.h` 的 `blit_ps`）。启动器新增 `目标输出分辨率（重采样）` 选择器（`[video] output_res`）。测试见 `tests/test_output_resample.py`。
 - **超宽 21:9 输出与比例保持黑边（本 Fork）**：`patches/ps3recomp/tj-ultrawide-output.patch`（第 20 个补丁）在重采样通道里加入内画幅视口计算 `d3d12_present_inner_viewport` 与 `output_aspect`（`fit` 默认保持比例、黑边清黑 `d3d12_present_clear_bb_bars`；`stretch` 铺满），FSR 1 的 EASU/RCAS 通过未用常量槽传画幅原点偏移，SMAA pass 3 与 FXAA 改视口/裁剪矩形到内画幅，四种滤波全部支持超宽输出。启动器预设新增 `2560 × 1080 (21:9)` 与 `3440 × 1440 (21:9)`。测试见 `tests/test_ultrawide_output.py`（几何计算与全补丁干净应用）及实机像素测量（`docs/TESTING.md`）。
 - **实验性 Hor+ 视野扩展**。第 21 个补丁 `patches/ps3recomp/tj-horplus.patch` 和 `scripts/tj_lift_spu.py` 让主场景顶点着色器与 SPU 几何剔除共用同一水平缩放比例，呈现时恢复物体比例。手动升级时需重新生成 SPU 代码并编译。`tests/test_horplus.py` 检查补丁顺序、缩放比例、绘制分类和剔除范围。
+- **可选高画质渲染增强（本 Fork）**：第 22 个补丁 `patches/ps3recomp/tj-hq-enhancements.patch`（配合 `third_party/fsr1/tj_fsr1_wrap.h` 的 `postfx_ps`）新增强制各向异性过滤、负 Mipmap LOD Bias、`SMAA_PRESET_ULTRA`、独立 RCAS 锐化与色彩调校（F1 新增 **额外锐化** / **色彩调校**）、阴影贴图放大、安全离屏 RT 放大、10-bit 交换链（自动回退 `RGBA8`）以及运行时 DDS 纹理哈希导出/替换。测试见 `tests/test_hq_enhancements.py`。
 
 </details>
 
@@ -459,6 +462,7 @@ git apply ../tokyojungle/patches/ps3recomp/tj-overlay-zh.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-output-resample.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-ultrawide-output.patch
 git apply ../tokyojungle/patches/ps3recomp/tj-horplus.patch
+git apply ../tokyojungle/patches/ps3recomp/tj-hq-enhancements.patch
 cd ../tokyojungle
 pip install -r requirements.txt
 cp /path/to/EBOOT.ELF /path/to/PARAM.SFO input/
