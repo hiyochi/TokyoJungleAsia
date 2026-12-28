@@ -177,6 +177,7 @@ import NIDs / HLE slots (no `fix_import_slots.py` changes), and 18 byte-identica
 | `-DPS3RECOMP_DIR=<dir>` or env `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` | Locate a patched `ps3recomp` checkout outside `../ps3recomp` (scripts and `fuse_spu_loops.py` honour these too). |
 | `TJ_SYSTEM_LANGUAGE` (0–19) / `TJ_ENTER_BUTTON_ASSIGN` (0=○, 1=×) | Runtime overrides for `cellSysutilGetSystemParamInt` language and confirm-button assignment (Asia default `○` = 0). |
 | `TJ_FONT_FILE` / `TJ_FONT_HANGUL_FILE` | Override primary CJK font or Korean Hangul companion face (name in Windows `Fonts` or full path). |
+| `TJ_FONT_HINTING` / `TJ_FONT_GAMMA` | Windows `cellFont` GDI TrueType hinting (`0` falls back to `stb_truetype`, default on) and alpha gamma LUT (default `0.50` to cancel the game's premultiplied `alpha^2` text blend; `1.0` disables). |
 | `PS3_HDD_GAME_ALIASES` | Comma-separated extra `/dev_hdd0/game/<id>` aliases mapped to the game root (set automatically to `NPHA80203,BCAS20233` for AS). |
 | `AUDIO_DOWNMIX` / `AUDIO_LIMITER` | `0` disables the CE-imported ITU-R 7.1 downmix / 1 ms peak limiter respectively (diagnostic comparison). |
 | `PS3_HLE_CALLTRACE` (+ `_FILTER`, `_WIN`, `_MAX`) | Writes `ps3-calltrace/1` JSONL for differential comparison against RPCS3 (see [HLE_TRACE_DIFF.md](HLE_TRACE_DIFF.md)). |

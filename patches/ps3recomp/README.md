@@ -70,11 +70,18 @@ Main areas (137 files):
 (`NPHA80203` PSN / `BCAS20233` disc, `TJ_REGION=AS`) without changing US/EU behavior
 where it would differ:
 
-- **CJK font fallback (`libs/font/cellFont.c`)**: under `TJ_REGION_AS` tries Traditional
-  Chinese Windows faces (`msjh.ttc`, `msyh.ttc`, `simsun.ttc`, …) first, honours
+- **CJK font fallback & hinted rendering (`libs/font/cellFont.c`)**: under `TJ_REGION_AS` tries
+  Traditional Chinese Windows faces (`msjh.ttc`, `msyh.ttc`, `simsun.ttc`, …) first, honours
   `TJ_FONT_FILE` (explicit path or a font file name in Windows' `Fonts` folder) on all
   releases, and borrows Hangul glyphs from a Korean companion face (`TJ_FONT_HANGUL_FILE`,
-  else `malgun.ttf` / `gulim.ttc`) only when the primary face has no glyph.
+  else `malgun.ttf` / `gulim.ttc`) only when the primary face has no glyph. On Windows, uses
+  GDI TrueType hinting (`GetGlyphOutlineW` with `GGO_GRAY8_BITMAP`), scales glyphs by EM
+  height (`stbtt_ScaleForMappingEmToPixels` / `lfHeight = -scale_y`, matching PS3
+  `cellFontSetScalePixel` and FreeType `FT_Set_Pixel_Sizes`), maps `cellFontSetEffectWeight`
+  (`1.5f` -> `FW_BOLD`) via Unicode lookup for BMP characters so weight switches never mix
+  glyph-ID tables, and applies a `TJ_FONT_GAMMA` lookup table (default `0.50`) to cancel the
+  game's premultiplied `alpha^2` blending. Set `TJ_FONT_HINTING=0` to fall back to
+  `stb_truetype`, or `TJ_FONT_GAMMA=1.0` to disable alpha gamma correction.
 - **HDD game-data aliases (`runtime/ppu/ppu_fs.cpp`)**: `PS3_HDD_GAME_ALIASES` lists extra
   title ids that resolve to `PS3_HDD_GAME_ROOT` — the Asia disc (`BCAS20233`) checks its HDD
   game-data directory under `NPHA80203`, and the port sets `NPHA80203,BCAS20233` so the disc

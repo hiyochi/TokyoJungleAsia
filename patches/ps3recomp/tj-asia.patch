@@ -1,14 +1,432 @@
 diff --git a/libs/font/cellFont.c b/libs/font/cellFont.c
-index 6037dda7..99610a2b 100644
+index 6037dda..40511b6 100644
 --- a/libs/font/cellFont.c
 +++ b/libs/font/cellFont.c
-@@ -112,27 +112,143 @@ static float font_get_stb_scale_x(FontSlot* slot)
+@@ -13,6 +13,7 @@
+ #include <math.h>
+ #if defined(_WIN32)
+ #include <windows.h>
++#pragma comment(lib, "gdi32.lib")
+ #endif
+ 
+ /* Try to include stb_truetype */
+@@ -33,6 +34,16 @@
+  * Internal state
+  * -----------------------------------------------------------------------*/
+ 
++#if defined(_WIN32)
++typedef struct {
++    int     ready;          /* 1: GDI face resolved and verified */
++    int     upem;           /* head.unitsPerEm */
++    int     asc, desc, gap; /* stbtt vertical metrics */
++    int     weight_class;   /* OS/2.usWeightClass (default 400) */
++    wchar_t family[LF_FACESIZE];
++} GdiFontFace;
++#endif
++
+ typedef struct {
+     int     in_use;
+     u32     type;
+@@ -52,6 +63,9 @@ typedef struct {
+     stbtt_fontinfo stb_info;
+     int     stb_valid;
+ #endif
++#if defined(_WIN32)
++    GdiFontFace gdi_face;
++#endif
+ } FontSlot;
+ 
+ typedef struct {
+@@ -98,7 +112,11 @@ static FontSlot* font_get_slot(CellFont* font)
+ static float font_get_stb_scale_y(FontSlot* slot)
+ {
+     if (!slot->stb_valid) return 0.0f;
+-    return stbtt_ScaleForPixelHeight(&slot->stb_info, slot->scale_y);
++    /* PS3 cellFontSetScalePixel / FreeType FT_Set_Pixel_Sizes specify EM height,
++     * not (ascent - descent). CJK faces like msjh.ttc have (ascent - descent)
++     * ~1.33x larger than unitsPerEm, so ScaleForPixelHeight shrunk glyphs by ~25%
++     * (e.g. 16 px -> 11 px), forcing the game to bilinearly upscale them. */
++    return stbtt_ScaleForMappingEmToPixels(&slot->stb_info, slot->scale_y);
+ }
+ 
+ static float font_get_stb_scale_x(FontSlot* slot)
+@@ -108,31 +126,519 @@ static float font_get_stb_scale_x(FontSlot* slot)
+     return scale_y * slot->scale_x / slot->scale_y;
+ }
+ 
++#if defined(_WIN32) && FONT_HAS_STB
++/* ---------------------------------------------------------------------------
++ * Windows GDI hinted grayscale glyph rasterizer
++ *
++ * stb_truetype lacks TrueType bytecode hinting, which makes thin CJK strokes
++ * (e.g. Microsoft JhengHei Regular at 14-22 px) split across pixel boundaries
++ * and look dim and blurry. Rasterizing the same glyph index through GDI's
++ * TrueType hinter (GGO_GRAY8_BITMAP | GGO_GLYPH_INDEX) keeps stems aligned
++ * to the pixel grid with zero extra dependencies. Falls back to stb_truetype
++ * whenever GDI cannot match the face or rasterize a glyph.
++ * -----------------------------------------------------------------------*/
++
++#define TJ_GDI_CACHE_SIZE 8
++
++typedef struct {
++    int     valid;
++    int     lf_height;
++    int     lf_weight;
++    wchar_t family[LF_FACESIZE];
++    HFONT   hfont;
++} GdiFontCacheEntry;
++
++static INIT_ONCE          s_gdi_init_once = INIT_ONCE_STATIC_INIT;
++static CRITICAL_SECTION   s_gdi_cs;
++static HDC                s_gdi_dc = NULL;
++static GdiFontCacheEntry  s_gdi_cache[TJ_GDI_CACHE_SIZE];
++static int                s_gdi_hinting_enabled = -1;
++static u8                 s_gdi_alpha_lut[65];
++static int                s_gdi_lut_ready = 0;
++
++static void gdi_ensure_alpha_lut(void)
++{
++    if (s_gdi_lut_ready) return;
++    /* Tokyo Jungle blends premultiplied white glyphs into its RGBA atlas and
++     * then draws the atlas with SRC_ALPHA/INV_SRC_ALPHA, yielding alpha^2.
++     * Gamma 0.50 (sqrt) cancels that darkening and restores linear coverage. */
++    float gamma = 0.50f;
++    const char* env = getenv("TJ_FONT_GAMMA");
++    if (env && *env) {
++        char* end = NULL;
++        float v = (float)strtod(env, &end);
++        if (end != env && v >= 0.1f && v <= 4.0f) gamma = v;
++    }
++    s_gdi_alpha_lut[0] = 0;
++    for (int g = 1; g < 64; ++g) {
++        float a = powf((float)g / 64.0f, gamma);
++        int q = (int)(a * 255.0f + 0.5f);
++        s_gdi_alpha_lut[g] = (u8)(q < 0 ? 0 : q > 255 ? 255 : q);
++    }
++    s_gdi_alpha_lut[64] = 255;
++    s_gdi_lut_ready = 1;
++}
++
++static BOOL CALLBACK gdi_init_cs_cb(PINIT_ONCE once, PVOID param, PVOID* ctx)
++{
++    (void)once; (void)param; (void)ctx;
++    InitializeCriticalSection(&s_gdi_cs);
++    return TRUE;
++}
++
++static int gdi_hinting_enabled(void)
++{
++    if (s_gdi_hinting_enabled < 0) {
++        const char* env = getenv("TJ_FONT_HINTING");
++        s_gdi_hinting_enabled = !(env && env[0] == '0' && env[1] == '\0');
++    }
++    return s_gdi_hinting_enabled;
++}
++
++static void gdi_font_shutdown(void)
++{
++    InitOnceExecuteOnce(&s_gdi_init_once, gdi_init_cs_cb, NULL, NULL);
++    EnterCriticalSection(&s_gdi_cs);
++    if (s_gdi_dc) {
++        DeleteDC(s_gdi_dc);
++        s_gdi_dc = NULL;
++    }
++    for (int i = 0; i < TJ_GDI_CACHE_SIZE; ++i) {
++        if (s_gdi_cache[i].hfont) DeleteObject(s_gdi_cache[i].hfont);
++        memset(&s_gdi_cache[i], 0, sizeof(s_gdi_cache[i]));
++    }
++    LeaveCriticalSection(&s_gdi_cs);
++}
++
++static void gdi_extract_family_w(stbtt_fontinfo* info, wchar_t* out, int cap)
++{
++    static const int langs[] = { 0x0409, 0x0404, 0x0804, 0x0412, 0x0411 };
++    out[0] = 0;
++    for (size_t k = 0; k < sizeof(langs) / sizeof(langs[0]); ++k) {
++        int len = 0;
++        const char* s = stbtt_GetFontNameString(info, &len, 3, 1, langs[k], 1);
++        if (s && len >= 2) {
++            int n = len / 2;
++            if (n >= cap) n = cap - 1;
++            for (int i = 0; i < n; ++i) {
++                unsigned char hi = (unsigned char)s[2 * i];
++                unsigned char lo = (unsigned char)s[2 * i + 1];
++                out[i] = (wchar_t)((hi << 8) | lo);
++            }
++            out[n] = 0;
++            return;
++        }
++    }
++}
++
++static int gdi_read_be16(const u8* p)
++{
++    return ((int)p[0] << 8) | (int)p[1];
++}
++
++static void gdi_face_init(GdiFontFace* face, stbtt_fontinfo* info, const char* path_a)
++{
++    memset(face, 0, sizeof(*face));
++    face->weight_class = FW_NORMAL;
++    if (!info || !info->data) return;
++
++    wchar_t fam[LF_FACESIZE];
++    gdi_extract_family_w(info, fam, LF_FACESIZE);
++    if (!fam[0]) return;
++
++    int head = (int)stbtt__find_table(info->data, (stbtt_uint32)info->fontstart, "head");
++    if (head <= 0) return;
++    int upem = gdi_read_be16(info->data + head + 18);
++    if (upem <= 0) return;
++
++    int os2 = (int)stbtt__find_table(info->data, (stbtt_uint32)info->fontstart, "OS/2");
++    int weight = FW_NORMAL;
++    if (os2 > 0) {
++        int w = gdi_read_be16(info->data + os2 + 4);
++        if (w >= 100 && w <= 900) weight = w;
++    }
++
++    if (path_a && *path_a) {
++        wchar_t wpath[MAX_PATH];
++        if (MultiByteToWideChar(CP_ACP, 0, path_a, -1, wpath, MAX_PATH) > 0)
++            AddFontResourceExW(wpath, FR_PRIVATE, NULL);
++    }
++
++    int asc = 0, desc = 0, gap = 0;
++    stbtt_GetFontVMetrics(info, &asc, &desc, &gap);
++    if (asc - desc <= 0) return;
++
++    /* Verify GDI actually selects this family name rather than substituting. */
++    InitOnceExecuteOnce(&s_gdi_init_once, gdi_init_cs_cb, NULL, NULL);
++    EnterCriticalSection(&s_gdi_cs);
++    if (!s_gdi_dc) s_gdi_dc = CreateCompatibleDC(NULL);
++    int matched = 0;
++    if (s_gdi_dc) {
++        HFONT hf = CreateFontW(-16, 0, 0, 0, weight, FALSE, FALSE, FALSE,
++                               DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
++                               ANTIALIASED_QUALITY, DEFAULT_PITCH, fam);
++        if (hf) {
++            HGDIOBJ old = SelectObject(s_gdi_dc, hf);
++            wchar_t got[LF_FACESIZE];
++            got[0] = 0;
++            if (GetTextFaceW(s_gdi_dc, LF_FACESIZE, got) > 0 && _wcsicmp(got, fam) == 0)
++                matched = 1;
++            SelectObject(s_gdi_dc, old);
++            DeleteObject(hf);
++        }
++    }
++    LeaveCriticalSection(&s_gdi_cs);
++
++    if (!matched) return;
++    wcsncpy(face->family, fam, LF_FACESIZE - 1);
++    face->family[LF_FACESIZE - 1] = 0;
++    face->upem = upem;
++    face->asc = asc;
++    face->desc = desc;
++    face->gap = gap;
++    face->weight_class = weight;
++    face->ready = 1;
++}
++
++static FIXED gdi_float_to_fixed(float v)
++{
++    if (v > 32767.0f) v = 32767.0f;
++    if (v < -32768.0f) v = -32768.0f;
++    long raw = (long)(v * 65536.0f + (v >= 0.0f ? 0.5f : -0.5f));
++    FIXED fx;
++    fx.fract = (WORD)(raw & 0xFFFF);
++    fx.value = (SHORT)(raw >> 16);
++    return fx;
++}
++
++static int gdi_compute_lf_height(const GdiFontFace* face, float scale_y)
++{
++    (void)face;
++    int h = -(int)(scale_y + 0.5f);
++    return h == 0 ? -1 : h;
++}
++
++static int gdi_effective_weight(const GdiFontFace* face, float effect_weight)
++{
++    int w = face->weight_class;
++    if (effect_weight > 1.0f) {
++        /* PS3 cellFontSetEffectWeight passes 1.0f for normal, 1.5f for UI bold. */
++        w += (int)((effect_weight - 1.0f) * 600.0f + 0.5f);
++    }
++    if (w < 100) w = 100;
++    if (w > 900) w = 900;
++    return w;
++}
++
++static HFONT gdi_get_cached_font_locked(const GdiFontFace* face, int lf_height, int lf_weight)
++{
++    for (int i = 0; i < TJ_GDI_CACHE_SIZE; ++i) {
++        if (s_gdi_cache[i].valid &&
++            s_gdi_cache[i].lf_height == lf_height &&
++            s_gdi_cache[i].lf_weight == lf_weight &&
++            wcscmp(s_gdi_cache[i].family, face->family) == 0)
++            return s_gdi_cache[i].hfont;
++    }
++    int slot_idx = 0;
++    for (int i = 0; i < TJ_GDI_CACHE_SIZE; ++i) {
++        if (!s_gdi_cache[i].valid) { slot_idx = i; break; }
++    }
++    if (s_gdi_cache[slot_idx].hfont) {
++        DeleteObject(s_gdi_cache[slot_idx].hfont);
++        s_gdi_cache[slot_idx].hfont = NULL;
++        s_gdi_cache[slot_idx].valid = 0;
++    }
++    HFONT hf = CreateFontW(lf_height, 0, 0, 0, lf_weight, FALSE, FALSE, FALSE,
++                           DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
++                           ANTIALIASED_QUALITY, DEFAULT_PITCH, face->family);
++    if (!hf) return NULL;
++    s_gdi_cache[slot_idx].valid = 1;
++    s_gdi_cache[slot_idx].lf_height = lf_height;
++    s_gdi_cache[slot_idx].lf_weight = lf_weight;
++    wcsncpy(s_gdi_cache[slot_idx].family, face->family, LF_FACESIZE - 1);
++    s_gdi_cache[slot_idx].family[LF_FACESIZE - 1] = 0;
++    s_gdi_cache[slot_idx].hfont = hf;
++    return hf;
++}
++
++static int gdi_get_glyph_metrics(const GdiFontFace* face, float scale_x, float scale_y,
++                                 float effect_weight, u32 code, int glyph,
++                                 CellFontGlyphMetrics* metrics)
++{
++    if (!gdi_hinting_enabled() || !face->ready || glyph <= 0 ||
++        scale_y < 1.0f || scale_y > 512.0f)
++        return 0;
++    int lf_h = gdi_compute_lf_height(face, scale_y);
++    int lf_w = gdi_effective_weight(face, effect_weight);
++    /* Different weights of the same family (e.g. msjh.ttc vs msjhbd.ttc) can
++     * have different glyph-ID tables, so look up BMP characters by Unicode
++     * code point instead of GGO_GLYPH_INDEX. */
++    const int use_index = (code > 0xFFFFu);
++    if (use_index && lf_w != face->weight_class) return 0;
++    const UINT char_or_glyph = use_index ? (UINT)glyph : (UINT)code;
++    const UINT format = GGO_METRICS | (use_index ? GGO_GLYPH_INDEX : 0u);
++    float ratio_x = (scale_y > 0.0f) ? (scale_x / scale_y) : 1.0f;
++    MAT2 mat = { {0, 1}, {0, 0}, {0, 0}, {0, 1} };
++    mat.eM11 = gdi_float_to_fixed(ratio_x);
++
++    InitOnceExecuteOnce(&s_gdi_init_once, gdi_init_cs_cb, NULL, NULL);
++    EnterCriticalSection(&s_gdi_cs);
++    if (!s_gdi_dc) s_gdi_dc = CreateCompatibleDC(NULL);
++    HFONT hf = s_gdi_dc ? gdi_get_cached_font_locked(face, lf_h, lf_w) : NULL;
++    int ok = 0;
++    GLYPHMETRICS gm;
++    memset(&gm, 0, sizeof(gm));
++    if (hf) {
++        HGDIOBJ old = SelectObject(s_gdi_dc, hf);
++        DWORD rc = GetGlyphOutlineW(s_gdi_dc, char_or_glyph, format,
++                                    &gm, 0, NULL, &mat);
++        SelectObject(s_gdi_dc, old);
++        ok = (rc != GDI_ERROR);
++    }
++    LeaveCriticalSection(&s_gdi_cs);
++    if (!ok) return 0;
++
++    metrics->width       = (float)gm.gmBlackBoxX;
++    metrics->height      = (float)gm.gmBlackBoxY;
++    metrics->h_bearing_x = (float)gm.gmptGlyphOrigin.x;
++    metrics->h_bearing_y = (float)gm.gmptGlyphOrigin.y;
++    metrics->h_advance   = (float)gm.gmCellIncX;
++    metrics->v_advance   = metrics->height;
++    return 1;
++}
++
++static int gdi_render_glyph(const GdiFontFace* face, float scale_x, float scale_y,
++                            float effect_weight, u32 code, int glyph, u8** bitmap_out,
++                            int* bw_out, int* bh_out, int* bx_out, int* by_top_out)
++{
++    *bitmap_out = NULL;
++    *bw_out = *bh_out = *bx_out = *by_top_out = 0;
++    if (!gdi_hinting_enabled() || !face->ready || glyph <= 0 ||
++        scale_y < 1.0f || scale_y > 512.0f)
++        return 0;
++
++    int lf_h = gdi_compute_lf_height(face, scale_y);
++    int lf_w = gdi_effective_weight(face, effect_weight);
++    const int use_index = (code > 0xFFFFu);
++    if (use_index && lf_w != face->weight_class) return 0;
++    const UINT char_or_glyph = use_index ? (UINT)glyph : (UINT)code;
++    const UINT format = GGO_GRAY8_BITMAP | (use_index ? GGO_GLYPH_INDEX : 0u);
++    float ratio_x = (scale_y > 0.0f) ? (scale_x / scale_y) : 1.0f;
++    MAT2 mat = { {0, 1}, {0, 0}, {0, 0}, {0, 1} };
++    mat.eM11 = gdi_float_to_fixed(ratio_x);
++
++    InitOnceExecuteOnce(&s_gdi_init_once, gdi_init_cs_cb, NULL, NULL);
++    EnterCriticalSection(&s_gdi_cs);
++    if (!s_gdi_dc) s_gdi_dc = CreateCompatibleDC(NULL);
++    HFONT hf = s_gdi_dc ? gdi_get_cached_font_locked(face, lf_h, lf_w) : NULL;
++    if (!hf) {
++        LeaveCriticalSection(&s_gdi_cs);
++        return 0;
++    }
++
++    HGDIOBJ old = SelectObject(s_gdi_dc, hf);
++    GLYPHMETRICS gm;
++    memset(&gm, 0, sizeof(gm));
++    DWORD sz = GetGlyphOutlineW(s_gdi_dc, char_or_glyph, format,
++                                &gm, 0, NULL, &mat);
++    if (sz == GDI_ERROR) {
++        SelectObject(s_gdi_dc, old);
++        LeaveCriticalSection(&s_gdi_cs);
++        return 0;
++    }
++    if (sz == 0 || gm.gmBlackBoxX == 0 || gm.gmBlackBoxY == 0) {
++        SelectObject(s_gdi_dc, old);
++        LeaveCriticalSection(&s_gdi_cs);
++        return 1; /* valid empty glyph (e.g. space) */
++    }
++    u8* raw = (u8*)malloc((size_t)sz);
++    if (!raw) {
++        SelectObject(s_gdi_dc, old);
++        LeaveCriticalSection(&s_gdi_cs);
++        return 0;
++    }
++    DWORD got = GetGlyphOutlineW(s_gdi_dc, char_or_glyph, format,
++                                 &gm, sz, raw, &mat);
++    SelectObject(s_gdi_dc, old);
++    gdi_ensure_alpha_lut();
++    LeaveCriticalSection(&s_gdi_cs);
++    if (got == GDI_ERROR) {
++        free(raw);
++        return 0;
++    }
++
++    int bw = (int)gm.gmBlackBoxX;
++    int bh = (int)gm.gmBlackBoxY;
++    int pitch = (bw + 3) & ~3;
++    u8* alpha = (u8*)malloc((size_t)bw * (size_t)bh);
++    if (!alpha) {
++        free(raw);
++        return 0;
++    }
++    for (int r = 0; r < bh; ++r) {
++        for (int c = 0; c < bw; ++c) {
++            unsigned int g = raw[r * pitch + c]; /* 0..64 */
++            alpha[r * bw + c] = s_gdi_alpha_lut[g >= 64u ? 64u : g];
++        }
++    }
++    free(raw);
++
++    *bitmap_out = alpha;
++    *bw_out = bw;
++    *bh_out = bh;
++    *bx_out = gm.gmptGlyphOrigin.x;
++    *by_top_out = -gm.gmptGlyphOrigin.y;
++    return 1;
++}
++#endif
++
+ /* cellFont fontsets name PS3 system faces, which are not present in the game
   * VFS.  Use one known, local Windows face as the deterministic replacement so
   * the existing glyph/metrics path remains real rather than returning empty
   * images. */
 +#if defined(_WIN32)
 +static int font_open_face_file(const char* font_name, stbtt_fontinfo* info_out,
-+                               u8** data_out, u32* size_out)
++                               u8** data_out, u32* size_out, GdiFontFace* gdi_out)
 +{
 +    char path[MAX_PATH];
 +    path[0] = 0;
@@ -38,6 +456,9 @@ index 6037dda7..99610a2b 100644
 +    }
 +    if (data_out) *data_out = data;   /* caller keeps buffer alive for stbtt_fontinfo */
 +    if (size_out) *size_out = (u32)size;
++#if FONT_HAS_STB
++    if (gdi_out) gdi_face_init(gdi_out, info_out, path);
++#endif
 +    printf("[cellFont] loaded face: %s\n", path);
 +    return 1;
 +}
@@ -49,6 +470,9 @@ index 6037dda7..99610a2b 100644
 +static stbtt_fontinfo s_hangul_info;
 +static u8* s_hangul_font_data = NULL;
 +static int s_hangul_state = 0; /* 0: untried, 1: ready, -1: unavailable */
++#if defined(_WIN32)
++static GdiFontFace s_hangul_gdi_face;
++#endif
 +
 +static void font_ensure_hangul_face(void)
 +{
@@ -56,13 +480,13 @@ index 6037dda7..99610a2b 100644
 +    s_hangul_state = -1;
 +#if defined(_WIN32)
 +    const char* env_face = getenv("TJ_FONT_HANGUL_FILE");
-+    if (env_face && *env_face && font_open_face_file(env_face, &s_hangul_info, &s_hangul_font_data, NULL)) {
++    if (env_face && *env_face && font_open_face_file(env_face, &s_hangul_info, &s_hangul_font_data, NULL, &s_hangul_gdi_face)) {
 +        s_hangul_state = 1;
 +        return;
 +    }
 +    const char* faces[] = { "malgun.ttf", "gulim.ttc" };
 +    for (size_t i = 0; i < sizeof faces / sizeof faces[0]; ++i)
-+        if (font_open_face_file(faces[i], &s_hangul_info, &s_hangul_font_data, NULL)) {
++        if (font_open_face_file(faces[i], &s_hangul_info, &s_hangul_font_data, NULL, &s_hangul_gdi_face)) {
 +            s_hangul_state = 1;
 +            return;
 +        }
@@ -128,7 +552,7 @@ index 6037dda7..99610a2b 100644
 +        stbtt_fontinfo tmp_info;
 +        u8* tmp_data = NULL;
 +        u32 tmp_size = 0;
-+        if (font_open_face_file(env_font, &tmp_info, &tmp_data, &tmp_size)) {
++        if (font_open_face_file(env_font, &tmp_info, &tmp_data, &tmp_size, &slot->gdi_face)) {
 +            slot->font_data = tmp_data;
 +            slot->font_data_size = tmp_size;
 +            slot->font_data_owned = 1;
@@ -155,7 +579,40 @@ index 6037dda7..99610a2b 100644
      if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
      long size = ftell(f);
      if (size <= 0 || (unsigned long)size > UINT32_MAX ||
-@@ -502,20 +618,25 @@ s32 cellFontGetRenderCharGlyphMetrics(CellFont* font, u32 code,
+@@ -154,6 +660,12 @@ static int font_open_system_fallback(FontSlot* slot)
+     slot->font_data_size = (u32)size;
+     slot->font_data_owned = 1;
+     slot->stb_valid = 1;
++#if defined(_WIN32)
++    gdi_face_init(&slot->gdi_face, &slot->stb_info, path);
++    if (slot->gdi_face.ready && gdi_hinting_enabled())
++        printf("[cellFont] GDI hinted rasterizer ready for '%ls' (upem=%d, weight=%d)\n",
++               slot->gdi_face.family, slot->gdi_face.upem, slot->gdi_face.weight_class);
++#endif
+     return 1;
+ }
+ #endif
+@@ -190,6 +702,9 @@ s32 cellFontEnd(void)
+             cellFontCloseFont(&font);
+         }
+     }
++#if defined(_WIN32) && FONT_HAS_STB
++    gdi_font_shutdown();
++#endif
+ 
+     s_font_initialized = 0;
+     return CELL_OK;
+@@ -234,6 +749,9 @@ s32 cellFontOpenFontFile(CellFont* font, const char* fontPath, u32 subNum, s32 u
+     if (stbtt_InitFont(&slot->stb_info, slot->font_data,
+                        stbtt_GetFontOffsetForIndex(slot->font_data, 0))) {
+         slot->stb_valid = 1;
++#if defined(_WIN32)
++        gdi_face_init(&slot->gdi_face, &slot->stb_info, fontPath);
++#endif
+     } else {
+         printf("[cellFont] stbtt_InitFont failed for: %s\n", fontPath);
+         slot->stb_valid = 0;
+@@ -502,20 +1020,32 @@ s32 cellFontGetRenderCharGlyphMetrics(CellFont* font, u32 code,
  
  #if FONT_HAS_STB
      if (slot->stb_valid) {
@@ -170,9 +627,16 @@ index 6037dda7..99610a2b 100644
              metrics->h_advance = slot->scale_x * 0.5f;
              return CELL_OK;
          }
++#if defined(_WIN32)
++        const GdiFontFace* gdi_face = (glyph_face == &slot->stb_info)
++                                    ? &slot->gdi_face : &s_hangul_gdi_face;
++        if (gdi_get_glyph_metrics(gdi_face, slot->scale_x, slot->scale_y,
++                                  slot->effect_weight, code, glyph, metrics))
++            return CELL_OK;
++#endif
 +        float scale_y = (glyph_face == &slot->stb_info)
 +                      ? font_get_stb_scale_y(slot)
-+                      : stbtt_ScaleForPixelHeight(glyph_face, slot->scale_y);
++                      : stbtt_ScaleForMappingEmToPixels(glyph_face, slot->scale_y);
 +        float scale_x = (glyph_face == &slot->stb_info)
 +                      ? font_get_stb_scale_x(slot)
 +                      : (scale_y * (slot->scale_y > 0.0f ? slot->scale_x / slot->scale_y : 1.0f));
@@ -187,7 +651,7 @@ index 6037dda7..99610a2b 100644
                                 &x0, &y0, &x1, &y1);
  
          metrics->width      = (float)(x1 - x0);
-@@ -603,20 +724,26 @@ s32 cellFontRenderCharGlyphImage(CellFont* font, u32 code,
+@@ -603,20 +1133,40 @@ s32 cellFontRenderCharGlyphImage(CellFont* font, u32 code,
  
  #if FONT_HAS_STB
      if (slot->stb_valid && surface && surface->buffer) {
@@ -195,22 +659,40 @@ index 6037dda7..99610a2b 100644
 -        float scale_y = font_get_stb_scale_y(slot);
 -        int glyph = stbtt_FindGlyphIndex(&slot->stb_info, (int)code);
 -        if (glyph == 0) goto done;
+-
+-        int bw, bh, bx, by;
+-        u8* bitmap = stbtt_GetGlyphBitmap(&slot->stb_info, scale_x, scale_y,
+-                                           glyph, &bw, &bh, &bx, &by);
+-        if (!bitmap) goto done;
 +        stbtt_fontinfo* glyph_face = NULL;
 +        int glyph = 0;
 +        if (!font_pick_glyph(slot, (int)code, &glyph_face, &glyph)) goto done;
 +
 +        float scale_y = (glyph_face == &slot->stb_info)
 +                      ? font_get_stb_scale_y(slot)
-+                      : stbtt_ScaleForPixelHeight(glyph_face, slot->scale_y);
++                      : stbtt_ScaleForMappingEmToPixels(glyph_face, slot->scale_y);
 +        float scale_x = (glyph_face == &slot->stb_info)
 +                      ? font_get_stb_scale_x(slot)
 +                      : (scale_y * (slot->scale_y > 0.0f ? slot->scale_x / slot->scale_y : 1.0f));
- 
-         int bw, bh, bx, by;
--        u8* bitmap = stbtt_GetGlyphBitmap(&slot->stb_info, scale_x, scale_y,
-+        u8* bitmap = stbtt_GetGlyphBitmap(glyph_face, scale_x, scale_y,
-                                            glyph, &bw, &bh, &bx, &by);
-         if (!bitmap) goto done;
++
++        int bw = 0, bh = 0, bx = 0, by = 0;
++        u8* bitmap = NULL;
++        int used_gdi = 0;
++#if defined(_WIN32)
++        const GdiFontFace* gdi_face = (glyph_face == &slot->stb_info)
++                                    ? &slot->gdi_face : &s_hangul_gdi_face;
++        if (gdi_render_glyph(gdi_face, slot->scale_x, slot->scale_y,
++                             slot->effect_weight, code, glyph,
++                             &bitmap, &bw, &bh, &bx, &by)) {
++            used_gdi = 1;
++            if (!bitmap) goto done;
++        }
++#endif
++        if (!used_gdi) {
++            bitmap = stbtt_GetGlyphBitmap(glyph_face, scale_x, scale_y,
++                                          glyph, &bw, &bh, &bx, &by);
++            if (!bitmap) goto done;
++        }
  
          /* CellFont coordinates are relative to the line's top, not its
           * baseline. Use the same ascent as GetHorizontalLayout. */
@@ -220,6 +702,16 @@ index 6037dda7..99610a2b 100644
          int dx = (int)x + bx;
          int dy = (int)y + (int)(ascent * scale_y) + by;
  
+@@ -648,7 +1198,8 @@ s32 cellFontRenderCharGlyphImage(CellFont* font, u32 code,
+             image->x = dx;
+             image->y = dy;
+         } else {
+-            stbtt_FreeBitmap(bitmap, NULL);
++            if (used_gdi) free(bitmap);
++            else stbtt_FreeBitmap(bitmap, NULL);
+         }
+ 
+         return CELL_OK;
 diff --git a/libs/system/cellGame.c b/libs/system/cellGame.c
 index c55953fc..9343bb77 100644
 --- a/libs/system/cellGame.c

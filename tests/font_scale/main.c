@@ -93,6 +93,35 @@ int main(void)
         cellFontRenderCharGlyphImage(&instance, 'A', &color_surface, 0.0f, 0.0f,
                                      &metrics, &image) != CELL_OK || !image.buffer)
         return 31; /* closing the parent must not destroy the shared face */
+#if defined(_WIN32)
+    /* Regression: switching effect_weight from 1.0 (Regular) to 1.5 (Bold)
+     * across separate TTF/TTC faces (e.g. msjh.ttc vs msjhbd.ttc) must keep
+     * rendering the same BMP character (no GGO_GLYPH_INDEX mismatch). */
+    {
+        unsigned char reg_buf[64 * 64], bold_buf[64 * 64];
+        CellFontRenderSurface reg_s = {reg_buf, 64, 1, 64, 64};
+        CellFontRenderSurface bold_s = {bold_buf, 64, 1, 64, 64};
+        memset(reg_buf, 0, sizeof(reg_buf));
+        memset(bold_buf, 0, sizeof(bold_buf));
+        if (cellFontSetScalePixel(&instance, 16.0f, 16.0f) != CELL_OK) return 32;
+        if (cellFontSetEffectWeight(&instance, 1.0f) != CELL_OK) return 33;
+        if (cellFontRenderCharGlyphImage(&instance, 0x672Cu, &reg_s, 4.0f, 4.0f,
+                                         &metrics, NULL) != CELL_OK) return 34;
+        if (cellFontSetEffectWeight(&instance, 1.5f) != CELL_OK) return 35;
+        if (cellFontRenderCharGlyphImage(&instance, 0x672Cu, &bold_s, 4.0f, 4.0f,
+                                         &metrics, NULL) != CELL_OK) return 36;
+        unsigned reg_on = 0, bold_on = 0, both_on = 0;
+        for (unsigned i = 0; i < sizeof(reg_buf); ++i) {
+            int r = reg_buf[i] >= 64, b = bold_buf[i] >= 64;
+            reg_on += r; bold_on += b; both_on += (r && b);
+        }
+        if (reg_on == 0 || bold_on == 0 || both_on * 2 < reg_on) {
+            fprintf(stderr, "FAIL: weight 1.0/1.5 glyph mismatch for U+672C (reg=%u bold=%u both=%u)\n",
+                    reg_on, bold_on, both_on);
+            return 37;
+        }
+    }
+#endif
     if (cellFontOpenFontset(0, NULL, &font) !=
         (int32_t)CELL_FONT_ERROR_INVALID_PARAMETER) return 23;
     if (cellFontEnd() != CELL_OK) return 19;
