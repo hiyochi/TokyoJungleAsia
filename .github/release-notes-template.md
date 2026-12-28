@@ -1,36 +1,45 @@
 # Tokyo Jungle Recomp __VERSION__（亚洲版支持 Fork）
 
-本版本来自 Fork **hiyochi/TokyoJungleAsia**（基线：上游 TokyoJungleRecomp + ps3recomp），新增 PS3 亚洲版《东京丛林》静态重编译支持，并从 `dysasm/ps3recomp-ce` 移植了 HLE 差分追踪、7.1 声道下混/限幅和 GCM 时钟修复。
+本版本来自 Fork **hiyochi/TokyoJungleAsia**（基线：上游 `sumeriangod/TokyoJungleRecomp` + `ps3recomp`，当前共 **22 个补丁**），在保留美版（`NPUA80523`）与欧版（`NPEA00275`）支持的基础上，新增亚洲版支持、画质与超宽屏增强、原生启动器升级、Recomp Achievements 接入以及 `ps3recomp-ce` 独立修复。
+
+## 相比上游的主要变更
+
+- **亚洲版 v1.00 完整支持（`NPHA80203` PSN / `BCAS20233` 光盘）**：免 `.rap` 授权文件、无 `tj.edat`、免 HDD 安装直接读取、`BCAS20233-AUTO-` 原子存档、原生 `○` 确认（键盘 `F`，可用 `enter_button=1` 切回 `×`）。
+- **中日韩字体与渲染质量修复**：繁中（`lang/CH`）与韩文（`lang/KO`）优先微软正黑 + `malgun.ttf` 伴侣补字，无缺字方块；新增 Windows GDI TrueType Hinting、EM 高度缩放、字重映射与 Alpha Gamma 校正（`TJ_FONT_HINTING` / `TJ_FONT_GAMMA`）。
+- **输出分辨率解耦与超宽屏（含实验性 Hor+）**：支持独立设置目标输出分辨率（显示器原生、720p/900p/1080p/1440p/4K 与 21:9 预设）及 Catmull-Rom 双三次 / **AMD FSR 1**（EASU + RCAS）重采样；超宽屏默认保持 16:9 黑边（`fit`），可选开启实验性 Hor+ 视野扩展（SPU 几何剔除与顶点投影共用水平缩放）。
+- **可选高画质渲染增强（第 22 个补丁 `tj-hq-enhancements.patch`，默认关闭/中性）**：强制各向异性过滤（2×–16×）、Mipmap LOD Bias（含 `auto`）、`SMAA_PRESET_ULTRA`、独立 RCAS 锐化与色彩调校（`postfx_ps`；F1 新增 **额外锐化** / **色彩调校**）、阴影贴图放大（1×/2×/4×）、离屏 RT 安全放大（1×–3×）、10-bit 交换链（`R10G10B10A2_UNORM`，失败自动回退 `RGBA8`，已修复跨格式拷贝问题）以及运行时 DDS 纹理哈希导出 / 替换（DXT1/3/5、RGBA8、BGRA8、DX10 BC7）。
+- **启动器与游戏内菜单升级**：
+  - 支持直接选择或自动发现 `.iso` 光盘镜像（内置 `extract_iso.py` 自动解包到 `gamedata\`）。
+  - 启动器与游戏内 F1/F2 菜单支持**简体中文 / 英文双语**（简体中文 Windows 默认中文，`ui_lang=en` 可切回英文）。
+  - 主界面新增 **画质增强…** 弹窗（集中管理上述 10 项参数，支持方向键、恢复默认、取消回滚）。
+  - 内置实时日志查看器（自动刷新，取代外部记事本）；从启动器启动游戏时隐藏控制台窗口。
+  - 独立解压包支持检查更新与 SHA-256 校验一键自升级（RecompLauncher 托管安装自动交给 RecompLauncher 管理）。
+- **RecompLauncher 完整支持与成就系统（实验性）**：`recomplauncher.json` 支持 `.iso`、Redump 正版校验徽章、`keeps_copy` 重建并已暴露全部 10 项画质参数；接入 **Recomp Achievements**（原生 13 奖杯多语言上报）、**Rich Presence** 与**排行榜分数上报**（仅在 `RL_SESSION` / `RL_ACH_TEST` 下激活）。
+- **音频、GCM 与调试工具（移植自 `dysasm/ps3recomp-ce`）**：ITU-R 7.1 声道下混 + 1 ms 峰值限幅（消除大音量爆音）、WASAPI 打开失败清理重开、`cellGcmGetLastFlipTime` 微秒时钟单位修复、默认 GCM FIFO 字大小、`cellSail` 回调 `userParam` 回传修复，以及可选 HLE / 系统调用 JSONL 追踪与 RPCS3 差分对比工具（`tools/hle_trace/`）。
 
 ## 下载与使用（Windows 10/11 x64）
 
 1. 下载下方的 **`__ZIP_NAME__`** 并完整解压（不要直接在压缩软件里双击运行 exe）。
    zip 根目录直接是 `TokyoJungle.exe`、`source\`、`tools\`；比如把 zip 和 ISO 都放在 `E:\game\Tokyo Jungle`，可以解压到子目录 `app`（即 `E:\game\Tokyo Jungle\app\TokyoJungle.exe`）。
 2. 准备好**你自己正版持有**的游戏拷贝（v1.00，不含 1.01 更新），**支持直接给 `.iso` 镜像，无需手动解包**：
-   - **亚洲版**：PSN `NPHA80203` 或光盘 `BCAS20233`（`.iso` 镜像，或含 `PARAM.SFO` 和 `USRDIR\EBOOT.BIN` 的解包文件夹 / `PS3_GAME` 目录）。
-   - 亚洲版 `EBOOT.BIN` 为光盘 SELF，**不需要 `.rap` 授权文件**，也没有 `tj.edat`。
-   - 美版 PSN `NPUA80523` / 欧版 PSN `NPEA00275` v1.00 同样支持（需要对应 `.rap`）。
-3. 图形界面（推荐）：双击 **`TokyoJungle.exe`**。启动器会自动发现它旁边（`gamedata\` 内也算）或**上一级目录**里的 `.iso` 和解包目录并自动填好；也可以点 **Game ISO or folder** 在菜单里选 **Choose a game ISO (.iso)…** 或 **Choose an extracted game folder…**。确认亚版显示 `License: not required` 后点击 **Build the game**（构建时自动解 ISO 到 `gamedata\`，压缩包已内置 zig / Python / CMake / Ninja / FFmpeg 和打好补丁的源码，**无需 Visual Studio、Git 或 winget**）。
-4. 构建完成后点击 **Play**（或运行 `TokyoJungle.exe -play`）开始游戏。
+   - **亚洲版**：PSN `NPHA80203` 或光盘 `BCAS20233`（`.iso` 镜像，或含 `PARAM.SFO` 和 `USRDIR\EBOOT.BIN` 的解包文件夹 / `PS3_GAME` 目录）。无需 `.rap` 授权文件，无 `tj.edat`。
+   - **美版 / 欧版**：PSN `NPUA80523` / `NPEA00275` v1.00（需对应 `.rap`）。
+3. **图形界面（推荐）**：双击 **`TokyoJungle.exe`**，确认自动识别（或手动选择 `.iso` / 解包目录）后点击 **Build the game / 构建游戏**（内置 zig / Python / CMake / Ninja / FFmpeg 与打好补丁的源码，**无需 Visual Studio、Git 或 winget**）。
+4. 构建完成后点击 **Play / 开始游戏**（或运行 `TokyoJungle.exe -play`）。
 
-也可以跳过界面直接用 PowerShell 一条命令从 ISO 构建（注意 **必须带 `-Bundled`、`-Root` 指向解压后的 zip 根目录**）：
+也可以用 PowerShell 一条命令从 ISO 构建（**必须带 `-Bundled`、`-Root` 指向解压后的 zip 根目录**）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "E:\game\Tokyo Jungle\app\source\tokyojungle\scripts\tj_build_all.ps1" `
   -Root "E:\game\Tokyo Jungle\app" -Bundled -Iso "E:\game\Tokyo Jungle\你的亚版镜像.iso"
 ```
 
-**默认特点（亚版）**：繁体中文（`lang/CH`，可在设置里切换韩文 `lang/KO`）、微软正黑 + 韩文 Malgun 伴侣字体回退（无缺字方块）、原生 `○` 确认（键盘 `F`）、免 HDD 安装直接读取、`BCAS20233-AUTO-` 存档前缀。启动器窗口在简体中文版 Windows 上默认显示简体中文界面（可在 `launcher.ini` 的 `[launcher]` 段用 `ui_lang=en` 切回英文，与游戏内语言互不影响）。
+> 关于 RPCS3 解密：不传 `-Rpcs3` 时脚本只自动查找 `C:\Emulator\PS3\rpcs3.exe`、`%ProgramFiles%\RPCS3\rpcs3.exe` 和 `.build\rpcs3\rpcs3.exe`，找不到会自动从 GitHub 官方仓库下载便携 RPCS3 到解压目录的 `.build\rpcs3`（完全隔离，不碰你装在别处的模拟器）。也可加 `-Rpcs3 <rpcs3.exe路径>` 指定现有 RPCS3。详见压缩包内 `source\tokyojungle\README.zh-CN.md`。
 
-**内置检查更新与一键自升级（独立解压包）：** 包含此功能的启动器会在窗口显示时后台检查本仓库正式版 Release，发现新版本后点击绿色 **立即升级 / Update now** 即可按 `SHA256SUMS.txt` 校验并自升级（保留存档、设置、已解包游戏数据与玩家 ISO/.rap；升级后按提示重新构建游戏）。也可运行 `TokyoJungle.exe --check-update` 手动触发。`--prepare` 与 Git 源码目录不会自升级；通过 RecompLauncher 下载（或收录进其游戏库）的安装始终交给 RecompLauncher 的“更新”页/自动更新管理——即使绕过 RecompLauncher 直接双击 `TokyoJungle.exe`，也会通过其 `library.json` 等记录识别并完全跳过自升级与联网检查（不显示升级按钮，仅留一行只读提示）。更早版本的启动器需先手动解压本包覆盖一次以获得自升级能力。
+## 画质增强与超宽屏说明
 
-> 关于 RPCS3 解密：不传 `-Rpcs3` 时脚本只自动查找 `C:\Emulator\PS3\rpcs3.exe`、`%ProgramFiles%\RPCS3\rpcs3.exe` 和 `.build\rpcs3\rpcs3.exe`，找不到会自动从 GitHub 官方仓库下载便携 RPCS3 到解压目录的 `.build\rpcs3`（完全隔离，不碰你装在别处的模拟器）。命令行也可加 `-Rpcs3 <rpcs3.exe路径>` 指定现有的 RPCS3。详情见压缩包内 `source\tokyojungle\README.zh-CN.md`。
-
-## 超宽屏与 Hor+ 视野扩展
-
-超宽屏默认保持 16:9 画面比例，两侧留黑边。想看见左右两侧更多场景，可在启动器中选择宽于 16:9 的目标输出分辨率，勾选「Hor+ 视野扩展（实验性）」，再点击「开始游戏」保存。也可在 `launcher.ini` 的 `[video]` 段设置 `horplus=1`。
-
-Hor+ 默认关闭。开启后，垂直构图和 3D 物体比例保持不变。已在亚洲版生存模式教程中实测 3440×1440 和 5120×1440，确认开场镜头平移时，小狗越过原 16:9 边界后仍然可见。其他关卡尚未全面验证。部分 HUD 仍居中显示，预渲染动画可能拉伸。
+- **画质增强**：点击启动器主界面右侧的 **画质增强…**（`Quality…`）按钮按需开启，或直接编辑 `launcher.ini`。所有新增参数默认关闭/中性，不影响默认画质与性能；游戏内按 **F1** 可实时调节 **额外锐化** 与 **色彩调校**。
+- **超宽屏与 Hor+**：超宽屏默认保持 16:9 比例并两侧留黑边（`fit`）。选择宽于 16:9 的目标输出分辨率后，勾选「Hor+ 视野扩展（实验性）」并点击「开始游戏」保存（或设置 `[video] horplus=1`）即可扩大水平视野。部分 HUD 仍居中显示，预渲染动画可能拉伸。
 
 ## SHA-256
 
@@ -44,7 +53,10 @@ __SHA256__  __ZIP_NAME__
 
 ## 已知测试范围
 
-已在 Windows 11 上对 `BCAS20233` v1.00（含文件名标注为 `NPHA80203.iso` 的亚版重打包盘，内部同为 `BCAS20233` v1.00）完成实机验证：启动到标题、开场 CG 繁中字幕、`○` 确认进入 Survival、生存模式 3D 实机约 60 FPS、繁体中文与韩文任务文字渲染、首次存档原子写入及干净退出。长时间跨年生存局、剧情模式通关和 v1.01 更新版未做测试。
+- 已在 Windows 11 上对 `BCAS20233` v1.00（含文件名标注为 `NPHA80203.iso` 的亚版重打包盘）验证：启动到标题、开场 CG 繁中字幕、`○` 确认进入 Survival、生存模式 3D 实机约 60 FPS、繁中与韩文任务文字渲染、首次存档原子写入及干净退出。
+- 已在亚洲版生存模式教程验证 Hor+（3440×1440 与 5120×1440），开场镜头平移时小狗越过原 16:9 边界后仍可见；其他关卡尚未全面验证。
+- 已实机验证全套高画质增强组合（相对路径 `gamedata\NPHA80203`、`scale=2`、`output_res=monitor`、`aniso=16`、`lod_bias=auto`、`shadow_scale=2`、`backbuffer_10bit=1`、`smaa_ultra=1`、`post_sharp=25`、`color_grade=1`），稳定 60.00 FPS、无 D3D12 错误并干净退出；`offrt_scale=2` 与 `tex_dump` / `tex_replace` 实机交互及长时间生存局仍待进一步验证。
+- 剧情模式通关和 v1.01 更新版未做测试。
 
 ---
 
