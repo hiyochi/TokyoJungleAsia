@@ -87,6 +87,9 @@ enum { ID_RES_720 = 101, ID_RES_2K, ID_RES_4K, ID_WINDOWED, ID_FULLSCREEN, ID_LA
        ID_LOG_BACK, ID_LOG_TAB_BUILD, ID_LOG_TAB_STDOUT, ID_LOG_TAB_STDERR,
        ID_LOG_LATEST, ID_LOG_FOLDER, ID_LOG_EDIT, ID_LOG_INFO,
        ID_UPDATE,
+       ID_HQ,
+       ID_HQ_ANISO, ID_HQ_LOD, ID_HQ_SHADOW, ID_HQ_OFFRT, ID_HQ_SHARP, ID_HQ_GRADE,
+       ID_HQ_SMAA_ULTRA, ID_HQ_BB10, ID_HQ_TEX_REP, ID_HQ_TEX_DUMP, ID_HQ_RESET, ID_HQ_OK,
        ID_LAST };
 #define ID_TIMER_LOG 2
 #define ID_TIMER_UPD 3
@@ -101,6 +104,17 @@ typedef struct {
     int horplus;     /* saved preference, effective only on wider targets */
     wchar_t out_res[24]; /* post-render resample target: internal | monitor | "1920x1080" ([video] output_res) */
     int language;    /* PS3 system language (CELL_SYSUTIL_LANG_*), -1: not chosen yet */
+    /* Opt-in HQ enhancements (tj-hq-enhancements.patch). */
+    int aniso;           /* 0 (default), 2, 4, 8, 16 ([video] aniso) */
+    wchar_t lod_bias[16];/* "" (default), "auto", "-0.5", "-1.0" ([video] lod_bias) */
+    int shadow_scale;    /* 1, 2, 4 ([video] shadow_scale) */
+    int offrt_scale;     /* 1, 2, 3 ([video] offrt_scale) */
+    int smaa_ultra;      /* 0/1 ([game] smaa_ultra) */
+    int post_sharp;      /* 0, 25, 50, 75, 100 ([game] post_sharp) */
+    int color_grade;     /* 0 Off, 1 Vivid, 2 Crisp, 3 Custom ([game] color_grade) */
+    int backbuffer_10bit;/* 0/1 ([video] backbuffer_10bit) */
+    int tex_replace;     /* 0/1 ([video] tex_replace) */
+    int tex_dump;        /* 0/1 ([video] tex_dump) */
 } Settings;
 
 /* The game's language folders (USRDIR\data\lang\<code>, named after the text files inside:
@@ -354,10 +368,30 @@ static void load_settings(void) {
         if (!cur[0]) wcscpy(g_settings.out_res, L"monitor");
     }
     if (_wcsicmp(g_settings.out_res, L"monitor")) g_settings.fsr = 0;
+    /* Opt-in HQ enhancement settings. */
+    g_settings.aniso = GetPrivateProfileIntW(L"video", L"aniso", 0, g_ini);
+    if (g_settings.aniso != 2 && g_settings.aniso != 4 && g_settings.aniso != 8 && g_settings.aniso != 16)
+        g_settings.aniso = 0;
+    GetPrivateProfileStringW(L"video", L"lod_bias", L"", g_settings.lod_bias, 16, g_ini);
+    g_settings.shadow_scale = GetPrivateProfileIntW(L"video", L"shadow_scale", 1, g_ini);
+    if (g_settings.shadow_scale != 2 && g_settings.shadow_scale != 4) g_settings.shadow_scale = 1;
+    g_settings.offrt_scale = GetPrivateProfileIntW(L"video", L"offrt_scale", 1, g_ini);
+    if (g_settings.offrt_scale < 1 || g_settings.offrt_scale > 3) g_settings.offrt_scale = 1;
+    g_settings.smaa_ultra = GetPrivateProfileIntW(L"game", L"smaa_ultra", 0, g_ini) != 0;
+    g_settings.post_sharp = GetPrivateProfileIntW(L"game", L"post_sharp", 0, g_ini);
+    if (g_settings.post_sharp < 0) g_settings.post_sharp = 0;
+    if (g_settings.post_sharp > 100) g_settings.post_sharp = 100;
+    g_settings.post_sharp = ((g_settings.post_sharp + 12) / 25) * 25;
+    g_settings.color_grade = GetPrivateProfileIntW(L"game", L"color_grade", 0, g_ini);
+    if (g_settings.color_grade < 0 || g_settings.color_grade > 3) g_settings.color_grade = 0;
+    g_settings.backbuffer_10bit = GetPrivateProfileIntW(L"video", L"backbuffer_10bit", 0, g_ini) != 0;
+    g_settings.tex_replace = GetPrivateProfileIntW(L"video", L"tex_replace", 0, g_ini) != 0;
+    g_settings.tex_dump = GetPrivateProfileIntW(L"video", L"tex_dump", 0, g_ini) != 0;
 }
 
 static void save_settings(void) {
     const wchar_t* scales[] = { L"1", L"2", L"3" };
+    wchar_t num[16];
     WritePrivateProfileStringW(L"video", L"scale", scales[g_settings.scale - 1], g_ini);
     WritePrivateProfileStringW(L"video", L"resolution_2k", NULL, g_ini);  /* replaced by scale */
     WritePrivateProfileStringW(L"video", L"fullscreen", g_settings.fullscreen ? L"1" : L"0", g_ini);
@@ -367,6 +401,21 @@ static void save_settings(void) {
     WritePrivateProfileStringW(L"video", L"fsr", g_settings.fsr ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"video", L"horplus", g_settings.horplus ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"video", L"output_res", g_settings.out_res, g_ini);
+    swprintf(num, 16, L"%d", g_settings.aniso);
+    WritePrivateProfileStringW(L"video", L"aniso", num, g_ini);
+    WritePrivateProfileStringW(L"video", L"lod_bias", g_settings.lod_bias[0] ? g_settings.lod_bias : NULL, g_ini);
+    swprintf(num, 16, L"%d", g_settings.shadow_scale);
+    WritePrivateProfileStringW(L"video", L"shadow_scale", num, g_ini);
+    swprintf(num, 16, L"%d", g_settings.offrt_scale);
+    WritePrivateProfileStringW(L"video", L"offrt_scale", num, g_ini);
+    WritePrivateProfileStringW(L"game", L"smaa_ultra", g_settings.smaa_ultra ? L"1" : L"0", g_ini);
+    swprintf(num, 16, L"%d", g_settings.post_sharp);
+    WritePrivateProfileStringW(L"game", L"post_sharp", num, g_ini);
+    swprintf(num, 16, L"%d", g_settings.color_grade);
+    WritePrivateProfileStringW(L"game", L"color_grade", num, g_ini);
+    WritePrivateProfileStringW(L"video", L"backbuffer_10bit", g_settings.backbuffer_10bit ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"video", L"tex_replace", g_settings.tex_replace ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"video", L"tex_dump", g_settings.tex_dump ? L"1" : L"0", g_ini);
     if (g_settings.language >= 0) {
         wchar_t v[8];
         swprintf(v, 8, L"%d", g_settings.language);
@@ -1909,6 +1958,12 @@ typedef enum {
     S_UPD_MANAGED_BY_RL,
     S_BTN_FSR, S_HINT_FSR,
     S_LBL_OUT_RES, S_HINT_OUT_RES, S_OUT_RES_INTERNAL, S_OUT_RES_MONITOR, S_BTN_HORPLUS,
+    S_BTN_HQ, S_HQ_TITLE, S_HQ_HINT,
+    S_HQ_LBL_ANISO, S_HQ_LBL_LOD, S_HQ_LBL_SHADOW, S_HQ_LBL_OFFRT,
+    S_HQ_LBL_SHARP, S_HQ_LBL_GRADE,
+    S_HQ_SMAA_ULTRA, S_HQ_BB10, S_HQ_TEX_REP, S_HQ_TEX_DUMP,
+    S_HQ_RESET, S_HQ_OK, S_HQ_DEFAULT, S_HQ_AUTO,
+    S_HQ_GRADE_OFF, S_HQ_GRADE_VIVID, S_HQ_GRADE_CRISP, S_HQ_GRADE_CUSTOM,
     S_COUNT
 } StrId;
 
@@ -1981,7 +2036,14 @@ static const wchar_t* const g_str_en[S_COUNT] = {
     L"Hor+ expands the horizontal view only on outputs wider than 16:9.",
     L"Same as internal render (off)",
     L"Monitor native resolution (1:1)",
-    L"Hor+ FOV (experimental)"
+    L"Hor+ FOV (experimental)",
+    L"Quality\x2026", L"Quality enhancements",
+    L"Optional enhancements. Click OK to save into launcher.ini (all default to off / neutral).",
+    L"ANISOTROPIC FILTERING", L"MIPMAP LOD BIAS", L"SHADOW MAP SCALE", L"OFFSCREEN RT SCALE (EXP.)",
+    L"EXTRA SHARPNESS (RCAS)", L"COLOR GRADE",
+    L"SMAA Ultra preset", L"10-bit swap chain", L"Custom DDS textures", L"Dump textures (DDS)",
+    L"Reset defaults", L"OK", L"Game default", L"Auto",
+    L"Off", L"Vivid", L"Crisp", L"Custom"
 };
 
 static const wchar_t* const g_str_zh[S_COUNT] = {
@@ -2052,7 +2114,14 @@ static const wchar_t* const g_str_zh[S_COUNT] = {
     L"Hor+ 仅在输出画幅宽于 16:9 时扩展水平视野。",
     L"跟随内部渲染（不重采样）",
     L"显示器原生分辨率（1:1）",
-    L"Hor+ 视野扩展（实验性）"
+    L"Hor+ 视野扩展（实验性）",
+    L"画质增强\x2026", L"画质增强设置",
+    L"可选画质增强参数；点击“确定”立即保存到 launcher.ini（默认均为关闭 / 中性）。",
+    L"各向异性过滤", L"Mipmap LOD Bias", L"阴影贴图分辨率", L"离屏 RT 倍率（实验性）",
+    L"额外锐化 (RCAS)", L"色彩调校",
+    L"SMAA Ultra 预设", L"10-bit 交换链（减色带）", L"自定义 DDS 材质替换", L"导出纹理（DDS）",
+    L"恢复默认", L"确定", L"游戏默认", L"自动",
+    L"关闭", L"鲜艳", L"通透", L"自定义"
 };
 _Static_assert(sizeof(g_str_en) / sizeof(g_str_en[0]) == S_COUNT, "en string table size");
 _Static_assert(sizeof(g_str_zh) / sizeof(g_str_zh[0]) == S_COUNT, "zh string table size");
@@ -2092,6 +2161,77 @@ static const wchar_t* out_res_display_name(void) {
     return s;
 }
 
+static int is_hq_selector(int id) { return id >= ID_HQ_ANISO && id <= ID_HQ_GRADE; }
+static int is_hq_checkbox(int id) { return id >= ID_HQ_SMAA_ULTRA && id <= ID_HQ_TEX_DUMP; }
+
+static void step_hq_selector(int id, int dir) {
+    static const int aniso_vals[] = { 0, 2, 4, 8, 16 };
+    static const wchar_t* const lod_vals[] = { L"", L"auto", L"-0.5", L"-1.0" };
+    static const int sh_vals[] = { 1, 2, 4 };
+    const int d = dir < 0 ? -1 : 1;
+    switch (id) {
+    case ID_HQ_ANISO: {
+        int cur = 0, n = (int)(sizeof aniso_vals / sizeof aniso_vals[0]);
+        for (int i = 0; i < n; i++) if (g_settings.aniso == aniso_vals[i]) { cur = i; break; }
+        g_settings.aniso = aniso_vals[((cur + d) % n + n) % n];
+        break;
+    }
+    case ID_HQ_LOD: {
+        int cur = 0, n = (int)(sizeof lod_vals / sizeof lod_vals[0]);
+        for (int i = 0; i < n; i++) if (!_wcsicmp(g_settings.lod_bias, lod_vals[i])) { cur = i; break; }
+        wcscpy(g_settings.lod_bias, lod_vals[((cur + d) % n + n) % n]);
+        break;
+    }
+    case ID_HQ_SHADOW: {
+        int cur = 0, n = (int)(sizeof sh_vals / sizeof sh_vals[0]);
+        for (int i = 0; i < n; i++) if (g_settings.shadow_scale == sh_vals[i]) { cur = i; break; }
+        g_settings.shadow_scale = sh_vals[((cur + d) % n + n) % n];
+        break;
+    }
+    case ID_HQ_OFFRT:
+        g_settings.offrt_scale = ((g_settings.offrt_scale - 1 + d) % 3 + 3) % 3 + 1;
+        break;
+    case ID_HQ_SHARP: {
+        int idx = ((g_settings.post_sharp / 25) + d) % 5;
+        if (idx < 0) idx += 5;
+        g_settings.post_sharp = idx * 25;
+        break;
+    }
+    case ID_HQ_GRADE:
+        g_settings.color_grade = ((g_settings.color_grade + d) % 4 + 4) % 4;
+        break;
+    }
+}
+
+static const wchar_t* hq_selector_text(int id) {
+    static wchar_t buf[48];
+    switch (id) {
+    case ID_HQ_ANISO:
+        if (g_settings.aniso <= 1) return ui_str(S_HQ_DEFAULT);
+        swprintf(buf, 48, L"%dx", g_settings.aniso);
+        return buf;
+    case ID_HQ_LOD:
+        if (!g_settings.lod_bias[0]) return ui_str(S_HQ_DEFAULT);
+        if (!_wcsicmp(g_settings.lod_bias, L"auto")) return ui_str(S_HQ_AUTO);
+        return g_settings.lod_bias;
+    case ID_HQ_SHADOW:
+        swprintf(buf, 48, L"%dx (%d)", g_settings.shadow_scale, 1024 * g_settings.shadow_scale);
+        return buf;
+    case ID_HQ_OFFRT:
+        swprintf(buf, 48, L"%dx", g_settings.offrt_scale);
+        return buf;
+    case ID_HQ_SHARP:
+        swprintf(buf, 48, L"%d%%", g_settings.post_sharp);
+        return buf;
+    case ID_HQ_GRADE: {
+        static const StrId gids[4] = { S_HQ_GRADE_OFF, S_HQ_GRADE_VIVID, S_HQ_GRADE_CRISP, S_HQ_GRADE_CUSTOM };
+        int g = g_settings.color_grade;
+        return ui_str(gids[(g >= 0 && g < 4) ? g : 0]);
+    }
+    }
+    return L"";
+}
+
 static const wchar_t* btn_name(int id) {
     switch (id) {
     case ID_RES_720:    return L"1280 \x00D7 720";
@@ -2105,6 +2245,13 @@ static const wchar_t* btn_name(int id) {
     case ID_SKIP:       return ui_str(S_BTN_SKIP);
     case ID_HORPLUS:    return ui_str(S_BTN_HORPLUS);
     case ID_FSR:        return ui_str(S_BTN_FSR);
+    case ID_HQ:         return ui_str(S_BTN_HQ);
+    case ID_HQ_SMAA_ULTRA: return ui_str(S_HQ_SMAA_ULTRA);
+    case ID_HQ_BB10:    return ui_str(S_HQ_BB10);
+    case ID_HQ_TEX_REP: return ui_str(S_HQ_TEX_REP);
+    case ID_HQ_TEX_DUMP:return ui_str(S_HQ_TEX_DUMP);
+    case ID_HQ_RESET:   return ui_str(S_HQ_RESET);
+    case ID_HQ_OK:      return ui_str(S_HQ_OK);
     case ID_OUT_RES:    return out_res_display_name();
     case ID_SAVES:      return ui_str(S_BTN_SAVES);
     case ID_LOGS:       return ui_str(S_BTN_LOGS);
@@ -2173,6 +2320,10 @@ static int is_on(int id) {
     case ID_INTRO:      return g_settings.skip_intro;
     case ID_HORPLUS:    return g_settings.horplus;
     case ID_FSR:        return g_settings.fsr;
+    case ID_HQ_SMAA_ULTRA: return g_settings.smaa_ultra;
+    case ID_HQ_BB10:    return g_settings.backbuffer_10bit;
+    case ID_HQ_TEX_REP: return g_settings.tex_replace;
+    case ID_HQ_TEX_DUMP:return g_settings.tex_dump;
     }
     return 0;
 }
@@ -2433,7 +2584,7 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
     SetBkMode(mem, TRANSPARENT);
     const wchar_t* name = btn_name(id);
 
-    if ((id >= ID_FPS && id <= ID_SKIP) || id == ID_HORPLUS) {
+    if ((id >= ID_FPS && id <= ID_SKIP) || id == ID_HORPLUS || is_hq_checkbox(id)) {
         /* A check box: square, then the text. */
         const int box = S(18), by = (r.bottom - box) / 2;
         RECT b = { 0, by, box, by + box };
@@ -2453,10 +2604,12 @@ static void draw_button(const DRAWITEMSTRUCT* d) {
         SelectObject(mem, g_f_hint);
         SetTextColor(mem, C_TEXT);
         DrawTextW(mem, name, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    } else if (id == ID_LANG || id == ID_OUT_RES) {
+    } else if (id == ID_LANG || id == ID_OUT_RES || is_hq_selector(id)) {
         /* A selector: value in the middle, arrows at the ends (each half steps). */
         const int i = id == ID_LANG ? lang_index() : -1;
-        const wchar_t* val = id == ID_LANG ? (i >= 0 ? g_langs[i]->name : L"") : out_res_display_name();
+        const wchar_t* val = id == ID_LANG ? (i >= 0 ? g_langs[i]->name : L"")
+                           : id == ID_OUT_RES ? out_res_display_name()
+                           : hq_selector_text(id);
         fill_round(mem, &r, hot || down ? C_PANEL_HOT : C_PANEL, hot || down ? C_PANEL_HOT : C_PANEL, S(10));
         SelectObject(mem, g_f_button);
         SetTextColor(mem, C_TEXT);
@@ -2539,16 +2692,18 @@ static LRESULT CALLBACK button_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT
         return TRUE;
     case WM_GETDLGCODE: {  /* selector buttons take Left/Right */
         const int cid = GetDlgCtrlID(h);
-        if (cid == ID_LANG || cid == ID_OUT_RES)
+        if (cid == ID_LANG || cid == ID_OUT_RES || is_hq_selector(cid))
             return DefSubclassProc(h, msg, wp, lp) | DLGC_WANTARROWS;
         break;
     }
     case WM_KEYDOWN: {
         const int cid = GetDlgCtrlID(h);
-        if ((cid == ID_LANG || cid == ID_OUT_RES) && (wp == VK_LEFT || wp == VK_RIGHT)) {
+        if ((cid == ID_LANG || cid == ID_OUT_RES || is_hq_selector(cid)) && (wp == VK_LEFT || wp == VK_RIGHT)) {
             if (cid == ID_LANG) step_language(wp == VK_LEFT ? -1 : 1);
-            else step_out_res(wp == VK_LEFT ? -1 : 1);
-            refresh_choices(GetParent(h));
+            else if (cid == ID_OUT_RES) step_out_res(wp == VK_LEFT ? -1 : 1);
+            else step_hq_selector(cid, wp == VK_LEFT ? -1 : 1);
+            if (is_hq_selector(cid)) InvalidateRect(h, NULL, FALSE);
+            else refresh_choices(GetParent(h));
             return 0;
         }
         break;
@@ -3836,6 +3991,166 @@ static void handle_update_done(HWND hwnd, UpdateDoneResult* r) {
     free(r);
 }
 
+static int g_hq_y_row[3];
+static int g_hq_done;
+
+static void hq_refresh_all(HWND hwnd) {
+    for (int id = ID_HQ_ANISO; id <= ID_HQ_TEX_DUMP; id++) {
+        HWND b = GetDlgItem(hwnd, id);
+        if (b) InvalidateRect(b, NULL, FALSE);
+    }
+}
+
+static LRESULT CALLBACK hq_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE: {
+        const int W = 540, M = 24, G = 12, half = (W - 2 * M - G) / 2;
+        int y = 20;
+        y += 28; /* hint */
+        g_hq_y_row[0] = S(y); y += LABEL_H;
+        add(hwnd, ID_HQ_ANISO, M, y, half, TOGGLE_H);
+        add(hwnd, ID_HQ_SHADOW, M + half + G, y, half, TOGGLE_H);
+        y += TOGGLE_H + 14;
+        g_hq_y_row[1] = S(y); y += LABEL_H;
+        add(hwnd, ID_HQ_LOD, M, y, half, TOGGLE_H);
+        add(hwnd, ID_HQ_OFFRT, M + half + G, y, half, TOGGLE_H);
+        y += TOGGLE_H + 14;
+        g_hq_y_row[2] = S(y); y += LABEL_H;
+        add(hwnd, ID_HQ_SHARP, M, y, half, TOGGLE_H);
+        add(hwnd, ID_HQ_GRADE, M + half + G, y, half, TOGGLE_H);
+        y += TOGGLE_H + 16;
+        add(hwnd, ID_HQ_SMAA_ULTRA, M, y, half, SKIP_H);
+        add(hwnd, ID_HQ_BB10, M + half + G, y, half, SKIP_H);
+        y += SKIP_H + 6;
+        add(hwnd, ID_HQ_TEX_REP, M, y, half, SKIP_H);
+        add(hwnd, ID_HQ_TEX_DUMP, M + half + G, y, half, SKIP_H);
+        y += SKIP_H + 18;
+        add(hwnd, ID_HQ_RESET, M, y, 130, BUTTON_H);
+        add(hwnd, ID_HQ_OK, W - M - 120, y, 120, BUTTON_H);
+        SetFocus(GetDlgItem(hwnd, ID_HQ_OK));
+        return 0;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        FillRect(dc, &rc, g_bg);
+        SetBkMode(dc, TRANSPARENT);
+        const int m = S(24), g = S(12), half = (rc.right - 2 * m - g) / 2;
+        text_at(dc, g_f_hint, C_DIM, m, S(16), rc.right - 2 * m, S(24),
+                ui_str(S_HQ_HINT), DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        text_at(dc, g_f_label, C_DIM, m, g_hq_y_row[0], half, S(18), ui_str(S_HQ_LBL_ANISO), DT_LEFT | DT_SINGLELINE);
+        text_at(dc, g_f_label, C_DIM, m + half + g, g_hq_y_row[0], half, S(18), ui_str(S_HQ_LBL_SHADOW), DT_LEFT | DT_SINGLELINE);
+        text_at(dc, g_f_label, C_DIM, m, g_hq_y_row[1], half, S(18), ui_str(S_HQ_LBL_LOD), DT_LEFT | DT_SINGLELINE);
+        text_at(dc, g_f_label, C_DIM, m + half + g, g_hq_y_row[1], half, S(18), ui_str(S_HQ_LBL_OFFRT), DT_LEFT | DT_SINGLELINE);
+        text_at(dc, g_f_label, C_DIM, m, g_hq_y_row[2], half, S(18), ui_str(S_HQ_LBL_SHARP), DT_LEFT | DT_SINGLELINE);
+        text_at(dc, g_f_label, C_DIM, m + half + g, g_hq_y_row[2], half, S(18), ui_str(S_HQ_LBL_GRADE), DT_LEFT | DT_SINGLELINE);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_DRAWITEM:
+        draw_button((const DRAWITEMSTRUCT*)lp);
+        return TRUE;
+    case WM_COMMAND: {
+        const int id = LOWORD(wp);
+        if (is_hq_selector(id)) {
+            RECT r; POINT p; HWND b = (HWND)lp;
+            GetClientRect(b, &r);
+            GetCursorPos(&p);
+            ScreenToClient(b, &p);
+            step_hq_selector(id, PtInRect(&r, p) && p.x < r.right / 2 ? -1 : 1);
+            InvalidateRect(b, NULL, FALSE);
+            return 0;
+        }
+        switch (id) {
+        case ID_HQ_SMAA_ULTRA: g_settings.smaa_ultra = !g_settings.smaa_ultra; break;
+        case ID_HQ_BB10:       g_settings.backbuffer_10bit = !g_settings.backbuffer_10bit; break;
+        case ID_HQ_TEX_REP:    g_settings.tex_replace = !g_settings.tex_replace; break;
+        case ID_HQ_TEX_DUMP:   g_settings.tex_dump = !g_settings.tex_dump; break;
+        case ID_HQ_RESET:
+            g_settings.aniso = 0;
+            g_settings.lod_bias[0] = 0;
+            g_settings.shadow_scale = 1;
+            g_settings.offrt_scale = 1;
+            g_settings.smaa_ultra = 0;
+            g_settings.post_sharp = 0;
+            g_settings.color_grade = 0;
+            g_settings.backbuffer_10bit = 0;
+            g_settings.tex_replace = 0;
+            g_settings.tex_dump = 0;
+            hq_refresh_all(hwnd);
+            return 0;
+        case ID_HQ_OK:
+        case IDOK:
+            save_settings();
+            g_hq_done = 2;
+            DestroyWindow(hwnd);
+            return 0;
+        case IDCANCEL:
+            g_hq_done = 1;
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        hq_refresh_all(hwnd);
+        return 0;
+    }
+    case WM_CLOSE:
+        g_hq_done = 1;
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void show_hq_dialog(HWND owner) {
+    static int reg;
+    if (!reg) {
+        WNDCLASSW wc = { 0 };
+        wc.lpfnWndProc = hq_wnd_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hbrBackground = g_bg;
+        wc.lpszClassName = L"TokyoJungleHqWnd";
+        RegisterClassW(&wc);
+        reg = 1;
+    }
+    const int client_h = 20 + 28 + 3 * (LABEL_H + TOGGLE_H + 14) + 2 + 2 * SKIP_H + 6 + 18 + BUTTON_H + 22;
+    RECT cr = { 0, 0, S(540), S(client_h) };
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRect(&cr, style, FALSE);
+    const int w = cr.right - cr.left, h = cr.bottom - cr.top;
+    RECT orc;
+    GetWindowRect(owner, &orc);
+    g_hq_done = 0;
+    const Settings hq_backup = g_settings;
+    HWND mw = CreateWindowExW(WS_EX_DLGMODALFRAME, L"TokyoJungleHqWnd", ui_str(S_HQ_TITLE), style,
+                              (orc.left + orc.right - w) / 2, (orc.top + orc.bottom - h) / 2, w, h,
+                              owner, NULL, GetModuleHandleW(NULL), NULL);
+    if (!mw) return;
+    EnableWindow(owner, FALSE);
+    ShowWindow(mw, SW_SHOW);
+    UpdateWindow(mw);
+    MSG msg;
+    while (!g_hq_done && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            SendMessageW(mw, WM_COMMAND, IDCANCEL, 0);
+            continue;
+        }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+            SendMessageW(mw, WM_COMMAND, ID_HQ_OK, 0);
+            continue;
+        }
+        if (!IsDialogMessageW(mw, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (g_hq_done != 2) g_settings = hq_backup;
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
+}
+
 static int layout_setup(HWND hwnd) {
     const int full = WIN_W - 2 * MARGIN;
     int y = BANNER_H + 22;
@@ -3898,7 +4213,11 @@ static int layout(HWND hwnd) {
     y += SKIP_H + 6;
     add(hwnd, ID_SKIP, MARGIN, y, WIN_W - 2 * MARGIN, SKIP_H);
     y += SKIP_H + 6;
-    add(hwnd, ID_FSR, MARGIN, y, WIN_W - 2 * MARGIN, SKIP_H);
+    {
+        const int hq_w = 136;
+        add(hwnd, ID_FSR, MARGIN, y, WIN_W - 2 * MARGIN - GAP - hq_w, SKIP_H);
+        add(hwnd, ID_HQ, WIN_W - MARGIN - hq_w, y, hq_w, SKIP_H);
+    }
     y += SKIP_H + 4;
     g_y_fsr_hint = S(y);
     y += FSR_HINT_H + 6;
@@ -4099,6 +4418,9 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 WritePrivateProfileStringW(L"game", L"smoothing", L"2", g_ini);
             }
             break;
+        case ID_HQ:
+            show_hq_dialog(hwnd);
+            return 0;
         case ID_FPS:        g_settings.show_fps = !g_settings.show_fps; break;
         case ID_INTRO:      g_settings.skip_intro = !g_settings.skip_intro; break;
         case ID_SAVES:      open_folder(g_saves); break;
