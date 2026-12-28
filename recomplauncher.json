@@ -7,7 +7,7 @@
     {
       "id": "game",
       "label": "Your Tokyo Jungle copy (v1.00, no 1.01 update): disc .iso image or extracted game folder",
-      "help": "Asian release (BCAS20233 disc / NPHA80203, v1.00): a disc .iso or the extracted folder — no .rap needed. North American (NPUA80523) / European (NPEA00275) PSN: the extracted folder holding PARAM.SFO and USRDIR (or PS3_GAME); these need their .rap in the license row below (or next to the folder).",
+      "help": "Asian release (BCAS20233 disc / NPHA80203, v1.00): a disc .iso or the extracted folder — no .rap needed. North American (NPUA80523) / European (NPEA00275) PSN: the extracted folder holding PARAM.SFO and USRDIR directly (for a disc dump, pick the inner PS3_GAME folder); these need their .rap in the license row below (or next to the folder).",
       "formats": [
         {
           "type": "file",
@@ -40,7 +40,7 @@
     {
       "id": "rap",
       "label": "Your license (.rap) for US/EU copies only — Asian copies do not need it",
-      "help": "UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap or EP9000-NPEA00275_00-00000020120613AR.rap. Leave it empty for the Asian release. For US/EU you can leave it out if the .rap is next to your game folder or ISO, or in RPCS3's dev_hdd0\\home\\00000001\\exdata folder: the build finds it there.",
+      "help": "UP9000-NPUA80523_00-TOKYOJUNGLE00001.rap or EP9000-NPEA00275_00-00000020120613AR.rap. Leave it empty for the Asian release. For US/EU you can pick it here, or place it next to your game folder or ISO.",
       "role": "key",
       "optional": true,
       "formats": [
@@ -62,11 +62,29 @@
       "--game={input:game}",
       "--rap={input:rap}"
     ],
-    "label": "Building the game from your copy (disc .iso images are unpacked automatically; 5 to 30 minutes the first time). It downloads RPCS3 (github.com/RPCS3) into .build\\rpcs3 inside the installation folder to decrypt your copy; your own RPCS3 isn't used.",
+    "label": "Building the game from your copy into recompdata (disc .iso images are unpacked automatically; 5 to 30 minutes the first time). Uses portable RPCS3 (github.com/RPCS3) in recompdata\\.build\\rpcs3 to decrypt your copy; your own RPCS3 isn't used.",
+    "options": [
+      {
+        "id": "rpcs3",
+        "label": "Allow downloading portable RPCS3 to decrypt your copy",
+        "note": "Required for first-time setup when RPCS3 is not yet in recompdata\\.build\\rpcs3. Downloaded from github.com/RPCS3/rpcs3-binaries-win and verified with SHA-256; your own RPCS3 is never used or modified.",
+        "os": [
+          "windows"
+        ],
+        "required": true,
+        "args": [
+          "--allow-rpcs3-download"
+        ],
+        "license": {
+          "name": "RPCS3 license (GPL-2.0)",
+          "url": "https://github.com/RPCS3/rpcs3/blob/master/LICENSE"
+        }
+      }
+    ],
     "done": [
-      "{install}/engine/tokyojungle.exe",
-      "{install}/engine/input/EBOOT.ELF",
-      "{install}/engine/version.txt"
+      "{data}/engine/tokyojungle.exe",
+      "{data}/engine/input/EBOOT.ELF",
+      "{data}/engine/version.txt"
     ],
     "keeps_copy": true
   },
@@ -75,8 +93,7 @@
       "TokyoJungle.exe"
     ],
     "args": [
-      "-play",
-      "--game={input:game}"
+      "-play"
     ],
     "opens": "game"
   },
@@ -86,7 +103,7 @@
       "format": "ini",
       "file": [
         {
-          "path": "{install}/launcher.ini"
+          "path": "{data}/launcher.ini"
         }
       ],
       "ensure": {
@@ -98,7 +115,7 @@
       "format": "ini",
       "file": [
         {
-          "path": "{install}/engine/controls.ini"
+          "path": "{data}/controls.ini"
         }
       ]
     }
@@ -107,7 +124,7 @@
     {
       "id": "resolution",
       "label": "Resolution",
-      "help": "Internal render size (720p, 1440p or 4K). 4K plays full screen on 4K monitors, or on smaller screens when a Target Output Resolution below is set.",
+      "help": "Internal render size (720p, 1440p or 4K). When Target Output Resolution is Follow internal, 4K forces full screen on 4K monitors and falls back to 1440p on smaller displays.",
       "choices": [
         {
           "label": "1280 × 720",
@@ -741,28 +758,6 @@
       }
     },
     {
-      "id": "window",
-      "label": "Settings Window",
-      "help": "The game's own launcher window. Play from RecompLauncher goes straight to the game; hold Shift while starting the shortcut to show it.",
-      "choices": [
-        {
-          "label": "Show",
-          "set": {
-            "launcher/dont_ask": "0"
-          }
-        },
-        {
-          "label": "Skip",
-          "set": {
-            "launcher/dont_ask": "1"
-          }
-        }
-      ],
-      "defaults": {
-        "launcher/dont_ask": "1"
-      }
-    },
-    {
       "id": "output_aspect",
       "label": "Non-Matching Aspect Ratio",
       "group": "Advanced",
@@ -899,7 +894,7 @@
       "id": "tex_replace",
       "label": "Custom DDS Texture Replacement",
       "group": "Advanced",
-      "help": "Loads matching <hash>.dds replacements from textures/replace/ (supports DXT1/3/5, RGBA8, BGRA8, DX10 BC7).",
+      "help": "Loads matching <hash>.dds replacements from recompdata/textures/replace/ (supports DXT1/3/5, RGBA8, BGRA8, DX10 BC7).",
       "choices": [
         {
           "label": "Off",
@@ -922,7 +917,7 @@
       "id": "tex_dump",
       "label": "Dump Game Textures (DDS)",
       "group": "Advanced",
-      "help": "Exports 2D game textures to textures/dump/ by content hash for creating HD texture packs.",
+      "help": "Exports 2D game textures to recompdata/textures/dump/ by content hash for creating HD texture packs.",
       "choices": [
         {
           "label": "Off",
@@ -943,24 +938,39 @@
     }
   ],
   "saves": [
-    "{install}/engine/savedata",
-    "{install}/engine/controls.ini",
-    "{install}/launcher.ini"
+    "{data}/savedata",
+    "{data}/controls.ini",
+    "{data}/launcher.ini"
   ],
   "folders": {
     "saves": [
       {
-        "path": "{install}/engine/savedata"
+        "path": "{data}/savedata"
       }
     ],
     "logs": [
       {
-        "path": "{install}/logs"
+        "path": "{data}/logs"
       }
     ],
     "engine": [
       {
-        "path": "{install}/engine"
+        "path": "{data}/engine"
+      }
+    ],
+    "game": [
+      {
+        "path": "{data}/gamedata"
+      }
+    ],
+    "textures": [
+      {
+        "path": "{data}/textures"
+      }
+    ],
+    "cache": [
+      {
+        "path": "{data}/cache"
       }
     ]
   },
@@ -978,10 +988,16 @@
       "open": "logs"
     },
     {
+      "id": "textures",
+      "label": "Textures",
+      "help": "Folder for HD texture replacements (replace/) and dumped textures (dump/).",
+      "open": "textures"
+    },
+    {
       "id": "shaders",
       "label": "Shader cache",
       "help": "Shaders the game has built, so later runs don't stutter. Clearing only helps if graphics look wrong after an update.",
-      "clear": "engine/shader-cache"
+      "clear": "cache/shader-cache"
     }
   ],
   "system": {
@@ -996,7 +1012,7 @@
       "gpu": "A graphics card with Direct3D 12",
       "storage": "10 GB"
     },
-    "notes": "Requires your own Tokyo Jungle v1.00 copy (no 1.01 update): Asian release (NPHA80203 / BCAS20233) needs no .rap; US/EU PSN copies need their .rap. CPU must support SSSE3. First-time setup downloads portable RPCS3 and tools into .build to decrypt and build the game."
+    "notes": "Requires your own Tokyo Jungle v1.00 copy (no 1.01 update): Asian release (NPHA80203 / BCAS20233) needs no .rap; US/EU PSN copies need their .rap. CPU must support SSSE3. First-time setup stores all built files, saves, settings, logs and caches in recompdata, and asks permission to download portable RPCS3 to decrypt your copy."
   },
   "groups": [
     {
@@ -1005,7 +1021,7 @@
     }
   ],
   "exit_codes": {
-    "1": "The game closed with an error before starting (for example a missing or unbuilt game folder, an unsupported CPU without SSSE3, or failed memory initialization). If setup has not finished yet, run Set Up on this page; otherwise open Logs for stdout.log and stderr.log."
+    "1": "The game or launcher exited with error code 1 (for example a missing or unbuilt game folder, an unsupported CPU without SSSE3, or failed memory initialization). If setup has not finished yet, run Set Up on this page; otherwise open Logs for stdout.log and stderr.log."
   },
   "mods": false
 }

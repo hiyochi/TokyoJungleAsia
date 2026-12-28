@@ -147,10 +147,14 @@ static const Language* g_langs[MAX_LANGS];  /* the ones in the game folder */
 static int g_lang_count;
 
 static wchar_t g_base[MAXP];
+static wchar_t g_data[MAXP];       /* RECOMPLAUNCHER_DATA (or {install}\recompdata), else g_base */
 static wchar_t g_ini[MAXP];
+static wchar_t g_paths_ini[MAXP];  /* local-only [paths] game= file (not cloud-synced) in data mode */
 static wchar_t g_saves[MAXP];
 static wchar_t g_logs[MAXP];
 static wchar_t g_art[MAXP];   /* the game's PIC1.PNG */
+static int g_data_mode;       /* 1: all mutable runtime/build files live under g_data */
+static int g_allow_rpcs3_dl;  /* --allow-rpcs3-download (from RecompLauncher prepare.options) */
 static Settings g_settings;
 static int g_play;
 
@@ -231,14 +235,21 @@ static const wchar_t* g_arg_game_opt; /* --game from the command line, kept for 
  * script with the zip's tools\ (-Bundled). Otherwise: Git, this launcher's version of the
  * project in .build\tokyojungle, then its build script. Written to .build\setup.ps1 and run. */
 static const char k_setup_ps1[] =
-    "param([string]$Root, [string]$Game = '', [string]$Commit = '', [switch]$Rebuild, [string]$Rap = '')\r\n"
+    "param([string]$Root, [string]$Game = '', [string]$Commit = '', [switch]$Rebuild, [string]$Rap = '', [string]$DataDir = '', [switch]$AllowRpcs3Download)\r\n"
     "$ErrorActionPreference = 'Continue'\r\n"
-    "$src = Join-Path $Root '.build\\tokyojungle'\r\n"
-    "$log = Join-Path $Root 'build.log'\r\n"
+    "$utf8NoBom = New-Object System.Text.UTF8Encoding($false)\r\n"
+    "[Console]::OutputEncoding = $utf8NoBom\r\n"
+    "$OutputEncoding = $utf8NoBom\r\n"
+    "$dataRoot = if ($DataDir) { $DataDir } elseif ($env:RECOMPLAUNCHER_DATA) { $env:RECOMPLAUNCHER_DATA } else { $Root }\r\n"
+    "$src = Join-Path $dataRoot '.build\\tokyojungle'\r\n"
+    "$log = if ($DataDir -or $env:RECOMPLAUNCHER_DATA) { Join-Path (Join-Path $dataRoot 'logs') 'build.log' } else { Join-Path $dataRoot 'build.log' }\r\n"
+    "New-Item -ItemType Directory -Force -Path (Split-Path -Parent $log) | Out-Null\r\n"
     "# The release zip brings the project and the tools (source\\, tools\\): no Git, no downloads.\r\n"
     "$bundled = Join-Path $Root 'source\\tokyojungle\\scripts\\tj_build_all.ps1'\r\n"
     "if (Test-Path -LiteralPath $bundled) {\r\n"
     "    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $bundled, '-Root', $Root, '-Progress', '-Bundled')\r\n"
+    "    if ($DataDir) { $a += @('-DataDir', $DataDir) }\r\n"
+    "    if ($AllowRpcs3Download) { $a += '-AllowRpcs3Download' }\r\n"
     "    if ($Game) { $a += @('-Game', $Game) }\r\n"
     "    if ($Rap) { $a += @('-Rap', $Rap) }\r\n"
     "    if ($Rebuild) { $a += '-Rebuild' }\r\n"
@@ -251,6 +262,7 @@ static const char k_setup_ps1[] =
     "    Add-Content -LiteralPath $log -Value \"ERROR: $t\"\r\n"
     "    exit 1\r\n"
     "}\r\n"
+    "if ($env:RECOMPLAUNCHER -eq '1') { Stop-Setup 'Bundled build files are missing from the installation folder: reinstall this release from RecompLauncher' }\r\n"
     "function Find-Git {\r\n"
     "    $g = Get-Command git.exe -ErrorAction SilentlyContinue | Select-Object -First 1\r\n"
     "    if ($g) { return $g.Source }\r\n"
@@ -287,11 +299,63 @@ static const char k_setup_ps1[] =
     "if ($LASTEXITCODE) { Stop-Setup \"could not get version $want of the project\" }\r\n"
     "$a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $src 'scripts\\tj_build_all.ps1'),\r\n"
     "       '-Root', $Root, '-Progress')\r\n"
+    "if ($DataDir) { $a += @('-DataDir', $DataDir) }\r\n"
+    "if ($AllowRpcs3Download) { $a += '-AllowRpcs3Download' }\r\n"
     "if ($Game) { $a += @('-Game', $Game) }\r\n"
     "if ($Rap) { $a += @('-Rap', $Rap) }\r\n"
     "if ($Rebuild) { $a += '-Rebuild' }\r\n"
     "& powershell.exe @a\r\n"
     "exit $LASTEXITCODE\r\n";
+
+static const wchar_t* data_dir(void) {
+    return g_data[0] ? g_data : g_base;
+}
+
+static const wchar_t* paths_ini(void) {
+    return g_paths_ini[0] ? g_paths_ini : g_ini;
+}
+
+static int is_recomp_env(void) {
+    wchar_t v[16];
+    return GetEnvironmentVariableW(L"RECOMPLAUNCHER", v, 16) && !wcscmp(v, L"1");
+}
+
+static int make_dirs_w(const wchar_t* dir);
+
+static void init_data_paths(void) {
+    wchar_t env[MAXP], cand[MAXP];
+    g_data_mode = 0;
+    DWORD n = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", env, MAXP);
+    if (n > 0 && n < MAXP && env[0]) {
+        wcsncpy(g_data, env, MAXP - 1);
+        g_data[MAXP - 1] = 0;
+        g_data_mode = 1;
+        make_dirs_w(g_data);
+    } else {
+        swprintf(cand, MAXP, L"%ls\\recompdata", g_base);
+        DWORD attr = GetFileAttributesW(cand);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            wcscpy(g_data, cand);
+            g_data_mode = 1;
+        } else {
+            wcscpy(g_data, g_base);
+        }
+    }
+    swprintf(g_ini, MAXP, L"%ls\\launcher.ini", g_data);
+    if (g_data_mode) swprintf(g_paths_ini, MAXP, L"%ls\\local-paths.ini", g_data);
+    else wcscpy(g_paths_ini, g_ini);
+}
+
+static void read_saved_game_path(const wchar_t* def, wchar_t* out, DWORD cap) {
+    out[0] = 0;
+    GetPrivateProfileStringW(L"paths", L"game", L"", out, cap, paths_ini());
+    if (!out[0] && g_data_mode)
+        GetPrivateProfileStringW(L"paths", L"game", L"", out, cap, g_ini);
+    if (!out[0] && def) {
+        wcsncpy(out, def, cap - 1);
+        out[cap - 1] = 0;
+    }
+}
 
 static int exists(const wchar_t* p) {
     return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
@@ -2915,6 +2979,10 @@ static int auto_find_game_input(wchar_t* out) {
     wchar_t sub[MAXP], parent[MAXP];
     out[0] = 0;
     if (find_game_dir_in(g_base, out)) return 1;
+    if (g_data_mode) {
+        join(sub, data_dir(), L"gamedata");
+        if (find_game_dir_in(sub, out)) return 1;
+    }
     join(sub, g_base, L"gamedata");
     if (find_game_dir_in(sub, out)) return 1;
     if (find_iso_in(g_base, out)) return 1;
@@ -3117,8 +3185,8 @@ typedef struct { HANDLE pipe, process; HWND hwnd; } BuildRun;
  * game folder ("" or NULL: the one next to this launcher). 0 if the script can't be written. */
 static int build_command(wchar_t* cmd, size_t n, const wchar_t* game) {
     wchar_t dir[MAXP], script[MAXP];
-    join(dir, g_base, L".build");
-    CreateDirectoryW(dir, NULL);
+    join(dir, data_dir(), L".build");
+    make_dirs_w(dir);
     join(script, dir, L"setup.ps1");
     HANDLE f = CreateFileW(script, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return 0;
@@ -3129,10 +3197,16 @@ static int build_command(wchar_t* cmd, size_t n, const wchar_t* game) {
     const int g = game && game[0];
     const wchar_t* rap = g_rap[0] ? g_rap : g_arg_rap;
     const int r = rap && rap[0];
-    swprintf(cmd, n, L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Root \"%ls\"%ls%ls%ls%hs%hs%ls%ls%ls%ls",
-             script, g_base, g ? L" -Game \"" : L"", g ? game : L"", g ? L"\"" : L"",
-             g_commit[0] ? " -Commit " : "", g_commit, g_rebuild ? L" -Rebuild" : L"",
-             r ? L" -Rap \"" : L"", r ? rap : L"", r ? L"\"" : L"");
+    const int d = g_data_mode && g_data[0];
+    swprintf(cmd, n,
+             L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Root \"%ls\"%ls%ls%ls%hs%hs%ls%ls%ls%ls%ls%ls%ls%ls",
+             script, g_base,
+             g ? L" -Game \"" : L"", g ? game : L"", g ? L"\"" : L"",
+             g_commit[0] ? " -Commit " : "", g_commit,
+             g_rebuild ? L" -Rebuild" : L"",
+             r ? L" -Rap \"" : L"", r ? rap : L"", r ? L"\"" : L"",
+             d ? L" -DataDir \"" : L"", d ? g_data : L"", d ? L"\"" : L"",
+             g_allow_rpcs3_dl ? L" -AllowRpcs3Download" : L"");
     return 1;
 }
 
@@ -3154,7 +3228,7 @@ static DWORD WINAPI build_reader(LPVOID arg) {
             if (sscanf(line, "progress %lf %n", &frac, &at) == 1 && at > 0) {
                 wchar_t* text = (wchar_t*)malloc(1024 * sizeof(wchar_t));
                 if (!text) continue;
-                MultiByteToWideChar(CP_ACP, 0, line + at, -1, text, 1024);
+                MultiByteToWideChar(CP_UTF8, 0, line + at, -1, text, 1024);
                 PostMessageW(run->hwnd, WM_BUILD_PROGRESS,
                              (WPARAM)(frac >= 0.0 && frac <= 1.0 ? frac * 1000.0 : 2000.0), (LPARAM)text);
             }
@@ -3306,11 +3380,11 @@ static int log_should_follow(int first_visible, int total_lines, int visible_lin
 }
 
 static void log_target_path(wchar_t* out) {
+    wchar_t ldir[MAXP];
+    join(ldir, data_dir(), L"logs");
     if (g_log_source == 0) {
-        join(out, g_base, L"build.log");
+        join(out, g_data_mode ? ldir : g_base, L"build.log");
     } else {
-        wchar_t ldir[MAXP];
-        join(ldir, g_base, L"logs");
         join(out, ldir, g_log_source == 1 ? L"stdout.log" : L"stderr.log");
     }
 }
@@ -4366,8 +4440,8 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             case ID_LOG_FOLDER: {
                 wchar_t dir[MAXP];
-                if (g_log_source == 0) wcscpy(dir, g_base);
-                else join(dir, g_base, L"logs");
+                if (g_log_source == 0 && !g_data_mode) wcscpy(dir, g_base);
+                else join(dir, data_dir(), L"logs");
                 open_folder(dir);
                 return 0;
             }
@@ -4611,11 +4685,11 @@ static int already_built(const wchar_t* game);
 static int extracted_for_iso_built(const wchar_t* iso, wchar_t* out_dir) {
     wchar_t iniGame[MAXP], cand[MAXP];
     if (!path_is_iso_name(iso)) return 0;
-    GetPrivateProfileStringW(L"paths", L"game", L"", iniGame, MAXP, g_ini);
+    read_saved_game_path(L"", iniGame, MAXP);
     if (!iniGame[0]) return 0;
     strip_trailing_slashes(iniGame);
     if (is_absolute(iniGame)) wcscpy(cand, iniGame);
-    else join(cand, g_base, iniGame);
+    else join(cand, data_dir(), iniGame);
     normalize_game_dir(cand);
     if (!already_built(cand)) return 0;
     if (out_dir) wcscpy(out_dir, cand);
@@ -4625,7 +4699,7 @@ static int extracted_for_iso_built(const wchar_t* iso, wchar_t* out_dir) {
 static int already_built(const wchar_t* game) {
     if (!g_commit[0] || g_rebuild) return 0;
     wchar_t engine[MAXP], p[MAXP], q[MAXP];
-    join(engine, g_base, L"engine");
+    join(engine, data_dir(), L"engine");
     const wchar_t* need[] = { L"tokyojungle.exe", L"input\\EBOOT.ELF", L"input\\PARAM.SFO" };
     for (size_t i = 0; i < sizeof need / sizeof need[0]; i++) {
         join(p, engine, need[i]);
@@ -4638,7 +4712,7 @@ static int already_built(const wchar_t* game) {
     }
     if (!engine_current(engine)) return 0;
     if (!game || !game[0]) return 1;
-    if (is_iso_file(game)) return extracted_for_iso_built(game, NULL);
+    if (extracted_for_iso_built(game, NULL)) return 1;
     join(p, game, L"PARAM.SFO");
     join(q, engine, L"input\\PARAM.SFO");
     return same_file(p, q);                  /* else another release, or another copy of the game */
@@ -4703,7 +4777,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     wchar_t* slash = wcsrchr(g_base, L'\\');
     if (slash) *slash = 0;
     const wchar_t* selfname = slash ? slash + 1 : self;
-    join(g_ini, g_base, L"launcher.ini");
+    init_data_paths();
     init_ui_language();
     load_settings();
     g_4k_ok = monitor_fits_4k();
@@ -4721,6 +4795,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         else if (!_wcsnicmp(a, L"--game=", 7)) arg_game = a + 7;
         else if (!_wcsnicmp(a, L"--rap=", 6)) g_arg_rap = a + 6;
         else if (!_wcsicmp(a, L"--prepare")) arg_prepare = 1;
+        else if (!_wcsicmp(a, L"--allow-rpcs3-download")) g_allow_rpcs3_dl = 1;
         else if (!_wcsicmp(a, L"--check-update")) g_force_update_check = 1;
         else if (!_wcsicmp(a, L"--rebuild")) g_rebuild = 1;
         else if (wcsstr(a, L"-play")) arg_play = 1;
@@ -4758,7 +4833,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         const wchar_t* exe_names[]   = { L"tokyojungle.exe", L"build-clang\\tokyojungle.exe" };
         int built = 0;
         for (int i = 0; i < 2 && !built; i++) {
-            join(engine, g_base, engine_dirs[i]);
+            join(engine, data_dir(), engine_dirs[i]);
             for (int j = 0; j < 2 && !built; j++) {
                 join(exe, engine, exe_names[j]);
                 if (exists(exe)) built = 1;
@@ -4773,18 +4848,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
             g_update = !g_rebuild;
         }
 
-        /* Game folder: --game, else [paths] game= in launcher.ini (written by the
-         * build; a name next to this launcher or a full path), NPUA80523 by default. */
+        /* Game folder: --game, else [paths] game= in local-paths.ini / launcher.ini
+         * (relative to data_dir() or full path), NPUA80523 by default. */
         wchar_t game_dir[MAXP];
         if (arg_game) {
             wcsncpy(game_dir, arg_game, MAXP - 1);
             game_dir[MAXP - 1] = 0;
         } else {
-            GetPrivateProfileStringW(L"paths", L"game", L"NPUA80523", game_dir, MAXP, g_ini);
+            read_saved_game_path(L"NPUA80523", game_dir, MAXP);
         }
         strip_trailing_slashes(game_dir);
         if (is_absolute(game_dir)) wcscpy(game, game_dir);
-        else join(game, g_base, game_dir);
+        else join(game, data_dir(), game_dir);
         if (extracted_for_iso_built(game, tmp)) wcscpy(game, tmp);
         normalize_game_dir(game);
         join(tmp, game, L"USRDIR");
@@ -4792,7 +4867,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         if (built && game_ok) break;
         if (attempt)   /* the build finished, yet something is still missing */
             return fail(ui_str(built ? S_MISSING_FOLDER : S_NOT_BUILT),
-                        built ? game : g_base);
+                        built ? game : data_dir());
+        /* Under RecompLauncher with -play, never open our own launcher window: exit with 1
+         * so RecompLauncher prompts the player to run Set Up or open Logs. */
+        if (is_recomp_env() && arg_play) return 1;
         /* Pre-fill the setup screen from a nearby folder or .iso when nothing valid is chosen. */
         if (!game_ok && !arg_game && auto_find_game_input(game)) {
             normalize_game_dir(game);
@@ -4807,11 +4885,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         g_setup = 0;
     }
 
-    wchar_t cache[MAXP], controls[MAXP], out_log[MAXP], err_log[MAXP];
-    join(g_saves, engine, L"savedata");
-    join(cache, engine, L"shader-cache");
-    join(controls, engine, L"controls.ini");
-    join(g_logs, g_base, L"logs");
+    wchar_t cache[MAXP], controls[MAXP], out_log[MAXP], err_log[MAXP], tex_dir[MAXP];
+    if (g_data_mode) {
+        join(g_saves, g_data, L"savedata");
+        join(cache, g_data, L"cache\\shader-cache");
+        join(controls, g_data, L"controls.ini");
+        join(g_logs, g_data, L"logs");
+        join(tex_dir, g_data, L"textures");
+    } else {
+        join(g_saves, engine, L"savedata");
+        join(cache, engine, L"shader-cache");
+        join(controls, engine, L"controls.ini");
+        join(g_logs, g_base, L"logs");
+        join(tex_dir, engine, L"textures");
+    }
     join(g_art, game, L"PIC1.PNG");
     find_languages(game);
 
@@ -4825,17 +4912,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     if (arg_full || (g_settings.scale == 3 && !_wcsicmp(g_settings.out_res, L"internal")) || g_settings.fsr)
         g_settings.fullscreen = 1;
 
-    CreateDirectoryW(g_saves, NULL);
-    CreateDirectoryW(cache, NULL);
-    CreateDirectoryW(g_logs, NULL);
+    make_dirs_w(g_saves);
+    make_dirs_w(cache);
+    make_dirs_w(g_logs);
     join(out_log, g_logs, L"stdout.log");
     join(err_log, g_logs, L"stderr.log");
 
-    /* PS3 trophies live under engine\savedata\trophies so they are covered by
+    /* PS3 trophies live under savedata\trophies so they are covered by
      * recomplauncher.json's saves entry (cloud saves / backups). */
     wchar_t trophy_dir[MAXP];
     join(trophy_dir, g_saves, L"trophies");
-    CreateDirectoryW(trophy_dir, NULL);
+    make_dirs_w(trophy_dir);
 
     /* Same environment as launch_tokyojungle.ps1 -Run -Recommended. */
     SetEnvironmentVariableW(L"PS3_VFS_ROOT", game);
@@ -4846,6 +4933,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     SetEnvironmentVariableW(L"TJ_TROPHY_DIR", trophy_dir);
     SetEnvironmentVariableW(L"TJ_SHADER_CACHE_DIR", cache);
     SetEnvironmentVariableW(L"TJ_CONTROLS_FILE", controls);
+    SetEnvironmentVariableW(L"TJ_TEX_DIR", tex_dir);
     SetEnvironmentVariableW(L"TJ_STDOUT_FILE", out_log);
     SetEnvironmentVariableW(L"TJ_STDERR_FILE", err_log);
     /* A RecompLauncher build leaves the decrypted tj.edat in engine\ instead of the
@@ -4935,9 +5023,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     CloseHandle(pi.hProcess);
 
     /* A crash ends the game with an NTSTATUS error code (0xC0000005 access
-     * violation, 0xC0000409 fail-fast, 0xC00000FD stack overflow...). Say so
-     * and point at the files a bug report needs. */
-    if (code >= 0xC0000000u || code == 0x80000003u) {
+     * violation, 0xC0000409 fail-fast, 0xC00000FD stack overflow...). Under
+     * RecompLauncher, return immediately so the launcher collects logs, backs
+     * up saves and shows its own crash report without blocking Big Picture. */
+    if (!is_recomp_env() && (code >= 0xC0000000u || code == 0x80000003u)) {
         wchar_t text[MAXP + 768];
         swprintf(text, MAXP + 768, ui_str(S_CRASH_MSG), (unsigned long)code, g_logs);
         if (MessageBoxW(NULL, text, L"Tokyo Jungle", MB_YESNO | MB_ICONERROR) == IDYES)

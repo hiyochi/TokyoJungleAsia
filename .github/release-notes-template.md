@@ -14,7 +14,7 @@
   - 主界面新增 **画质增强…** 弹窗（集中管理上述 10 项参数，支持方向键、恢复默认、取消回滚）。
   - 内置实时日志查看器（自动刷新，取代外部记事本）；从启动器启动游戏时隐藏控制台窗口。
   - 独立解压包支持检查更新与 SHA-256 校验一键自升级（RecompLauncher 托管安装自动交给 RecompLauncher 管理）。
-- **RecompLauncher 完整支持与成就系统（实验性）**：`recomplauncher.json` 支持 `.iso`、Redump 正版校验徽章、`keeps_copy` 重建并已暴露全部 10 项画质参数；接入 **Recomp Achievements**（原生 13 奖杯多语言上报）、**Rich Presence** 与**排行榜分数上报**（仅在 `RL_SESSION` / `RL_ACH_TEST` 下激活）。
+- **RecompLauncher 完整支持与成就系统（实验性）**：`recomplauncher.json` 已全面迁移至 `{data}`（`recompdata`）便携目录（保留 `saves` 原顺序无缝兼容迁移），支持 `.iso`、Redump 正版校验徽章、完整的 `keeps_copy` 重建（`folders.game`、`start.args` 不再依赖源 ISO、修复 `already_built()` 在删除源 ISO 后误判）、`prepare.options` 显式 RPCS3 下载许可勾选与 SHA-256 强制校验、PowerShell / 日志 UTF-8 输出、托管模式下禁用崩溃弹窗与原生 GUI 回退，将本地游戏路径拆至不同步的 `local-paths.ini`，并暴露全部画质增强参数及纹理目录快捷入口；接入 **Recomp Achievements**（原生 13 奖杯多语言上报）、**Rich Presence** 与**排行榜分数上报**（仅在 `RL_SESSION` / `RL_ACH_TEST` 下激活）。
 - **音频、GCM 与调试工具（移植自 `dysasm/ps3recomp-ce`）**：ITU-R 7.1 声道下混 + 1 ms 峰值限幅（消除大音量爆音）、WASAPI 打开失败清理重开、`cellGcmGetLastFlipTime` 微秒时钟单位修复、默认 GCM FIFO 字大小、`cellSail` 回调 `userParam` 回传修复，以及可选 HLE / 系统调用 JSONL 追踪与 RPCS3 差分对比工具（`tools/hle_trace/`）。
 
 ## 下载与使用（Windows 10/11 x64）

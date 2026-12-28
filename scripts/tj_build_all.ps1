@@ -30,20 +30,33 @@ param(
     [Alias('Rap')][string]$RapFile = '',  # the game's .rap license, anywhere; empty = looked for as below
     [string]$Iso = '',          # a PS3 disc .iso to extract PS3_GAME from (auto-extracted to <Root>\gamedata)
     [string]$Ps3Recomp = '',    # ps3recomp checkout path; empty = sibling of this project
+    [string]$DataDir = '',      # mutable data root (RECOMPLAUNCHER_DATA); empty = -Root
+    [switch]$AllowRpcs3Download,# consent flag from RecompLauncher prepare.options
     [switch]$Bundled            # the release zip's tools\ (zig, Python, CMake, Ninja) and
                                 # source\ (this project, patched ps3recomp): no winget, no Git,
                                 # no Visual Studio
 )
 $ErrorActionPreference = 'Continue'
-# Python's text in UTF-8 whatever Windows' language: with Japanese Windows (cp932) its print of
-# a "—" stopped the build.
+# Force UTF-8 for both Python and PowerShell progress/error output (required by RecompLauncher).
 $env:PYTHONUTF8 = '1'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
 $Root = (Resolve-Path -LiteralPath $Root).ProviderPath
+$DataRootRaw = if ($DataDir) { $DataDir } elseif ($env:RECOMPLAUNCHER_DATA) { $env:RECOMPLAUNCHER_DATA } else { $Root }
+if (-not (Test-Path -LiteralPath $DataRootRaw)) {
+    New-Item -ItemType Directory -Force -Path $DataRootRaw | Out-Null
+}
+$DataRoot = (Resolve-Path -LiteralPath $DataRootRaw).ProviderPath
+$IsDataMode = ($DataRoot.TrimEnd('\', '/') -ine $Root.TrimEnd('\', '/'))
 $Repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
-$Work = Join-Path $Root '.build'
+$Work = Join-Path $DataRoot '.build'
 $Tools = Join-Path $Root 'tools'
+$GameDataDir = Join-Path $DataRoot 'gamedata'
+$Engine = Join-Path $DataRoot 'engine'
 $BuildDir = if ($Bundled) { 'build-zig' } else { 'build-clang' }
-$Log = Join-Path $Root 'build.log'
+$Log = if ($IsDataMode) { Join-Path (Join-Path $DataRoot 'logs') 'build.log' } else { Join-Path $DataRoot 'build.log' }
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Log) | Out-Null
 $PinnedRecomp = 'd7fff845aca42b5083791801a01d150f5f0ec18c'
 # Per release: the title id in PARAM.SFO, the license, the SHA-256 of the decrypted v1.00 EBOOT.
 $Releases = [ordered]@{
@@ -156,7 +169,7 @@ function Find-WingetExe($pattern, $exe) {
 function Expand-TjIso($isoPath) {
     $item = Get-Item -LiteralPath $isoPath -ErrorAction SilentlyContinue
     if (-not $item -or $item.PSIsContainer) { Fail-Input "ISO image $isoPath was not found" }
-    $dest = Join-Path $Root (Join-Path 'gamedata' $item.BaseName)
+    $dest = Join-Path $GameDataDir $item.BaseName
     $hasBoth = (Test-Path -LiteralPath (Join-Path $dest 'PARAM.SFO')) -and
                (Test-Path -LiteralPath (Join-Path $dest 'USRDIR\EBOOT.BIN'))
     if (-not $hasBoth) {
@@ -198,16 +211,26 @@ if ($Iso) {
     }
 } else {
     # No -Game (e.g. RecompLauncher keeps_copy rebuild after the player deleted the .iso):
-    # prefer the folder recorded in launcher.ini [paths] game= (relative to $Root or absolute).
-    $iniPath = Join-Path $Root 'launcher.ini'
-    if (Test-Path -LiteralPath $iniPath) {
+    # prefer local-paths.ini (data mode) or launcher.ini [paths] game= (relative to $DataRoot or absolute).
+    $pathCandidates = if ($IsDataMode) {
+        @((Join-Path $DataRoot 'local-paths.ini'), (Join-Path $DataRoot 'launcher.ini'), (Join-Path $Root 'launcher.ini'))
+    } else {
+        @((Join-Path $Root 'launcher.ini'))
+    }
+    foreach ($iniPath in $pathCandidates) {
+        if ($game) { break }
+        if (-not (Test-Path -LiteralPath $iniPath)) { continue }
         $inPaths = $false
         foreach ($line in [IO.File]::ReadAllLines($iniPath)) {
             $t = $line.Trim()
             if ($t.StartsWith('[')) { $inPaths = ($t -ieq '[paths]'); continue }
             if ($inPaths -and $t -match '^game\s*=\s*(.+)$') {
                 $p = $Matches[1].Trim().Trim('"')
-                if ($p -and -not [IO.Path]::IsPathRooted($p)) { $p = Join-Path $Root $p }
+                if ($p -and -not [IO.Path]::IsPathRooted($p)) {
+                    $pData = Join-Path $DataRoot $p
+                    $pRoot = Join-Path $Root $p
+                    $p = if (Test-Path -LiteralPath $pData) { $pData } else { $pRoot }
+                }
                 $game = Resolve-GameFolder $p
                 break
             }
@@ -220,10 +243,13 @@ if ($Iso) {
         }
     }
     if (-not $game) {
-        # Disc images unpack PS3_GAME into <Root>\gamedata\<name> (one level below gamedata).
-        foreach ($d in (Get-ChildItem -LiteralPath (Join-Path $Root 'gamedata') -Directory -ErrorAction SilentlyContinue)) {
-            $game = Resolve-GameFolder $d.FullName
+        # Disc images unpack PS3_GAME into <DataRoot>\gamedata\<name> (one level below gamedata).
+        foreach ($gd in (@($GameDataDir, (Join-Path $Root 'gamedata')) | Select-Object -Unique)) {
             if ($game) { break }
+            foreach ($d in (Get-ChildItem -LiteralPath $gd -Directory -ErrorAction SilentlyContinue)) {
+                $game = Resolve-GameFolder $d.FullName
+                if ($game) { break }
+            }
         }
     }
     if (-not $game) {
@@ -231,7 +257,7 @@ if ($Iso) {
             Where-Object { $_.Length -gt 0 } | Select-Object -First 1
         if ($isoFile) { $game = Get-Item -LiteralPath (Expand-TjIso $isoFile.FullName) }
     }
-    if (-not $game) { Fail-Input "no folder with USRDIR\EBOOT.BIN and PARAM.SFO (or .iso) in $Root" }
+    if (-not $game) { Fail-Input "no folder with USRDIR\EBOOT.BIN and PARAM.SFO (or .iso) in $DataRoot or $Root" }
 }
 $gameFolderFull = $game.FullName
 $sfoBytes = [IO.File]::ReadAllBytes((Join-Path $gameFolderFull 'PARAM.SFO'))
@@ -256,11 +282,11 @@ if ($RapFile) {
     if (-not $rap -or $rap.PSIsContainer) { Fail-Input "the license $RapFile was not found" 'rap' }
 }
 if (-not $rap -and $release.Rap) {
-    $rapDirs = @($Root, $gameFolderFull, (Split-Path $gameFolderFull)) | Select-Object -Unique
+    $rapDirs = @($Root, $DataRoot, $gameFolderFull, (Split-Path $gameFolderFull)) | Select-Object -Unique
     $rap = @($release.Rap, '*.rap') | ForEach-Object { $filter = $_
         $rapDirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter $filter -ErrorAction SilentlyContinue } } |
         Select-Object -First 1
-    if (-not $rap) {
+    if (-not $rap -and -not $Launcher) {
         $rpcs3Dirs = @('C:\Emulator\PS3', (Join-Path $env:ProgramFiles 'RPCS3'),
                        (Join-Path $env:USERPROFILE 'scoop\apps\rpcs3\current'))
         $shell = New-Object -ComObject WScript.Shell
@@ -278,8 +304,13 @@ if (-not $rap -and $release.Rap) {
             Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 | ForEach-Object { Get-Item -LiteralPath $_ }
     }
     if (-not $rap) {
-        Fail-Input ("the license is missing: put $($release.Rap) in $Root or in the game folder " +
-                    "(RPCS3 keeps it in its dev_hdd0\home\00000001\exdata folder)") 'rap'
+        $hint = if ($Launcher) {
+            "the license is missing: pick $($release.Rap) in the license row (or place it next to your game folder or ISO)"
+        } else {
+            "the license is missing: put $($release.Rap) in $Root or in the game folder " +
+            "(RPCS3 keeps it in its dev_hdd0\home\00000001\exdata folder)"
+        }
+        Fail-Input $hint 'rap'
     }
 }
 Write-Host "    game: $gameFolderFull ($($release.Id) / $region)   license: $(if ($rap) { $rap.FullName } else { 'not required' })"
@@ -301,7 +332,7 @@ $ZigBin = Join-Path $Work 'zig-bin'
 New-Item -ItemType Directory -Force -Path $ZigBin | Out-Null
 foreach ($w in @(@('zig-cc', 'cc -target x86_64-windows-gnu'), @('zig-c++', 'c++ -target x86_64-windows-gnu'),
                  @('zig-ar', 'ar'), @('zig-ranlib', 'ranlib'))) {
-    "@`"%~dp0..\..\tools\zig\zig.exe`" $($w[1]) %*" | Set-Content -LiteralPath (Join-Path $ZigBin "$($w[0]).cmd") -Encoding ASCII
+    "@`"$zig`" $($w[1]) %*" | Set-Content -LiteralPath (Join-Path $ZigBin "$($w[0]).cmd") -Encoding ASCII
 }
 $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $Work 'zig-cache'
 $env:ZIG_LOCAL_CACHE_DIR = $env:ZIG_GLOBAL_CACHE_DIR
@@ -455,36 +486,48 @@ $edatBackup = "$edat.original"
 $inElf = Join-Path $InDir 'EBOOT.ELF'
 # Decrypt again when input\ holds the other release's EBOOT (or none).
 $needElf = -not (Test-Path $inElf) -or (Get-FileHash $inElf -Algorithm SHA256).Hash -ne $release.ElfSha
-# Under RecompLauncher the decrypted tj.edat is engine\tj.edat; the player's own is left as it is.
-$engineEdat = Join-Path $Root 'engine\tj.edat'
+# Under RecompLauncher the decrypted tj.edat is <DataRoot>\engine\tj.edat; the player's own is left as it is.
+$engineEdat = Join-Path $Engine 'tj.edat'
 $needEdat = if (-not $release.Edat) { $false }
             elseif ($Launcher) { $needElf -or -not (Test-Path -LiteralPath $engineEdat) }
             else { -not (Test-Path -LiteralPath $edat) -or (Get-Item -LiteralPath $edat).Length -ne 22 }
 # The latest portable RPCS3, into .build\rpcs3 over any older copy there.
 function Get-Rpcs3 {
-    Say 'Downloading the latest RPCS3 (github.com/RPCS3/rpcs3-binaries-win)'
+    if ($Launcher -and -not $AllowRpcs3Download) {
+        Fail 'RPCS3 download was not approved. Enable the "Allow downloading portable RPCS3" option in Easy Setup and run Set Up again.'
+    }
+    Say 'Downloading the latest RPCS3 (github.com/RPCS3/rpcs3-binaries-win)' 0.16
     $rel = curl.exe -sL https://api.github.com/repos/RPCS3/rpcs3-binaries-win/releases/latest | ConvertFrom-Json
     $asset = $rel.assets | Where-Object { $_.name -like '*_win64_msvc.7z' } | Select-Object -First 1
     $hash = $rel.assets | Where-Object { $_.name -like '*_win64_msvc.7z.sha256' } | Select-Object -First 1
     if (-not $asset) { Fail 'could not find the RPCS3 download' }
-    $archive = Join-Path $Work 'rpcs3.7z'
-    Run 'download RPCS3' { curl.exe -sL -o $archive $asset.browser_download_url }
-    if ($hash) {
-        $want = ((curl.exe -sL $hash.browser_download_url) -split '\s+')[0].ToUpper()
-        if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $want) { Fail 'the RPCS3 download is corrupt (SHA-256)' }
+    if (-not $hash) { Fail 'could not find the RPCS3 SHA-256 checksum file' }
+    $dlDir = if ($env:TEMP -and (Test-Path -LiteralPath $env:TEMP)) { $env:TEMP } else { $Work }
+    $archive = Join-Path $dlDir 'tj-rpcs3.7z'
+    Say-Progress 0.17 "Downloading $($asset.name)"
+    Run 'download RPCS3' { curl.exe -fSL --retry 3 --retry-all-errors -o $archive $asset.browser_download_url }
+    $want = ((curl.exe -fSL $hash.browser_download_url) -split '\s+')[0].ToUpper()
+    if (-not $want -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $want) {
+        Remove-Item -Force -ErrorAction SilentlyContinue $archive
+        Fail 'the RPCS3 download is corrupt (SHA-256 mismatch)'
     }
+    Say-Progress 0.19 'Extracting portable RPCS3'
     $dir = Join-Path $Work 'rpcs3'
     if (Test-Path $dir) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dir }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    # Windows' own tar opens this .7z only on recent builds; older Windows 10
-    # fails with "LZMA codec is unsupported". Then use 7-Zip (installed if missing).
-    # Windows' own by its full path: a tar from MSYS2 or Git earlier in PATH reads "D:" as a host.
-    & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $dir *>&1 | ForEach-Object { "$_" } | Add-LogStream
-    if ($LASTEXITCODE -or -not (Test-Path (Join-Path $dir 'rpcs3.exe'))) {
-        $sevenZip = Find-7Zip
-        if (-not $sevenZip) { Winget-Install '7zip.7zip' @(); $sevenZip = Find-7Zip }
-        if (-not $sevenZip) { Fail 'could not extract RPCS3: install 7-Zip (https://7-zip.org) and build again' }
-        Run 'extract RPCS3 (7-Zip)' { & $sevenZip x -y "-o$dir" $archive }
+    try {
+        # Windows' own tar opens this .7z only on recent builds; older Windows 10
+        # fails with "LZMA codec is unsupported". Then use 7-Zip (installed if missing).
+        # Windows' own by its full path: a tar from MSYS2 or Git earlier in PATH reads "D:" as a host.
+        & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $dir *>&1 | ForEach-Object { "$_" } | Add-LogStream
+        if ($LASTEXITCODE -or -not (Test-Path (Join-Path $dir 'rpcs3.exe'))) {
+            $sevenZip = Find-7Zip
+            if (-not $sevenZip) { Winget-Install '7zip.7zip' @(); $sevenZip = Find-7Zip }
+            if (-not $sevenZip) { Fail 'could not extract RPCS3: install 7-Zip (https://7-zip.org) and build again' }
+            Run 'extract RPCS3 (7-Zip)' { & $sevenZip x -y "-o$dir" $archive }
+        }
+    } finally {
+        Remove-Item -Force -ErrorAction SilentlyContinue $archive
     }
     return Join-Path $dir 'rpcs3.exe'
 }
@@ -652,12 +695,12 @@ Pop-Location
 
 # --- 5. Assemble ---------------------------------------------------------------------------
 Say 'Assembling the game folder' 0.98
-$Engine = Join-Path $Root 'engine'
 New-Item -ItemType Directory -Force -Path (Join-Path $Engine 'input') | Out-Null
 Copy-Item $Exe $Engine -Force
 Copy-Item $ffmpeg $Engine -Force
 Copy-Item (Join-Path $InDir 'EBOOT.ELF'), (Join-Path $InDir 'PARAM.SFO') (Join-Path $Engine 'input') -Force
-if (-not (Test-Path (Join-Path $Engine 'controls.ini'))) { Copy-Item (Join-Path $Repo 'controls.ini') $Engine }
+$controlsDest = if ($IsDataMode) { Join-Path $DataRoot 'controls.ini' } else { Join-Path $Engine 'controls.ini' }
+if (-not (Test-Path -LiteralPath $controlsDest)) { Copy-Item (Join-Path $Repo 'controls.ini') $controlsDest }
 Set-Content -LiteralPath (Join-Path $Engine 'version.txt') -Value $Head.Trim() -Encoding ASCII
 if (-not $keepLauncher) {
     try { Copy-Item $launcherExe $launcherDest -Force -ErrorAction Stop }
@@ -667,11 +710,16 @@ if (-not $keepLauncher) {
         Copy-Item $launcherExe $launcherDest -Force
     }
 }
-$ini = Join-Path $Root 'launcher.ini'
-# Always point launcher.ini at the folder this build resolved and validated (a new -Iso or
-# -Game must not be ignored because of a stale game= line from an earlier build).
-$iniGame = if ((Split-Path $gameFolderFull -Parent) -eq $Root) { Split-Path $gameFolderFull -Leaf } else { $gameFolderFull }
-if (-not (Test-Path $ini)) {
+$ini = if ($IsDataMode) { Join-Path $DataRoot 'local-paths.ini' } else { Join-Path $DataRoot 'launcher.ini' }
+# Always point local-paths.ini (data mode, excluded from cloud saves) or launcher.ini at the
+# folder this build resolved and validated so cloud-synced settings never leak absolute local paths.
+$dataPrefix = $DataRoot.TrimEnd('\', '/') + '\'
+$iniGame = if ($gameFolderFull.StartsWith($dataPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    $gameFolderFull.Substring($dataPrefix.Length)
+} else {
+    $gameFolderFull
+}
+if (-not (Test-Path -LiteralPath $ini)) {
     "[paths]`r`ngame=$iniGame`r`n" | Set-Content -LiteralPath $ini -Encoding Default
 } else {
     $text = Get-Content -LiteralPath $ini -Raw

@@ -191,7 +191,8 @@ class RecompLauncherManifestTest(unittest.TestCase):
         pargs = m["prepare"]["args"]
         self.assertIn("--game={input:game}", pargs)
         self.assertIn("--rap={input:rap}", pargs)
-        self.assertIn("--game={input:game}", m["start"]["args"])
+        # start.args must not depend on {input:game} so keeps_copy + done work after deleting the ISO.
+        self.assertNotIn("--game={input:game}", m["start"]["args"])
 
 
 class LauncherIsoCTest(unittest.TestCase):

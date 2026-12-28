@@ -69,9 +69,10 @@ class RecompLauncherSdkTest(unittest.TestCase):
         self.assertEqual(m["format"], 1)
         self.assertEqual(m["repo"], "hiyochi/TokyoJungleAsia")
         # Start goes straight into the game and says so for Full Support.
+        # start.args must NOT include {input:game} so done + keeps_copy work without the source copy.
         self.assertEqual(m["start"]["opens"], "game")
         self.assertIn("TokyoJungle.exe", m["start"]["program"])
-        self.assertIn("--game={input:game}", m["start"]["args"])
+        self.assertNotIn("--game={input:game}", m["start"]["args"])
         # -play skips our own settings window on Play from RecompLauncher.
         self.assertTrue(any("play" in a for a in m["start"]["args"]))
 
@@ -95,8 +96,17 @@ class RecompLauncherSdkTest(unittest.TestCase):
         self.assertIn("--rap={input:rap}", p["args"])
         self.assertTrue(p.get("done"))
         for path in p["done"]:
-            self.assertTrue(path.startswith(("{install}/", "{data}/")), path)
+            self.assertTrue(path.startswith("{data}/"), path)
         self.assertEqual(m["start"]["program"], m["prepare"]["program"])
+        # keeps_copy requires folders.game.
+        self.assertEqual(m["folders"]["game"], [{"path": "{data}/gamedata"}])
+        # RPCS3 download must be an explicit required prepare.options consent tick with license.
+        opts = {o["id"]: o for o in p.get("options", [])}
+        self.assertIn("rpcs3", opts)
+        self.assertTrue(opts["rpcs3"].get("required"))
+        self.assertEqual(opts["rpcs3"].get("os"), ["windows"])
+        self.assertIn("--allow-rpcs3-download", opts["rpcs3"].get("args", []))
+        self.assertTrue(opts["rpcs3"]["license"]["url"].startswith("https://"))
 
     def test_self_update_and_exit_codes_and_paths(self):
         m = self.m
@@ -112,13 +122,20 @@ class RecompLauncherSdkTest(unittest.TestCase):
             x for s in m.get("saves", []) for x in [s]
         ]))
         for s in m.get("saves", []):
-            self.assertTrue(s.startswith(("{install}/", "{data}/")), s)
-        # Existing saves order preserved (positional backup/restore contract).
-        self.assertEqual(m["saves"][:3], [
-            "{install}/engine/savedata",
-            "{install}/engine/controls.ini",
-            "{install}/launcher.ini",
+            self.assertTrue(s.startswith("{data}/"), s)
+        # Existing saves order preserved in-place when moving to {data} (positional backup/restore contract).
+        self.assertEqual(m["saves"], [
+            "{data}/savedata",
+            "{data}/controls.ini",
+            "{data}/launcher.ini",
         ])
+        # Shader cache lives under {data}/cache and actions expose textures folder.
+        self.assertEqual(m["folders"]["textures"], [{"path": "{data}/textures"}])
+        actions = {a["id"]: a for a in m.get("actions", [])}
+        self.assertEqual(actions["shaders"]["clear"], "cache/shader-cache")
+        self.assertEqual(actions["textures"]["open"], "textures")
+        # Invalid/no-op settings window toggle is not exposed when start.args passes -play.
+        self.assertNotIn("window", {s["id"] for s in m["settings"]})
         # Mods disabled explicitly so store profiles don't add a Mods tab without a loader.
         self.assertIs(m.get("mods"), False)
         # launcher.ini must NOT be shipped in release zip (would overwrite settings on update).
@@ -199,7 +216,7 @@ class RecompLauncherSdkTest(unittest.TestCase):
         # controls config points at controls.ini as ini
         ctrl_cfg = next(c for c in self.m["config"] if c["id"] == "controls")
         self.assertEqual(ctrl_cfg["format"], "ini")
-        self.assertIn("{install}/engine/controls.ini", ctrl_cfg["file"][0]["path"])
+        self.assertIn("{data}/controls.ini", ctrl_cfg["file"][0]["path"])
 
         # Every default token is accepted by cellPad.c's pad_key_from_name.
         for k, v in st["defaults"].items():
@@ -234,14 +251,28 @@ class RecompLauncherSdkTest(unittest.TestCase):
 
     def test_build_script_supports_rebuild_without_game_arg(self):
         ps1 = (ROOT / "scripts" / "tj_build_all.ps1").read_text(encoding="utf-8")
-        # Empty -Game branch must consult launcher.ini [paths] game= and gamedata subfolders.
+        # Empty -Game branch must consult local-paths.ini / launcher.ini [paths] game= and gamedata subfolders.
         self.assertIn("[IO.File]::ReadAllLines($iniPath)", ps1)
+        self.assertIn("local-paths.ini", ps1)
         self.assertIn("Join-Path $Root 'gamedata'", ps1)
-        # Launcher recognises an iso path by extension for the kept-extracted fallback.
+        # UTF-8 console output and consent-gated RPCS3 download with mandatory SHA-256.
+        self.assertIn("[Console]::OutputEncoding = $utf8NoBom", ps1)
+        self.assertIn("AllowRpcs3Download", ps1)
+        self.assertIn("if (-not $hash)", ps1)
+        self.assertIn("if (-not $rap -and -not $Launcher)", ps1)
+        # Launcher recognises an iso path by extension for the kept-extracted fallback,
+        # without requiring the deleted .iso file to still exist in already_built().
         lc = (ROOT / "tools" / "launcher" / "launcher.c").read_text(encoding="utf-8")
         self.assertIn("static int path_is_iso_name(", lc)
         self.assertIn("if (!path_is_iso_name(iso)) return 0;", lc)
         self.assertIn("if (extracted_for_iso_built(game, tmp)) wcscpy(game, tmp);", lc)
+        self.assertIn("if (extracted_for_iso_built(game, NULL)) return 1;", lc)
+        self.assertNotIn("if (is_iso_file(game)) return extracted_for_iso_built(game, NULL);", lc)
+        # RecompLauncher mode must never block on crash MessageBox or open native GUI on -play.
+        self.assertIn("if (is_recomp_env() && arg_play) return 1;", lc)
+        self.assertIn("if (!is_recomp_env() && (code >= 0xC0000000u || code == 0x80000003u))", lc)
+        self.assertIn("RECOMPLAUNCHER_DATA", lc)
+        self.assertIn("[Console]::OutputEncoding = $utf8NoBom", lc)
 
 
 if __name__ == "__main__":
