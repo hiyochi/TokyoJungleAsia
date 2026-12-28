@@ -20,18 +20,18 @@ index 60be573c..9314c420 100644
 +            return;
 +        }
 +    }
-++    /* TJ_DLC_DIR: the player's DLC, decrypted by the launcher's DLC button (engine\dlc).
-++     * One that isn't there is looked for in the game folder, as usual. */
-++    static const char* dlc_dir = nullptr; static int dlc_init = 0;
-++    if (!dlc_init) { dlc_dir = getenv("TJ_DLC_DIR"); dlc_init = 1; }
-++    static const char dlc_folder[] = "/USRDIR/data/dlc/";
-++    const char* dlc = dlc_dir && *dlc_dir ? strstr(guest, dlc_folder) : nullptr;
-++    if (dlc) {
-++        snprintf(out, cap, "%s/%s", dlc_dir, dlc + sizeof(dlc_folder) - 1);
-++        for (char* p = out; *p; p++) if (*p == '\\') *p = '/';
-++        struct stat st;
-++        if (stat(out, &st) == 0) return;
-++    }
++    /* TJ_DLC_DIR: the player's DLC, decrypted by the launcher's DLC button (engine\dlc).
++     * One that isn't there is looked for in the game folder, as usual. */
++    static const char* dlc_dir = nullptr; static int dlc_init = 0;
++    if (!dlc_init) { dlc_dir = getenv("TJ_DLC_DIR"); dlc_init = 1; }
++    static const char dlc_folder[] = "/USRDIR/data/dlc/";
++    const char* dlc = dlc_dir && *dlc_dir ? strstr(guest, dlc_folder) : nullptr;
++    if (dlc) {
++        snprintf(out, cap, "%s/%s", dlc_dir, dlc + sizeof(dlc_folder) - 1);
++        for (char* p = out; *p; p++) if (*p == '\\') *p = '/';
++        struct stat st;
++        if (stat(out, &st) == 0) return;
++    }
      /* A package-style game root contains PARAM.SFO and USRDIR directly, while
       * guest paths still name /dev_hdd0/game/<title>/... . Allow a boot harness
       * to point that title directory at the extracted package without requiring

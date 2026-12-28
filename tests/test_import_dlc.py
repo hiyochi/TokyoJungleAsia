@@ -116,6 +116,26 @@ class UpstreamSyncSourceTest(unittest.TestCase):
         self.assertIn("CMAKE_HOME_DIRECTORY:INTERNAL=", ps1)
         self.assertLess(ps1.index("CMAKE_HOME_DIRECTORY:INTERNAL="), ps1.index("Run 'cmake configure'"))
 
+    def test_edat_patch_hunk_counts_and_clean_prefixes(self):
+        lines = (SCRIPT.parents[1] / "patches" / "ps3recomp" / "tj-edat-file.patch").read_text("ascii").splitlines()
+        added = [l for l in lines if l.startswith("+") and not l.startswith("+++")]
+        self.assertTrue(added)
+        self.assertFalse(any(l.startswith("++") for l in added), "stray literal '+' in added C++ lines")
+        counts = expected = None
+        for l in lines:
+            m = re.match(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", l)
+            if m:
+                if counts is not None:
+                    self.assertEqual(counts, expected)
+                counts, expected = [0, 0], [int(m.group(1) or 1), int(m.group(2) or 1)]
+            elif counts is not None and l and l[0] in " +-":
+                if l[0] in " -":
+                    counts[0] += 1
+                if l[0] in " +":
+                    counts[1] += 1
+        if counts is not None:
+            self.assertEqual(counts, expected)
+
 
 if __name__ == "__main__":
     unittest.main()
