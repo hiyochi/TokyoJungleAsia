@@ -20,7 +20,8 @@
 # The launcher adds -Game <folder> (the game folder, anywhere; the .rap may also sit in it
 # or next to it) and -Progress (prints "progress <0..1> <text>" lines for its setup screen
 # and RecompLauncher's). From RecompLauncher it may add -Rap <file>, the license the player
-# picked; it is used before any other.
+# picked; it is used before any other. A bundled rebuild launched by a running launcher
+# adds -KeepLauncher so the launcher's own exe is neither recompiled nor replaced.
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [string]$Rpcs3 = '',        # existing rpcs3.exe; empty = auto-detect or download
@@ -34,9 +35,10 @@ param(
     [string]$Dlc = '',          # DLC packages (.pkg), '|' between them: adds them to <DataRoot>\engine\dlc
                                 # (tj_import_dlc.ps1) and builds nothing
     [switch]$AllowRpcs3Download,# consent flag from RecompLauncher prepare.options
-    [switch]$Bundled            # the release zip's tools\ (zig, Python, CMake, Ninja) and
+    [switch]$Bundled,           # the release zip's tools\ (zig, Python, CMake, Ninja) and
                                 # source\ (this project, patched ps3recomp): no winget, no Git,
                                 # no Visual Studio
+    [switch]$KeepLauncher       # keep an existing $Root\TokyoJungle.exe instead of rebuilding/replacing it
 )
 $ErrorActionPreference = 'Continue'
 # Force UTF-8 for both Python and PowerShell progress/error output (required by RecompLauncher).
@@ -693,9 +695,10 @@ if (-not (Test-Path $Exe)) { Fail 'the compile did not produce tokyojungle.exe' 
 Set-Content -LiteralPath $BuiltMark -Value $BuildStamp -Encoding ASCII
 
 # Under RecompLauncher, TokyoJungle.exe is the release's own launcher, built from this same
-# commit: it is kept as it is, so the build never replaces the program players start.
+# commit; with -KeepLauncher a running launcher rebuilds the bundled engine for its own
+# commit. Either way the existing launcher is kept, never replacing the running program.
 $launcherDest = Join-Path $Root 'TokyoJungle.exe'
-$keepLauncher = $env:RECOMPLAUNCHER -eq '1' -and (Test-Path -LiteralPath $launcherDest)
+$keepLauncher = ($KeepLauncher -or $env:RECOMPLAUNCHER -eq '1') -and (Test-Path -LiteralPath $launcherDest)
 if (-not $keepLauncher) {
 Say 'Compiling the launcher' 0.96
 $launcherSrc = Join-Path $Repo 'tools\launcher\launcher.c'

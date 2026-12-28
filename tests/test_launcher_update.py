@@ -92,8 +92,19 @@ class LauncherUpdateWiringTest(unittest.TestCase):
         self.assertIn('"-DTJ_VERSION=$rv"', build)
         self.assertIn("-lwinhttp -lbcrypt", build)
         self.assertIn("winhttp.lib bcrypt.lib", build)
-        # Rebuilds inside a release bundle keep launcher.ini and engine intact.
-        self.assertIn("$keepLauncher = $env:RECOMPLAUNCHER -eq '1'", build)
+        # Rebuilds inside a release bundle keep launcher.ini and engine intact. A bundled
+        # rebuild started by a running launcher also keeps its own exe (-KeepLauncher), without
+        # faking RECOMPLAUNCHER=1; manual script runs still rebuild/replace the launcher.
+        self.assertIn("[switch]$KeepLauncher", build)
+        self.assertIn(
+            "$keepLauncher = ($KeepLauncher -or $env:RECOMPLAUNCHER -eq '1') -and (Test-Path -LiteralPath $launcherDest)",
+            build,
+        )
+        self.assertIn("[switch]$KeepLauncher)", c)
+        self.assertIn("if ($KeepLauncher) { $a += '-KeepLauncher' }", c)
+        self.assertIn('g_commit[0] ? L" -KeepLauncher" : L""', c)
+        self.assertLess(c.index("if ($KeepLauncher) { $a += '-KeepLauncher' }"),
+                        c.index("# DLC from a source checkout"))
 
         iso_py = (ROOT / "tests" / "test_launcher_iso.py").read_text(encoding="utf-8")
         self.assertIn('"-lwinhttp", "-lbcrypt"', iso_py)

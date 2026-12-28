@@ -239,7 +239,7 @@ static const wchar_t* g_arg_game_opt; /* --game from the command line, kept for 
  * script with the zip's tools\ (-Bundled). Otherwise: Git, this launcher's version of the
  * project in .build\tokyojungle, then its build script. Written to .build\setup.ps1 and run. */
 static const char k_setup_ps1[] =
-    "param([string]$Root, [string]$Game = '', [string]$Commit = '', [switch]$Rebuild, [string]$Rap = '', [string]$DataDir = '', [string]$Dlc = '', [switch]$AllowRpcs3Download)\r\n"
+    "param([string]$Root, [string]$Game = '', [string]$Commit = '', [switch]$Rebuild, [string]$Rap = '', [string]$DataDir = '', [string]$Dlc = '', [switch]$AllowRpcs3Download, [switch]$KeepLauncher)\r\n"
     "$ErrorActionPreference = 'Continue'\r\n"
     "$utf8NoBom = New-Object System.Text.UTF8Encoding($false)\r\n"
     "[Console]::OutputEncoding = $utf8NoBom\r\n"
@@ -259,6 +259,7 @@ static const char k_setup_ps1[] =
     "    if ($Game) { $a += @('-Game', $Game) }\r\n"
     "    if ($Rap) { $a += @('-Rap', $Rap) }\r\n"
     "    if ($Rebuild) { $a += '-Rebuild' }\r\n"
+    "    if ($KeepLauncher) { $a += '-KeepLauncher' }\r\n"
     "    & powershell.exe @a\r\n"
     "    exit $LASTEXITCODE\r\n"
     "}\r\n"
@@ -3267,8 +3268,11 @@ static int build_command(wchar_t* cmd, size_t n, const wchar_t* game) {
     const int r = rap && rap[0] && !g_dlc_running;
     const int d = g_data_mode && g_data[0];
     const int hd = g_dlc_running && g_dlc[0];
+    /* A bundled rebuild uses this same source commit (setup.ps1 passes -KeepLauncher on
+     * only for the bundled script), so keep the running TokyoJungle.exe as it is: replacing
+     * it would rename the live launcher to TokyoJungle.exe.old until the next start. */
     swprintf(cmd, n,
-             L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Root \"%ls\"%ls%ls%ls%hs%hs%ls%ls%ls%ls%ls%ls%ls%ls%ls%ls%ls",
+             L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Root \"%ls\"%ls%ls%ls%hs%hs%ls%ls%ls%ls%ls%ls%ls%ls%ls%ls%ls%ls",
              script, g_base,
              g ? L" -Game \"" : L"", g ? game : L"", g ? L"\"" : L"",
              g_commit[0] ? " -Commit " : "", g_commit,
@@ -3276,7 +3280,8 @@ static int build_command(wchar_t* cmd, size_t n, const wchar_t* game) {
              r ? L" -Rap \"" : L"", r ? rap : L"", r ? L"\"" : L"",
              d ? L" -DataDir \"" : L"", d ? g_data : L"", d ? L"\"" : L"",
              hd ? L" -Dlc \"" : L"", hd ? g_dlc : L"", hd ? L"\"" : L"",
-             g_allow_rpcs3_dl ? L" -AllowRpcs3Download" : L"");
+             g_allow_rpcs3_dl ? L" -AllowRpcs3Download" : L"",
+             g_commit[0] ? L" -KeepLauncher" : L"");
     return 1;
 }
 
