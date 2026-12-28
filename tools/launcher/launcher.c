@@ -4595,12 +4595,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         SetEnvironmentVariableW(L"TJ_SYSTEM_LANGUAGE", v);
     }
 
-    /* Start the game with the engine folder as working directory and wait. */
+    /* Start the game with the engine folder as working directory and wait.
+     * The game exe is console-subsystem: CREATE_NO_WINDOW keeps Windows from
+     * allocating a black console next to the game window. stdout/stderr still
+     * go to logs\stdout.log / logs\stderr.log via TJ_STDOUT_FILE/TJ_STDERR_FILE,
+     * and running tokyojungle.exe directly from a terminal is unchanged. */
     wchar_t cmd[MAXP + 4];
     swprintf(cmd, MAXP + 4, L"\"%ls\"", exe);
     STARTUPINFOW si = { sizeof si };
     PROCESS_INFORMATION pi;
-    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, engine, &si, &pi))
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, engine, &si, &pi))
         return fail(ui_str(S_ERR_START_GAME), exe);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 0;
