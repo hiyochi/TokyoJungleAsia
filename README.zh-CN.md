@@ -263,6 +263,16 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 
 **平滑与锐度**（游戏内 **F1**）：Smoothing 有 `Off`、`FXAA`、**`SMAA`**（默认）和 **`FSR 1`** 四种；选 `FSR 1` 时还可调下一项 **Sharpening**（`0%`/`25%`/`50%`/`75%`/`100%`，默认 `50%`，对应 RCAS 锐度 2.0～0.0 stops，保存到 `launcher.ini` 的 `[game] sharpness`）。另外新增 **额外锐化（Extra sharp）**（在 SMAA / FXAA / Off 下叠加独立 RCAS 锐化，`[game] post_sharp`）与 **色彩调校（Color grade）**（`关闭` / `鲜艳` / `通透` / `自定义`，`[game] color_grade`）。FSR 1 若初始化失败会自动回退 FXAA。`SMAA`、`FXAA` 替代了 PS3 原生的 MLAA（移植版跳过了 MLAA，因为它是单帧最耗时的环节）。
 
+**垂直同步节拍来源（`vblank_source`）**：当内部渲染分辨率高于 720p（`[video] scale=2` 或 `3`）时，模拟 60 Hz VBlank 的计时来源由 `launcher.ini` 的 `[video] vblank_source` 控制（也可在 RecompLauncher 的 **Advanced → VBlank Sync Source** 设置，启动游戏时生效；`scale=1` 引擎本就默认使用 QPC 节拍，不受此项影响）：
+
+- **`auto`（默认）**：在 **60 Hz 以及非 60 整数倍刷新率**（如 59、75、144 Hz）显示器上使用 **QPC 有理数 60 Hz 计时**；仅在 **120 / 180 / 240 Hz 等 60 整数倍高刷屏**上使用显示器节拍锁定（`TJ_VBLANK_SOURCE=display` + `TJ_PRESENT_PHASE=1`，按 `divisor` 对齐 Present）。
+- **`qpc`**：始终使用 QPC 60 Hz 计时。
+- **`display`**：始终使用 `IDXGIOutput::WaitForVBlank` 显示器垂直同步驱动 VBlank（v0.5.1 及以前在 `scale > 1` 时的行为）。
+
+默认从 `display` 改为 `auto`（60 Hz 走 QPC）来自实机 A/B 测试：在 RTX 3060 Ti / i5-12600KF / 1080p 60 Hz 显示器、内部 2560×1440 + 目标 1080p + FSR 1 无边框组合下，`display` 模式的无边框 `Present(1,0)` 经 DWM 合成，与 `WaitForVBlank` 节拍不同相，实测 `present→complete` 中位耗时约 11.8 ms（QPC 约 2.8 ms），帧间隔在 13–20 ms 间交替，并偶发触发 50 ms 看门狗回退（`fallback_no_tick_50ms`），游玩时 FPS 在 51–60 间波动；切到 QPC 后游玩段基本稳定 60 FPS（P95 帧间隔由 19.7 ms 降至 17.5 ms）。测试方法与数据见 [docs/TESTING.md](docs/TESTING.md)。
+
+**不要手动关闭纹理写监视（`TJ_TEXTURE_WRITE_WATCH`）**：启动器默认开启它（值为 `1`）用于复用未修改过的干净纹理快照；若设为 `0` 关闭，渲染器无法凭写标记证明贴图未变，会退化为对贴图逐字节比对与拷贝，实测 3D 场景直接跌到 20–23 FPS。
+
 **可选高画质增强参数（默认关闭，零额外开销）：** 在 `launcher.ini` 或环境变量中按需开启：强制 16× 各向异性过滤（`[video] aniso=16` / `TJ_ANISO`）、Mipmap LOD Bias（`[video] lod_bias=auto` / `TJ_LOD_BIAS`）、SMAA Ultra 预设（`[game] smaa_ultra=1` / `TJ_SMAA_ULTRA`）、阴影贴图放大（`[video] shadow_scale=2` / `TJ_SHADOW_SCALE`）、离屏 RT 安全放大（`[video] offrt_scale=2` / `TJ_OFFRT_SCALE`）、10-bit 交换链（`[video] backbuffer_10bit=1` / `TJ_BACKBUFFER_10BIT`）及 DDS 纹理导出/替换（`tex_dump` / `tex_replace` / `tex_dir`）。完整说明见 [docs/TECHNICAL.md](docs/TECHNICAL.md) 与 [patches/ps3recomp/README.md](patches/ps3recomp/README.md)。
 
 **为什么有 FSR 1，但没有 DLSS / FSR 2 / FSR 3：**

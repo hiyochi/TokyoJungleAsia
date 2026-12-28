@@ -18,6 +18,43 @@ Every result here comes from someone actually playing the game, not from a scrip
 Between the hands-on runs, every build was also checked with an automated hidden
 run: boot, menus, into Survival, frame rate and error checks.
 
+## VBlank source and texture write-watch A/B (2026-12-29)
+
+Hands-on A/B on one machine and one display: i5-12600KF, RTX 3060 Ti, AOC 1920×1080 **60 Hz** monitor
+(`[TJ-VBLANK-SOURCE] ... refresh_hz=60 divisor=1`), Asia v1.00 (`BCAS20233`), `scale=2` (2560×1440 internal)
+→ `output_res=monitor` (1920×1080), `smoothing=3` (FSR 1), `sharpness=25`, `fullscreen=1` (`borderless`),
+`output_res` resampling on. Each mode was launched directly against `engine/tokyojungle.exe` with the
+launcher's full `recommended` environment and real saves, with `TJ_FLIP_TIMELINE=1` enabled (pure
+timestamps, no thread sampling/suspension; ring of the last 1024 completed flips dumped on window close).
+Per-second FPS uses `TJ-PERF` windows and frame intervals come from `TJ-PRESENT-INTERVAL` `durations_us`.
+
+| Mode | `TJ_VBLANK_SOURCE` | `TJ_TEXTURE_WRITE_WATCH` | Result summary |
+|---|---|---|---|
+| `Base` | `display` (+ `TJ_PRESENT_PHASE=1`) | `1` | P50 interval 16.82 ms, P95 **19.71 ms**, P99 **23.73 ms**; 9 frames >50 ms (max **900.8 ms**); gameplay windows fluctuated between 51 and 60 FPS |
+| `NoWatch` | `display` | **`0`** | 3D gameplay (`draws` ~350–450) locked at **17–24 FPS**, P50 interval **41.42 ms** (`watch_hits_total=0`, no `lp_*` reuse stats) |
+| `QpcVblank` | `qpc` (env unset) | `1` | **28 of 29 gameplay seconds at 59–60 FPS** even with `draws` up to 567; P50 **16.68 ms**, P95 **17.49 ms**, P99 **19.69 ms**, 0 frames >100 ms (max 69.9 ms) |
+| `Clean` | `qpc` (env unset) | **`0`** | Same write-watch slowdown: 3D gameplay **17–24 FPS**, P50 interval **43.21 ms** — vblank source made no difference with write-watch off |
+
+Per-stage flip timings from `TJ-FLIP-TIMELINE` (last 1024 completed flips per run):
+
+- `Base` (`display`): publish→take P50 0.01 ms, take→present P50 1.6 ms, **present→complete P50 11.77 ms / P95 14.95 ms / P99 15.48 ms**.
+- `QpcVblank` (`qpc`): publish→take P50 0.0 ms, take→present P50 12.13 ms (presenter naturally paces Present to the QPC cadence), **present→complete P50 2.8 ms / P95 7.42 ms / P99 8.23 ms**.
+- An earlier uninstrumented run with `display` also logged two `TJ-VBLANK-SOURCE event=fallback_no_tick_50ms` transitions (measured rate 48.5 / 49.5 MHz, `irregular=1`, then `event=resume` at 54.9 MHz), rebasing QPC cadence mid-session.
+
+Conclusions that drove the code change:
+
+1. On 60 Hz borderless DWM presentation, `display`-locked VBlank (`IDXGIOutput::WaitForVBlank` thread) left
+   `present→complete` hovering near one refresh interval and intermittently missed 50 ms of display ticks,
+   causing visible judder even when the GPU and CPU were far from saturated. `qpc` restored tight ~60 FPS pacing.
+   Consequently `launcher.c` now defaults `[video] vblank_source` to `auto`: QPC on 60 Hz / non-60-multiple outputs
+   and `display` only on 60-multiple >=120 Hz outputs (`divisor >= 2`, where `TJ_PRESENT_PHASE=1` applies).
+   The `auto` selection table (60/59/75/144/165/120/180/240 Hz, explicit `qpc`/`display` overrides, `scale=1` no-op)
+   is unit-tested in `tests/test_launcher_iso.c`; **120/240 Hz `auto` behavior was not play-tested on real high-refresh hardware**.
+2. `TJ_TEXTURE_WRITE_WATCH=0` must stay off the user's optimization list: it disables clean-page snapshot reuse
+   (`mode=reuse-clean-pages`), dropping 3D gameplay to ~22 FPS regardless of vblank source.
+3. Runs were ~1–2 minute user-controlled sessions (not identical movement paths); comparisons use per-stage
+   distributions and `TJ-PERF` gameplay windows rather than single-second averages that include loads or stalls.
+
 ## Frame pacing (2-hour run, 2026-10-14)
 
 | Measure | Result |

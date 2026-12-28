@@ -358,6 +358,29 @@ default `50%`, saved as `[game] sharpness` in `launcher.ini`). F1 also exposes *
 (standalone RCAS sharpening for `SMAA`, `FXAA` or `Off`, `[game] post_sharp`) and **Color grade**
 (`Off` / `Vivid` / `Crisp` / `Custom`, `[game] color_grade`).
 
+**VBlank timing source (`vblank_source`):** when internal render resolution is above 720p
+(`[video] scale=2` or `3`), `launcher.ini`'s `[video] vblank_source` selects what drives emulated
+60 Hz VBlank ticks (also exposed in RecompLauncher under **Advanced → VBlank Sync Source**; applies
+at launch, no effect at `scale=1` which already defaults to QPC):
+
+- **`auto` (default):** uses the **QPC rational 60 Hz cadence** on **60 Hz and non-multiple-of-60**
+  monitors (e.g. 59, 75, 144 Hz), and display-locked vblanks (`TJ_VBLANK_SOURCE=display` +
+  `TJ_PRESENT_PHASE=1`, aligning Present to the `divisor`) only on **60-multiple high-refresh outputs**
+  (120 / 180 / 240 Hz).
+- **`qpc`:** always uses the QPC 60 Hz cadence.
+- **`display`:** always locks VBlank to `IDXGIOutput::WaitForVBlank` (pre-v0.5.2 behavior at `scale > 1`).
+
+Why `auto` on 60 Hz: on a 60 Hz monitor with borderless DWM composition, `display`-locked ticks were
+not phase-aligned with windowed `Present(1,0)` delivery. A hands-on A/B (RTX 3060 Ti, i5-12600KF,
+1080p 60 Hz, 2560×1440 internal → 1080p FSR 1) measured `present→complete` at ~11.8 ms median with
+`display` vs ~2.8 ms with QPC, plus intermittent `fallback_no_tick_50ms` watchdog fallbacks and
+51–60 FPS wobble; QPC held gameplay at ~60 FPS (P95 present interval 19.7 ms → 17.5 ms). Numbers are
+recorded in [docs/TESTING.md](docs/TESTING.md).
+
+**Keep texture write-watch on (`TJ_TEXTURE_WRITE_WATCH`, launcher default `1`):** it enables
+clean-page texture snapshot reuse. Forcing it to `0` removes the write-stamp shortcut so textures are
+byte-compared and copied instead of reused, dropping 3D gameplay to ~20–23 FPS in A/B runs.
+
 **Optional HQ rendering knobs (all default off, zero overhead):** `launcher.ini` / env vars also
 support forced anisotropic filtering (`[video] aniso=16` / `TJ_ANISO`), mipmap LOD bias
 (`[video] lod_bias=auto` / `TJ_LOD_BIAS`), `SMAA_PRESET_ULTRA` (`[game] smaa_ultra=1` /

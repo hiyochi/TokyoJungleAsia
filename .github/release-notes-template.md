@@ -12,6 +12,7 @@
   - 支持直接选择或自动发现 `.iso` 光盘镜像（内置 `extract_iso.py` 自动解包到 `gamedata\`）。
   - 启动器与游戏内 F1/F2 菜单支持**简体中文 / 英文双语**（简体中文 Windows 默认中文，`ui_lang=en` 可切回英文）。
   - **F3 独立作弊菜单**（第 24 个补丁 `tj-cheat-menu.patch` + `post_lift.py` 帧内移速钩子，中英双语）：无限生命、永不饥饿、无限体力、**移动速度（1x–2x，`0.1x` 步进，仅玩家角色、走碰撞不穿墙、不影响 NPC 与音频）**、强力攻击、零毒性，以及“立即补满生命与饱食”动作；所有作弊仅本次运行有效、退出自动重置，不写配置或存档。
+  - **60 Hz 帧节奏平滑修复与垂直同步源可选（`[video] vblank_source`）**：2K/4K 内部分辨率下可选 VBlank 计时源（`auto` / `qpc` / `display`），默认 `auto` 在 **60 Hz 及非 60 整数倍（如 144 Hz）** 显示器上使用稳定的 **QPC 60 Hz 节拍**，修复无边框 DWM 合成下 `WaitForVBlank` 显示器锁定导致的帧间隔抖动与 50 ms 看门狗回退；**120/240 Hz 等 60 整数倍高刷屏**自动使用显示器节拍锁定并启用 `TJ_PRESENT_PHASE=1`。RecompLauncher 同步提供 Advanced → VBlank Sync Source 选项。
   - 主界面新增 **画质增强…** 弹窗（集中管理上述 10 项参数，支持方向键、恢复默认、取消回滚）。
   - 内置实时日志查看器（自动刷新，取代外部记事本）；从启动器启动游戏时隐藏控制台窗口。
   - 独立解压包支持检查更新与 SHA-256 校验一键自升级（RecompLauncher 托管安装自动交给 RecompLauncher 管理）。
@@ -40,6 +41,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "E:\game\Tokyo Jungle\app\so
 ## 画质增强与超宽屏说明
 
 - **画质增强**：点击启动器主界面右侧的 **画质增强…**（`Quality…`）按钮按需开启，或直接编辑 `launcher.ini`。所有新增参数默认关闭/中性，不影响默认画质与性能；游戏内按 **F1** 可实时调节 **额外锐化** 与 **色彩调校**。
+- **垂直同步源调节与性能开关提醒**：60 Hz 显示器默认 `vblank_source=auto` 已自动走 QPC 平滑节拍；如需手动指定可在 `launcher.ini` 的 `[video]` 写 `vblank_source=qpc`（纯软件 60 Hz 节拍）或 `vblank_source=display`（旧版显示器垂直同步锁定，适合 120/240 Hz 屏），重启游戏生效。另请**不要手动关闭 `TJ_TEXTURE_WRITE_WATCH`**（启动器默认开启为 `1`）：关闭后干净纹理快照无法复用，实测 3D 场景会跌到约 20–23 FPS。
 - **超宽屏与 Hor+**：超宽屏默认保持 16:9 比例并两侧留黑边（`fit`）。选择宽于 16:9 的目标输出分辨率后，勾选「Hor+ 视野扩展（实验性）」并点击「开始游戏」保存（或设置 `[video] horplus=1`）即可扩大水平视野。部分 HUD 仍居中显示，预渲染动画可能拉伸。
 - **DLC 导入与移动目录修复（同步上游 v0.3.4 / v0.3.5）**：设置窗口底部新增 **DLC** 按钮，可导入你自己的 `.pkg`（每个包旁需放同名 content ID 对应的 `.rap`），解密结果放在 `engine\dlc`（RecompLauncher 数据模式下为 `<data>\engine\dlc`），不改原游戏目录、追加 DLC 不重编译。从本版之前的旧构建升级后，请先运行一次 `TokyoJungle.exe --rebuild` 让运行时带上 `TJ_DLC_DIR` 支持。RecompLauncher 下按住 **Shift** 启动已构建的游戏可打开本窗口使用 DLC 按钮；导入日志在 **Logs -> dlc.log** 查看。另外，移动或重命名整个游戏文件夹后 CMake 缓存目录失配已会自动清理重建。
 
@@ -59,6 +61,7 @@ __SHA256__  __ZIP_NAME__
 - 已在亚洲版生存模式教程验证 Hor+（3440×1440 与 5120×1440），开场镜头平移时小狗越过原 16:9 边界后仍可见；其他关卡尚未全面验证。
 - 已实机验证全套高画质增强组合（相对路径 `gamedata\NPHA80203`、`scale=2`、`output_res=monitor`、`aniso=16`、`lod_bias=auto`、`shadow_scale=2`、`backbuffer_10bit=1`、`smaa_ultra=1`、`post_sharp=25`、`color_grade=1`），稳定 60.00 FPS、无 D3D12 错误并干净退出；`offrt_scale=2` 与 `tex_dump` / `tex_replace` 实机交互及长时间生存局仍待进一步验证。
 - 已实机验证 F3 作弊菜单及作弊效果：无限生命、零毒性、永不饥饿标志位与 1x / 1.5x / 2x 移动速度倍率均按预期生效，菜单正常开关且游戏干净退出。
+- 已实机 A/B 验证 `vblank_source`：1080p 60 Hz 显示器、2K 内部 + 1080p FSR 1 输出下，QPC 节拍游玩段稳定 59–60 FPS（优于 `display` 锁定）；120/240 Hz 高刷下的 `auto` 分支已通过单元测试，但未在高刷屏实机测试。另实测关闭 `TJ_TEXTURE_WRITE_WATCH` 会导致贴图快照复用失效、帧率跌至约 20–23 FPS，默认保持开启。
 - 剧情模式通关和 v1.01 更新版未做测试。
 
 ---
