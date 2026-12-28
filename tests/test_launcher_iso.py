@@ -139,6 +139,22 @@ class LauncherSourceWiringTest(unittest.TestCase):
         self.assertIn("$item.Extension -ieq '.iso'", ps1)
         self.assertIn("if ($Bundled)", ps1)
 
+    def test_vblank_source_policy_and_manifest_wiring(self):
+        import json
+        c = (ROOT / "tools" / "launcher" / "launcher.c").read_text(encoding="utf-8")
+        # scale > 1 uses auto policy from launcher.ini; default auto keeps QPC on 60 Hz.
+        self.assertIn('GetPrivateProfileStringW(L"video", L"vblank_source", L"auto"', c)
+        self.assertIn("apply_render_scale_vblank_env(primary_display_refresh_hz())", c)
+        self.assertIn("display_hz >= 120 && display_hz % 60 == 0", c)
+        self.assertNotIn('SetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", L"display");\n    }', c)
+
+        m = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        st = next((s for s in m["settings"] if s.get("id") == "vblank_source"), None)
+        self.assertIsNotNone(st)
+        self.assertEqual(st["defaults"], {"video/vblank_source": "auto"})
+        vals = {ch["set"]["video/vblank_source"] for ch in st["choices"]}
+        self.assertEqual(vals, {"auto", "qpc", "display"})
+
 
 def find_zig() -> str | None:
     env_zig = os.environ.get("ZIG")

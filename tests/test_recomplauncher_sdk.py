@@ -170,6 +170,7 @@ class RecompLauncherSdkTest(unittest.TestCase):
             "video/shadow_scale": {"1", "2", "4"},
             "video/lod_bias": {"", "auto", "-0.5", "-1.0"},
             "video/offrt_scale": {"1", "2", "3"},
+            "video/vblank_source": {"auto", "qpc", "display"},
             "video/backbuffer_10bit": {"0", "1"},
             "video/tex_replace": {"0", "1"},
             "video/tex_dump": {"0", "1"},

@@ -4917,6 +4917,42 @@ static int prepare(const wchar_t* game) {
     return (int)code;
 }
 
+/* VBlank source policy when render scale > 1 ([video] vblank_source in launcher.ini):
+ * "qpc" keeps the free-running rational 60 Hz QPC cadence; "display" locks emulated
+ * vblanks to IDXGIOutput::WaitForVBlank and enables TJ_PRESENT_PHASE=1. "auto"
+ * (default) uses QPC on 60 Hz (and non-multiple-of-60, e.g. 144 Hz) outputs, where
+ * borderless DWM composition made WaitForVBlank-driven ticks jitter and trip the
+ * 50 ms fallback watchdog, and display-locked vblanks only on 60-multiple 120 Hz+
+ * outputs (divisor >= 2) where TJ_PRESENT_PHASE=1 aligns Present to the divisor. */
+static int vblank_use_display_source(const wchar_t* setting, unsigned display_hz) {
+    if (setting && _wcsicmp(setting, L"display") == 0) return 1;
+    if (setting && _wcsicmp(setting, L"qpc") == 0) return 0;
+    return display_hz >= 120 && display_hz % 60 == 0;
+}
+
+static unsigned primary_display_refresh_hz(void) {
+    DEVMODEW dm;
+    memset(&dm, 0, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm)) return 0;
+    return dm.dmDisplayFrequency;
+}
+
+static void apply_render_scale_vblank_env(unsigned display_hz) {
+    if (g_settings.scale > 1) {
+        wchar_t vbs[32];
+        SetEnvironmentVariableW(L"TJ_RENDER_SCALE", g_settings.scale == 3 ? L"3" : L"2");
+        GetPrivateProfileStringW(L"video", L"vblank_source", L"auto", vbs, 32, g_ini);
+        if (vblank_use_display_source(vbs, display_hz)) {
+            SetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", L"display");
+            SetEnvironmentVariableW(L"TJ_PRESENT_PHASE", L"1");
+        } else {
+            SetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", NULL);
+            SetEnvironmentVariableW(L"TJ_PRESENT_PHASE", NULL);
+        }
+    }
+}
+
 /* ---- game start ------------------------------------------------------------ */
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
@@ -5133,11 +5169,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     for (size_t i = 0; i < sizeof recommended / sizeof recommended[0]; i++)
         SetEnvironmentVariableW(recommended[i][0], recommended[i][1]);
 
-    if (g_settings.scale > 1) {
-        SetEnvironmentVariableW(L"TJ_RENDER_SCALE", g_settings.scale == 3 ? L"3" : L"2");
-        SetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", L"display");
-        SetEnvironmentVariableW(L"TJ_PRESENT_PHASE", L"1");
-    }
+    apply_render_scale_vblank_env(primary_display_refresh_hz());
     if (g_settings.fullscreen)
         SetEnvironmentVariableW(L"TJ_WINDOW_MODE", L"borderless");
     /* Post-render resampling channel target output size (tj-fsr1 / tj-output-resample patches).

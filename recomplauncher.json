@@ -868,6 +868,35 @@
       }
     },
     {
+      "id": "vblank_source",
+      "label": "VBlank Sync Source",
+      "group": "Advanced",
+      "help": "Sets emulated 60 Hz VBlank timing when Internal Resolution is 2560x1440 or 3840x2160. Auto uses the QPC timer on 60 Hz (and non-multiple-of-60, e.g. 144 Hz) monitors to avoid borderless pacing judder, and display vblank on 120/240 Hz multiples. Applies on launch (effective at 2K/4K internal scale).",
+      "choices": [
+        {
+          "label": "Auto (QPC on 60 Hz, display on 120/240 Hz)",
+          "set": {
+            "video/vblank_source": "auto"
+          }
+        },
+        {
+          "label": "QPC timer (60 Hz cadence)",
+          "set": {
+            "video/vblank_source": "qpc"
+          }
+        },
+        {
+          "label": "Display vblank (WaitForVBlank)",
+          "set": {
+            "video/vblank_source": "display"
+          }
+        }
+      ],
+      "defaults": {
+        "video/vblank_source": "auto"
+      }
+    },
+    {
       "id": "backbuffer_10bit",
       "label": "10-bit Swap Chain",
       "group": "Advanced",

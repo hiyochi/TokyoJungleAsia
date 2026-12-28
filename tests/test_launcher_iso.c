@@ -378,6 +378,78 @@ int main(int argc, char** argv) {
         set_base(root);
     }
 
+    /* vblank_source selection: pure refresh/setting matrix + ini/env side effects. */
+    {
+        struct { const wchar_t* setting; unsigned hz; int want_display; } cases[] = {
+            { L"qpc", 60, 0 }, { L"qpc", 120, 0 },
+            { L"display", 60, 1 }, { L"display", 75, 1 },
+            { L"auto", 60, 0 }, { L"auto", 59, 0 }, { L"auto", 75, 0 },
+            { L"auto", 144, 0 }, { L"auto", 165, 0 },
+            { L"auto", 120, 1 }, { L"auto", 180, 1 }, { L"auto", 240, 1 },
+            { L"auto", 0, 0 }, { L"auto", 1, 0 },
+            { L"unexpected", 60, 0 }, { L"unexpected", 120, 1 }, { NULL, 60, 0 },
+        };
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            int got = vblank_use_display_source(cases[i].setting, cases[i].hz);
+            if (got != cases[i].want_display) {
+                printf("FAIL vblank_use_display_source case %zu: got %d want %d\n", i, got, cases[i].want_display);
+                return 1;
+            }
+        }
+
+        wchar_t iniPath[MAXP], oldIni[MAXP], buf[32];
+        wcsncpy(oldIni, g_ini, MAXP - 1); oldIni[MAXP - 1] = 0;
+        int oldScale = g_settings.scale;
+        join_rel(root, L"ini_vblank_test.ini", iniPath);
+        wcsncpy(g_ini, iniPath, MAXP - 1); g_ini[MAXP - 1] = 0;
+        g_settings.scale = 2;
+
+        WritePrivateProfileStringW(L"video", L"vblank_source", L"auto", g_ini);
+        SetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", L"stale-display");
+        SetEnvironmentVariableW(L"TJ_PRESENT_PHASE", L"1");
+        apply_render_scale_vblank_env(60);
+        if (GetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", buf, 32) != 0 ||
+            GetEnvironmentVariableW(L"TJ_PRESENT_PHASE", buf, 32) != 0 ||
+            GetEnvironmentVariableW(L"TJ_RENDER_SCALE", buf, 32) == 0 || wcscmp(buf, L"2") != 0) {
+            printf("FAIL vblank_source=auto on 60 Hz must clear display env and set scale 2\n");
+            return 1;
+        }
+        apply_render_scale_vblank_env(144);
+        if (GetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", buf, 32) != 0) {
+            printf("FAIL vblank_source=auto on 144 Hz must use QPC\n"); return 1;
+        }
+        apply_render_scale_vblank_env(120);
+        if (GetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", buf, 32) == 0 || _wcsicmp(buf, L"display") ||
+            GetEnvironmentVariableW(L"TJ_PRESENT_PHASE", buf, 32) == 0 || wcscmp(buf, L"1") != 0) {
+            printf("FAIL vblank_source=auto on 120 Hz must set display + phase\n"); return 1;
+        }
+
+        WritePrivateProfileStringW(L"video", L"vblank_source", L"qpc", g_ini);
+        apply_render_scale_vblank_env(240);
+        if (GetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", buf, 32) != 0) {
+            printf("FAIL explicit vblank_source=qpc on 240 Hz must override auto\n"); return 1;
+        }
+        WritePrivateProfileStringW(L"video", L"vblank_source", L"display", g_ini);
+        apply_render_scale_vblank_env(60);
+        if (GetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", buf, 32) == 0 || _wcsicmp(buf, L"display")) {
+            printf("FAIL explicit vblank_source=display on 60 Hz must override auto\n"); return 1;
+        }
+
+        g_settings.scale = 1;
+        SetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", L"sentinel");
+        apply_render_scale_vblank_env(120);
+        if (GetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", buf, 32) == 0 || wcscmp(buf, L"sentinel") != 0) {
+            printf("FAIL scale=1 must not touch TJ_VBLANK_SOURCE\n"); return 1;
+        }
+
+        DeleteFileW(iniPath);
+        wcsncpy(g_ini, oldIni, MAXP - 1); g_ini[MAXP - 1] = 0;
+        g_settings.scale = oldScale;
+        SetEnvironmentVariableW(L"TJ_RENDER_SCALE", NULL);
+        SetEnvironmentVariableW(L"TJ_VBLANK_SOURCE", NULL);
+        SetEnvironmentVariableW(L"TJ_PRESENT_PHASE", NULL);
+    }
+
     printf("OK launcher iso tests passed\n");
     return 0;
 }
