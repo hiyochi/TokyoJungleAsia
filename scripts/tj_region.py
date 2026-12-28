@@ -72,9 +72,13 @@ EU_EXACT = {
 AS_EXACT = {
     0x003591F8: 0x003591E0,
     0x0035925C: 0x00359244,
+    0x003B439C: 0x003B42EC,  # CheckFlipMode30
+    0x003B43A0: 0x003B42F0,  # Flip30ModeLimitNum
     0x00BCC1E0: 0x00BCC160,
     0x00BCC308: 0x00BCC288,
     0x00BCC30C: 0x00BCC28C,
+    0x00C0410C: 0x00C0408C,  # flip governor mode N (1=60, 2=30)
+    0x00C0411C: 0x00C0409C,  # flip governor ahead counter
 }
 
 SHIFTS = {"EU": EU_SHIFTS, "AS": AS_SHIFTS}.get(REGION, ())
@@ -145,6 +149,10 @@ if __name__ == "__main__":
         assert addr(0x0024DDC0) == 0x0024D850
         assert addr(0x001E93E8) == 0x001E8E34
         assert addr(0x0025FD20) == 0x0025F784
+        assert addr(0x003B439C) == 0x003B42EC
+        assert addr(0x003B43A0) == 0x003B42F0
+        assert addr(0x00C0410C) == 0x00C0408C
+        assert addr(0x00C0411C) == 0x00C0409C
         assert tr("ctx->lr = 0x001E93E8; func_0011FF50(ctx);") == "ctx->lr = 0x001E8E34; func_0011FEE4(ctx);"
         assert tr({"001C0540": 1}) == {"001C02CC": 1}
     print(f"tj_region self-check OK ({REGION}, {TITLE_ID})")

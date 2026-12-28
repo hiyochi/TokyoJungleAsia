@@ -16,7 +16,7 @@ Keep `ps3recomp/` next to `tokyojungle/` by default, or point the build at anoth
 `-DPS3RECOMP_DIR=<dir>` to CMake, the `PS3RECOMP_DIR` / `PS3RECOMP_TOOLS` environment variables, or
 `tj_build_all.ps1 -Ps3Recomp <dir>` (which also passes `--runtime <dir>/runtime/spu` to `fuse_spu_loops.py`).
 
-## Full patch order (22 patches)
+## Full patch order (23 patches)
 
 Applied in this order on top of pinned `d7fff845aca42b5083791801a01d150f5f0ec18c` (parsed from
 `scripts/tj_build_all.ps1` `$Patches` by both `make_release.ps1` and CI):
@@ -43,6 +43,7 @@ Applied in this order on top of pinned `d7fff845aca42b5083791801a01d150f5f0ec18c
 20. `tj-ultrawide-output.patch` (described below)
 21. `tj-horplus.patch` (described below)
 22. `tj-hq-enhancements.patch` (described below)
+23. `tj-flipgov-region.patch` (described below)
 
 Main areas (137 files):
 
@@ -292,3 +293,13 @@ engine. The standard build script runs these steps when the patch changes.
   `TJ_TEX_DIR=<dir>` / `[video] tex_dir=<dir>` (default `textures`). Supports `DXT1`/`DXT3`/`DXT5`,
   `RGBA8`, `BGRA8` (swapped to `RGBA8`), and `DX10` headers (`BC1`/`BC2`/`BC3`/`BC7`/`RGBA8`)
   with arbitrary upscaled dimensions and mip chains.
+
+## `tj-flipgov-region.patch`
+
+23rd patch (applied after `tj-hq-enhancements.patch`), touching only
+`libs/video/cellGcmSys.c`. Wraps the four hardcoded US flip-governor guest addresses
+(`0x003B439Cu` `CheckFlipMode30`, `0x003B43A0u` `Flip30ModeLimitNum`, `0x00C0410Cu` mode `N`,
+and `0x00C0411Cu` ahead counter) in `TJ_ADDR(...)` so the Asian release (`TJ_REGION=AS`) reads
+and updates its real addresses (`0x003B42ECu`, `0x003B42F0u`, `0x00C0408Cu`, `0x00C0409Cu`)
+instead of silently failing to promote back to 60 FPS and overwriting unrelated data at
+`0x003B43A0u`.

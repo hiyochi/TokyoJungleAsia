@@ -1,0 +1,45 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index 0e588ae..42d564a 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -1835,7 +1835,7 @@ static void tj_flip_gov_trace_vblank(void)
+     if (enabled < 0) enabled = getenv("TJ_FLIP_GOV_TRACE") != NULL;
+     if (!enabled) return;
+     const u32 tick = (u32)s_vblank_count;
+-    const u32 mode = vm_read32(0x00C0410Cu);
++    const u32 mode = vm_read32(TJ_ADDR(0x00C0410Cu));
+     const u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR);
+     const u32 get = vm_read32(GCM_CONTROL_GUEST_ADDR + 4);
+     if (last_tick && tick - last_tick > 1) folded += tick - last_tick - 1;
+@@ -1869,7 +1869,7 @@ static void tj_force_flip60_vblank(void)
+         enabled = getenv("TJ_FORCE_FLIP60") != NULL;
+         if (enabled) fprintf(stderr, "[tj-flipgov] forcing 60 FPS mode (test)\n");
+     }
+-    if (enabled && vm_read8(0x003B439Cu) != 0) vm_write8(0x003B439Cu, 0);
++    if (enabled && vm_read8(TJ_ADDR(0x003B439Cu)) != 0) vm_write8(TJ_ADDR(0x003B439Cu), 0);
+ }
+ 
+ /* TJ_FLIP_PROMOTE=1: let Tokyo Jungle's own governor return to 60 FPS.
+@@ -1902,10 +1902,10 @@ static void tj_flip_promote_vblank(void)
+             if (limit < 0 || limit > 9) limit = 0;
+             if (limit) fprintf(stderr, "[tj-flipgov] Flip30ModeLimitNum=%d\n", limit);
+         }
+-        if (limit && vm_read32(0x003B43A0u) != (u32)limit)
+-            vm_write32(0x003B43A0u, (u32)limit);
++        if (limit && vm_read32(TJ_ADDR(0x003B43A0u)) != (u32)limit)
++            vm_write32(TJ_ADDR(0x003B43A0u), (u32)limit);
+     }
+-    if (vm_read32(0x00C0410Cu) != 2) return;
++    if (vm_read32(TJ_ADDR(0x00C0410Cu)) != 2) return;
+     if (vm_read32(GCM_CONTROL_GUEST_ADDR) != vm_read32(GCM_CONTROL_GUEST_ADDR + 4))
+         return;                        /* the title's handler counts this one */
+     LARGE_INTEGER now;
+@@ -1913,7 +1913,7 @@ static void tj_flip_promote_vblank(void)
+     const unsigned long long poll = atomic_load_explicit(&s_tj_flip_wait_poll_qpc,
+                                                          memory_order_relaxed);
+     if (poll && (unsigned long long)now.QuadPart - poll < (unsigned long long)(freq / 500))
+-        vm_write32(0x00C0411Cu, vm_read32(0x00C0411Cu) + 1);   /* within 2 ms */
++        vm_write32(TJ_ADDR(0x00C0411Cu), vm_read32(TJ_ADDR(0x00C0411Cu)) + 1);   /* within 2 ms */
+ #endif
+ }
+ 

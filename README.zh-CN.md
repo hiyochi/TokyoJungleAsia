@@ -32,7 +32,7 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 - **直接 ISO 构建与免 `.rap` 安装界面**：启动器本身（`v0.1.1+`）就能直接选 `.iso` 文件并自动发现旁边的 `.iso`（支持启动器同级、上一级目录及解包子目录），
   直接读取 ISO 内的 `PARAM.SFO` 显示亚版标识并点亮 **Build the game**（显示 `License not required`）；构建时自动用自带纯标准库 `scripts/extract_iso.py` 把 `PS3_GAME` 解到 `gamedata\<ISO 名>`。
   `tj_build_all.ps1` 支持 `-Iso`（或自动扫描 `-Root` 根目录 ISO）与 `-Game <目录或 .iso>`，自动识别 `PS3_GAME` 外层父目录并更新 `launcher.ini`。
-- **GitHub Actions 预编译一键构建包**：本仓库 [Releases](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 发布自带源码、22 个补丁与便携工具链的
+- **GitHub Actions 预编译一键构建包**：本仓库 [Releases](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 发布自带源码、23 个补丁与便携工具链的
   压缩包（不含游戏数据），发版前 CI 自动做版权黑名单扫描、Python 隔离导入与内置 zig 编译自检。
 - **独立移植的音频与 GCM 修正**：修复了 8 声道下混硬削波导致的爆音，修正了 `cellGcmGetLastFlipTime` 微秒时钟单位，回传了 SAIL 回调丢失的 `userParam`，
   并附带可选开启的 HLE/系统调用追踪与 RPCS3 差分对比工具（`tools/hle_trace/`）。
@@ -188,7 +188,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 <summary><b>构建过程具体做了什么</b></summary>
 
 1. 检查/获取构建工具（zig C/C++ 编译器、Python、CMake、Ninja、FFmpeg 用于解码影片）。
-2. 固定使用 `ps3recomp` 提交 `d7fff845aca42b5083791801a01d150f5f0ec18c`，按顺序打上 `patches/ps3recomp/` 中的 22 个补丁。
+2. 固定使用 `ps3recomp` 提交 `d7fff845aca42b5083791801a01d150f5f0ec18c`，按顺序打上 `patches/ps3recomp/` 中的 23 个补丁。
 3. 用 **你的** RPCS3 解密 `EBOOT.BIN`（以及美/欧版的 `tj.edat`）。解密后的 `EBOOT.ELF` 必须与已验证哈希逐字节一致
    （见[哈希清单](docs/GAME_INPUT_HASHES.md)）。从 RecompLauncher 构建时解密后的 `tj.edat` 放在 `engine\`，不改动原游戏目录。
 4. 把 PPU 代码和 18 个 SPU 程序重编译为 C/C++（含后处理 Hook、SPU 循环融合），再用 clang/zig 编译链接为原生程序。

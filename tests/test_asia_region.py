@@ -85,7 +85,13 @@ class AsiaRegionTableTest(unittest.TestCase):
         self.assertIn("font_pick_glyph", patch.read_text(encoding="utf-8"))
         build_ps1 = (ROOT / "scripts" / "tj_build_all.ps1").read_text(encoding="utf-8")
         self.assertIn("'tj-asia.patch'", build_ps1)
+        self.assertIn("'tj-flipgov-region.patch'", build_ps1)
         self.assertIn(AS_ELF_SHA256.upper(), build_ps1)
+        flip_patch = ROOT / "patches" / "ps3recomp" / "tj-flipgov-region.patch"
+        self.assertTrue(flip_patch.is_file())
+        flip_text = flip_patch.read_text(encoding="utf-8")
+        for addr in ("0x003B439Cu", "0x003B43A0u", "0x00C0410Cu", "0x00C0411Cu"):
+            self.assertIn(f"TJ_ADDR({addr})", flip_text)
 
     def test_asia_elf_spu_offsets_and_vector_compares(self):
         elf = ROOT / "input" / "EBOOT.ELF"
@@ -126,6 +132,17 @@ class AsiaRegionTableTest(unittest.TestCase):
         self.assertEqual(m.addr(0x001E93E8), 0x001E8E34)
         self.assertEqual(m.addr(0x0025FD20), 0x0025F784)
         self.assertEqual(m.addr(0x003591F8), 0x003591E0)
+
+        # Flip governor globals verified against the Asian TOC pointers.
+        self.assertEqual(m.addr(0x003B439C), 0x003B42EC)
+        self.assertEqual(m.addr(0x003B43A0), 0x003B42F0)
+        self.assertEqual(m.addr(0x00C0410C), 0x00C0408C)
+        self.assertEqual(m.addr(0x00C0411C), 0x00C0409C)
+        self.assertEqual(struct.unpack(">I", read_bytes(0x00359220 + 0x1314, 4))[0], m.addr(0x003B439C))
+        self.assertEqual(struct.unpack(">I", read_bytes(0x00359220 + 0x1318, 4))[0], m.addr(0x003B43A0))
+        self.assertEqual(struct.unpack(">I", read_bytes(0x00359220 + 0x1514, 4))[0], m.addr(0x00C0410C))
+        self.assertEqual(read_bytes(m.addr(0x003B439C), 1)[0], 1)
+        self.assertEqual(struct.unpack(">I", read_bytes(m.addr(0x003B43A0), 4))[0], 2)
 
     def test_asia_dialog_semantics_compile(self):
         recomp = Path(os.environ.get("PS3RECOMP_DIR") or (ROOT.parent / "ps3recomp"))

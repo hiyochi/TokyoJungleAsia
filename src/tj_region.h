@@ -36,9 +36,13 @@ static inline uint32_t tj_addr(uint32_t us)
     static const struct { uint32_t us, as; } exact[] = {
         { 0x003591F8u, 0x003591E0u },
         { 0x0035925Cu, 0x00359244u },
+        { 0x003B439Cu, 0x003B42ECu }, /* CheckFlipMode30 */
+        { 0x003B43A0u, 0x003B42F0u }, /* Flip30ModeLimitNum */
         { 0x00BCC1E0u, 0x00BCC160u },
         { 0x00BCC308u, 0x00BCC288u },
         { 0x00BCC30Cu, 0x00BCC28Cu },
+        { 0x00C0410Cu, 0x00C0408Cu }, /* flip governor mode N (1=60, 2=30) */
+        { 0x00C0411Cu, 0x00C0409Cu }, /* flip governor ahead counter */
     };
     for (unsigned i = 0; i < sizeof exact / sizeof exact[0]; i++)
         if (us == exact[i].us) return exact[i].as;
