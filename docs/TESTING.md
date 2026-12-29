@@ -273,7 +273,10 @@ RetroAchievements part disabled). Verified at three levels:
 
 Both `clang-cl` (full `tokyojungle` link) and `zig` MinGW (objects + `rl_achievements.a`) compile cleanly. Launcher rebuilt
 with `TJ_TROPHY_DIR=engine\savedata\trophies` (`saves` entry `{install}/engine/savedata` already backs this up).
-**Not tested in a real RecompLauncher client session or against Recomp Achievements servers**, since this fork is not yet listed.
+**Not yet tested in a real RecompLauncher client session or against Recomp Achievements servers**: the fork is now
+listed as `tokyojungleasia` (`https://recomplauncher.com/game/tokyojungleasia`), but a store-installed session and
+live score submission have not been run yet. Public hosted-list check on 2026-12-30 (`/api/ach.php?a=game&game=tokyojungleasia`)
+returned only 11 entries (ids 1–9, 11, 12; 70 points), missing trophy `0` and `10` and with `can_beat: false`.
 
 The August-September development notes are kept in
 [docs/HISTORY-2026-09.md](HISTORY-2026-09.md). They cover the boot, the stalled

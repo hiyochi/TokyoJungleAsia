@@ -2,9 +2,9 @@
 
 **简体中文** | [English](README.md)
 
-<p align="center"><a href="https://recomplauncher.com/game/tokyojunglerecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
+<p align="center"><a href="https://recomplauncher.com/game/tokyojungleasia"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
 
-<p align="center"><i>上方徽章指向上游官方 RecompLauncher 入口（仅美/欧 PSN 版）。亚洲版请使用本仓库 <a href="https://github.com/hiyochi/TokyoJungleAsia/releases/latest">GitHub Releases</a> 的一键构建包。</i></p>
+<p align="center"><i>上方徽章直达本 Fork 自己的 RecompLauncher 商店条目（支持亚版，也支持美/欧 v1.00）。不想装 RecompLauncher、想独立解压运行时，请使用本仓库 <a href="https://github.com/hiyochi/TokyoJungleAsia/releases/latest">GitHub Releases</a> 的一键构建包。</i></p>
 
 > **关于本 Fork（TokyoJungleAsia）**：本仓库是上游
 > [sumeriangod/TokyoJungleRecomp](https://github.com/sumeriangod/TokyoJungleRecomp) 的衍生版本（维护者 `hiyochi`），在完整保留美版/欧版支持的基础上新增
@@ -63,7 +63,14 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 [Releases 页面](https://github.com/sumeriangod/TokyoJungleRecomp/releases) 上的 `TokyoJungle-Recomp-<version>-Windows-x64.zip`
 只支持美/欧版。
 
-### 方式一：下载本 Fork 的 GitHub Release 一键构建包（最省事，无需装编译环境）
+### 商店一键安装：通过 RecompLauncher（推荐，最省事）
+
+在 RecompLauncher 商店中搜索 **Tokyo Jungle Recomp (Asia)**，或直接打开本 Fork 的商店页
+<https://recomplauncher.com/game/tokyojungleasia>，点击 Set Up 后按提示选择你自己的 v1.00 游戏拷贝（亚版直接选 `.iso` 或解包目录，无需 `.rap`）即可。
+认准作者是 `hiyochi`：商店里另有上游的 `tokyojungle`（SilvioDiaz）和 `tokyojunglerecomp`（sumeriangod）条目，不要用它们装亚版。
+安装、更新、设置页修改与云存档都由 RecompLauncher 管理。不想安装 RecompLauncher 时，再用下面的独立压缩包方式。
+
+### 方式一：下载本 Fork 的 GitHub Release 一键构建包（独立运行、无需装编译环境）
 
 到本仓库的 [Releases 页面](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 下载最新版（`v0.1.1` 及更新版本）的
 `TokyoJungle-Recomp-<version>-Windows-x64.zip` 和 `SHA256SUMS.txt`。下载后可在 PowerShell 用下面命令核对哈希，
@@ -178,7 +185,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 - **免原盘启动与重建（`keeps_copy`）**：`.iso` 自动解包到安装目录的 `gamedata\` 并写入 `launcher.ini`，构建后删掉原始 `.iso` 也能正常按 Play；游戏版本更新后 `prepare` 重新构建时，不带 `-Game` 的脚本也会自动从 `launcher.ini` 的 `[paths] game=` 或 `gamedata\` 子目录找到保留的已解包目录（已构建且版本一致时输出 `progress 1 Already built` 立即返回）。
 - **RecompLauncher 页面可直接改的设置**：内部分辨率、窗口/全屏、目标输出分辨率（含 1080p/1440p/4K 及 21:9 的 2560×1080、3440×1440）、平滑与超分（Off 双三次 / FXAA / SMAA / **FSR 1**，对应官方「Upscalers and DLSS」要求）、FSR 1 **锐度滑块**（选 FSR 1 时可用）、帧率显示、跳过片头、音量、游戏文本语言、**启动器与 F1/F2 菜单语言**（`launcher/ui_lang`）、按键提示、振动、键盘按键绑定（直接读写 `engine/controls.ini` 的 `[keyboard]` 段，与 F2 菜单同步），以及 Advanced（高级）分组下的超宽画幅策略（黑边/拉伸）与 Hor+ 实验视野开关。游戏内 F1 改的选项也会回读到 RecompLauncher 设置页。
 - **退出码与日志**：`exit_codes` 对常见的退出码 1（未构建好、CPU 不支持 SSSE3 等启动失败）给出可读提示；`folders.logs` 指向 `logs\`，崩溃报告可自动附带最新日志；`mods: false` 避免商店侧挂上不适用的 Mod 标签页。
-- **当前收录状态说明**：截至核对官方 SDK 时，RecompLauncher 官方商店目录里列出的 `tokyojungle`（`SilvioDiaz`）与 `tokyojunglerecomp`（`sumeriangod`）**都不是本 Fork**，因此顶部的 RecompLauncher 徽章仍是上游条目（仅美/欧版）的徽章，不要从商店在线拉取上游代码来构建亚洲版。要在 RecompLauncher 里使用本 Fork：在 RecompLauncher 里打开 **Settings → Developers（启用 Developer tools）→ Add a build**，选择本 Fork 的 Release 解压目录（含 `TokyoJungle.exe` 与 `recomplauncher.json`），即可作为本地构建完整体验 Easy Setup、设置页与云存档。若需正式上架商店目录，仓库所有者需注册免费开发者账号（GitHub 登录）后到 <https://recomplauncher.com/submit?platform=pc> 提交 `hiyochi/TokyoJungleAsia`。
+- **商店收录状态**：本 Fork 已正式上架 RecompLauncher 商店，条目为 [Tokyo Jungle Recomp (Asia)](https://recomplauncher.com/game/tokyojungleasia)（目录 ID `tokyojungleasia`，`pc-catalog-web.json` 中 `repo` 为 `hiyochi/TokyoJungleAsia`）。直接在商店页安装即可使用 Easy Setup、按 Play 直进游戏、商店页设置、云存档/备份与版本更新；升级与重建全部由 RecompLauncher 管理。商店里的 `tokyojungle`（`SilvioDiaz`）与 `tokyojunglerecomp`（`sumeriangod`）仍是上游的独立条目，装亚版请认准 `tokyojungleasia`。
 
 **如果出错：** 点击 **Build log**（构建问题）或 **Logs**（运行问题）查看日志，参考[故障排查](#故障排查)。
 仍未解决可到[本 Fork 的 Issues](https://github.com/hiyochi/TokyoJungleAsia/issues) 反馈并附上日志：构建问题附 `build.log`，
@@ -312,8 +319,8 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 - **名称与多语言**：`src/tj_trp.h` 在运行时解析玩家自己游戏目录里的 `TROPDIR/*/TROPHY.TRP`（纯 UTF-8 SFM XML 段），按游戏语言（`TJ_SYSTEM_LANGUAGE` 或 `launcher.ini` 的 `game/language`）取繁中（`TROP_10`）、韩文（`TROP_09`）、日文（`TROP_00`）或英文（`TROP.SFM`）标题与描述，通过 `rl_ach_native_define` 发给 RecompLauncher。因此即使官方线上列表尚未发布，RecompLauncher 也能立即显示成就名并弹出解锁提示。
 - **旧存档与 Ranked/Casual 公平规则**：每个进程在奖杯上下文注册后读取 ps3recomp 保存的奖杯 JSON，用 `rl_ach_native_earlier` 把**已经解锁过**的奖杯一次性上报（RecompLauncher 一律记为 Casual，绝不冒充本次实时解锁）；此后游戏新解锁才用 `rl_ach_native` 实时上报。奖杯存储目录由启动器设为 `engine\savedata\trophies`，位于 `recomplauncher.json` 的 `saves`（`engine/savedata`）内，随云存档/备份一起同步。
 - **不在 RecompLauncher 下启动时零影响**：只有当环境变量 `RL_SESSION`（由 RecompLauncher 自动传给子进程）或 `RL_ACH_TEST`（官方本地测试模式）非空时才初始化库和工作线程；普通双击 `TokyoJungle.exe` 或直接跑 `tokyojungle.exe` 时**不建线程、不连管道、不写任何成就文件**。
-- **线上列表（`tools/achievements/ps3-native-list.json`）**：仓库附带由 `scripts/gen_achievement_list.py` 从 `TROPHY.TRP` 生成的官方 SPEC 格式 PS3 原生列表（`format:1, source:"native", console:"ps3"`）：铜=5、银=10、金=25 分，剧情真结局（id 1）标 `type:"win"`（Beaten 条件），需要在线排行的 `World Debut`（id 10，本离线移植无法达成）标 `bonus:true`，确保 **Mastered 可在纯离线完成**。本 Fork 在 recomplauncher.com 上架后，仓库所有者可在 Developer Hub 的 List Builder 中上传此列表（上传前把 `game` 字段改成商店分配的实际游戏 id）。未上架前也可直接使用运行时 `native_list`（解锁、弹窗、本地记录照常工作，只是线上列表的 `win`/`bonus` 标记与 Beaten 判定以上传后为准）。
-- **本地测试**：无 RecompLauncher 时设 `RL_ACH_TEST=<列表json路径>`（和可选 `RL_ACH_TEST_LOG=<日志路径>`）即进入官方 Test Mode，解锁事件写入日志；`tests/test_recomp_achievements.py` 覆盖 TRP 解析、链接真实官方库的命名管道协议测试和列表 JSON 校验。**尚未在真实 RecompLauncher 客户端会话/线上服务器中实测**（本 Fork 尚未上架商店）。
+- **线上托管列表（`tools/achievements/ps3-native-list.json`）**：仓库附带由 `scripts/gen_achievement_list.py` 从 `TROPHY.TRP` 生成的列表（`format:1, source:"native", console:"ps3"`），`game` 字段已是商店目录 ID `tokyojungleasia`（无需再改）：铜=5、银=10、金=25 分，剧情真结局（id 1）标 `type:"win"`（Beaten 条件），需要在线排行的 `World Debut`（id 10，本离线移植无法达成）标 `bonus:true`。**注意平台规则冲突**：官方 SPEC 假定 PS3 `id 0` 是白金杯并要求省略，但本作亚版**没有白金杯，`id 0` 是金杯 King of the Jungle（生存 100 年）**。截至 2026-12-30 核对线上公开接口，托管列表只有 11 项（id 1–9、11、12，共 70 分），漏了 id 0 和 id 10，且 id 1 的 `win` 标记未生效（线上 `can_beat: false`），因此目前线上无法判定 Beaten、金杯 id 0 也无法入账（运行时 `native_list` 的本地名称与弹窗不受影响）。修复时**不要重编号已有的 1–9、11、12**（线上已有玩家解锁记录挂在这些列表 ID 上）；启动器 `ach.rs` 支持用列表项的 `native` 字段映射 PS3 奖杯 ID，可保留现有 id 不变、为金杯新增一个列表 id（如 `"id": 13, "native": 0`）并补回 `id 1` 的 `type:"win"` 与 `id 10` 的 `bonus:true`。网站 List Builder 的导入器会丢弃 `id 0` 与 `native` 字段，若 JSON 直传也被服务端清洗掉，需在 Developer Hub 提交说明或联系 Recomp Achievements 团队处理；保存后以 `/api/ach.php?a=game&game=tokyojungleasia` 显示 13 项（含 1 个 bonus）且 `can_beat: true` 为准。
+- **本地测试**：无 RecompLauncher 时设 `RL_ACH_TEST=<列表json路径>`（和可选 `RL_ACH_TEST_LOG=<日志路径>`）即进入官方 Test Mode，解锁事件写入日志；`tests/test_recomp_achievements.py` 覆盖 TRP 解析、链接真实官方库的命名管道协议测试和列表 JSON 校验。**尚未在真实 RecompLauncher 客户端会话/线上服务器中实测**（本 Fork 虽已上架商店，但尚未从商店安装并完成真实客户端会话与分数提交验证）。
 - **Rich Presence 与排行榜**：连接 RecompLauncher 后显示 `Playing Tokyo Jungle`，提交游戏原生 `sceNpScoreRecordScoreAsync` 时短暂更新状态并把游戏提供的排行榜 ID 与分数交给 Recomp Achievements。Sony 在线服务仍按离线结果返回；排行榜显示和提交需要在 RecompLauncher 的游戏列表中配置对应的 event leaderboard。当前尚未在真实会话中验证分数提交。
 
 | 动作 | 键盘 | 手柄 |

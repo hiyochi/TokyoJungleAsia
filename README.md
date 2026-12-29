@@ -2,9 +2,9 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-<p align="center"><a href="https://recomplauncher.com/game/tokyojunglerecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
+<p align="center"><a href="https://recomplauncher.com/game/tokyojungleasia"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
 
-<p align="center"><i>The badge above is upstream's RecompLauncher entry (US/EU PSN releases only). For Asian support, use this fork's <a href="https://github.com/hiyochi/TokyoJungleAsia/releases/latest">GitHub Releases</a> — see <a href="#about-this-fork-tokyojungleasia">About this fork</a> below.</i></p>
+<p align="center"><i>The badge above is this fork's own RecompLauncher store entry (Asian, US and EU v1.00). Prefer a standalone folder without RecompLauncher? Use this fork's <a href="https://github.com/hiyochi/TokyoJungleAsia/releases/latest">GitHub Releases</a> — see <a href="#about-this-fork-tokyojungleasia">About this fork</a> below.</i></p>
 
 A native Windows port of **Tokyo Jungle** (PS3, 2012), made by **static recompilation** with
 [ps3recomp](https://github.com/sp00nznet/ps3recomp). The game's PowerPC code (PPU) and its 18 SPU
@@ -21,6 +21,7 @@ supported for the US (`NPUA80523`) and European (`NPEA00275`) PSN releases. **Wh
 (简体中文说明请直接看 [README.zh-CN.md](README.zh-CN.md).)
 
 **Quick links:**
+[Get it on RecompLauncher](https://recomplauncher.com/game/tokyojungleasia) ·
 [Download latest Release](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) ·
 [简体中文 README](README.zh-CN.md) ·
 [Asia input hashes](docs/GAME_INPUT_HASHES.md) · [HLE trace / RPCS3 diff guide](docs/HLE_TRACE_DIFF.md)
@@ -73,7 +74,11 @@ You need Windows 10/11 (64-bit), about 10 GB free, and **your own copy** of Toky
 with its license file (`.rap`), or the Asian release (`NPHA80203` PSN / `BCAS20233` disc), whose
 disc `EBOOT.BIN` decrypts through RPCS3 **without a `.rap`** and has no `tj.edat`.
 
-**Download this fork's prebuilt bundle (easiest, includes Asian support):** get
+**In RecompLauncher (easiest):** open this fork's [RecompLauncher store page](https://recomplauncher.com/game/tokyojungleasia)
+(**Tokyo Jungle Recomp (Asia)** by `hiyochi`) and press Set Up. Don't confuse it with upstream's `tokyojungle`
+(`SilvioDiaz`) or `tokyojunglerecomp` (`sumeriangod`) entries. RecompLauncher handles setup, settings, updates and save backups.
+
+**Standalone prebuilt bundle (no RecompLauncher needed):** get
 `TokyoJungle-Recomp-<version>-Windows-x64.zip` from this fork's
 [Releases page](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) (you can verify it with
 `SHA256SUMS.txt`). Do **not** use upstream's prebuilt zip for Asia — the packages on
@@ -201,13 +206,11 @@ Full Support (`start.opens = "game"`):
 - **Exit codes, logs, mods:** `exit_codes` explains exit code 1 (missing build, non-SSSE3 CPU, VM init failure);
   `folders.logs` points at `logs\` so crash reports include the newest `.log`; `"mods": false` keeps any
   store-side Mods tab off this release.
-- **Store listing status:** as of checking the SDK catalog (`pc-catalog-web.json`), RecompLauncher's listed
-  Tokyo Jungle entries (`tokyojungle` by `SilvioDiaz` and `tokyojunglerecomp` by `sumeriangod`) are **not**
-  this fork — the badge at the top of this README points to upstream's entry (US/EU only). To use this fork
-  inside RecompLauncher today, open **Settings → Developers → Add a build** (enable Developer tools first)
-  and pick an extracted folder of this fork's release zip. To list this fork in the store catalog, the repo
-  owner signs in with GitHub to a free developer account and submits `hiyochi/TokyoJungleAsia` at
-  <https://recomplauncher.com/submit?platform=pc>.
+- **Store listing:** this fork is listed as [Tokyo Jungle Recomp (Asia)](https://recomplauncher.com/game/tokyojungleasia)
+  (catalog id `tokyojungleasia`, `repo` `hiyochi/TokyoJungleAsia` in `pc-catalog-web.json`). Install and update it
+  straight from RecompLauncher: Easy Setup, straight-to-game Play, store-page settings, save backups/sync and
+  release updates are managed by RecompLauncher. The separate `tokyojungle` (`SilvioDiaz`) and `tokyojunglerecomp`
+  (`sumeriangod`) entries are upstream builds — pick `tokyojungleasia` for the Asian release.
 
 ### Building directly from an ISO or PowerShell (this fork)
 
@@ -487,16 +490,25 @@ pinned commit `493eca89`, vendored in `third_party/recomp-achievements/`, Recomp
 - **Zero effect outside RecompLauncher**: nothing is initialized and no thread is created unless
   `RL_SESSION` (passed by RecompLauncher) or `RL_ACH_TEST` is present in the environment.
 - **Hosted list file**: `tools/achievements/ps3-native-list.json` (generated by
-  `scripts/gen_achievement_list.py` from `TROPHY.TRP`) is ready for the developer hub List Builder once this
-  fork is listed (set its `game` field to the assigned catalog id on upload): Bronze 5 / Silver 10 / Gold 25
-  points, Story true ending (id 1) marked `type: "win"`, and the online-rankings trophy (id 10, unreachable in
-  this offline port) marked `bonus: true` so **Mastered is achievable offline**. Until uploaded, runtime
-  `native_list` still drives names, toasts and unlock tracking.
+  `scripts/gen_achievement_list.py` from `TROPHY.TRP`) already uses the assigned catalog id `"game": "tokyojungleasia"`
+  (no id edit needed on upload): Bronze 5 / Silver 10 / Gold 25 points, Story true ending (id 1) marked `type: "win"`,
+  and the online-rankings trophy (id 10, unreachable in this offline port) marked `bonus: true`.
+  **Platform rule caveat**: the official SPEC tells PS3 native lists to omit platinum `id 0`, but this Asian set has
+  **no platinum and id 0 is the Gold trophy King of the Jungle**. As of 2026-12-30, the live hosted list
+  (`https://recomplauncher.com/api/ach.php?a=game&game=tokyojungleasia`) exposes only 11 items (ids 1–9, 11, 12; 70 points),
+  missing ids 0 and 10 and without `id 1`'s `win` flag (`can_beat: false`), so Beaten is currently unreachable and the
+  100-year Gold trophy is not recorded by the hosted list (runtime `native_list` still drives localized names/toasts).
+  When fixing it, **do not renumber existing list ids 1–9, 11, 12** (a player already has unlocks on them). The launcher
+  (`ach.rs`) maps an entry's optional `native` field to the PS3 trophy id, so keep existing ids, add Gold as a new list id
+  (e.g. `"id": 13, "native": 0`) and restore `type: "win"` on id 1 plus `bonus: true` on id 10. The website List Builder's
+  file importer drops `id 0` and the `native` field; paste raw JSON in Developer Hub and, if the server still strips them,
+  ask the Recomp Achievements team for review. Verify `can_beat: true` and 13 entries (one bonus) in the public endpoint.
 - **Test Mode and status**: `RL_ACH_TEST=<list.json>` (with optional `RL_ACH_TEST_LOG=<path>`) runs the
   official library Test Mode without RecompLauncher. Checked by `tests/test_recomp_achievements.py` (TRP
   parser, production bridge + real SDK library over a real Windows named pipe, list JSON checks) and real
-  game runs in Test Mode and standalone mode (see `docs/TESTING.md`). **Not yet tested inside the real
-  RecompLauncher client session or against its live server** because this fork is not listed yet.
+  game runs in Test Mode and standalone mode (see `docs/TESTING.md`). **Not yet tested inside a real
+  RecompLauncher client session or against its live server** — the fork is listed, but a store-installed
+  session and live score submission have not been run yet.
 
 | Action | Keyboard | Controller |
 |--------|----------|------------|
