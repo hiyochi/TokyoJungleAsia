@@ -156,12 +156,12 @@ powershell -ExecutionPolicy Bypass -File scripts\tj_build_all.ps1 `
 
 **更新版本（独立 Release 包内置检测更新与一键自升级）：** 启动器窗口显示时，`TokyoJungle.exe` 会在后台异步检查
 GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞游戏启动；在 `launcher.ini` 的 `[launcher]` 段设
-`check_updates=0` 可关闭自动检查）。发现更高的正式版本号后，底部 **检查更新** 按钮会变成绿色的 **立即升级**，上方状态行显示新版本号。
+`check_updates=0` 可关闭自动检查）。检查最新版本时**默认优先请求网页版 `https://github.com/hiyochi/TokyoJungleAsia/releases/latest` 的 HTTP 302 `Location` 跳转解析版本 tag**（该网页跳转不走 GitHub REST API，**不消耗每 IP 60 次/小时的未认证 API 额度**，能有效避免共享代理/VPN 节点出口 IP 额度耗尽导致的 `HTTP 403`），并按 tag 拼出官方 `github.com/.../releases/download/<tag>/` 的 zip 与 `SHA256SUMS.txt` 地址。若网页跳转方式失败（用户取消除外），回退到原 REST API JSON 检查，并自动读取环境变量 **`GH_TOKEN` 或 `GITHUB_TOKEN`**（优先 `GH_TOKEN`）作为 `Authorization: Bearer` 兜底认证（token 限流额度 5000 次/小时）。**安全限制**：token 头只会在 `HTTPS` 且主机严格等于 `api.github.com` 的请求上发送，重定向到 `github.com` 网页/下载或 CDN（`objects.githubusercontent.com` 等）以及本地回环测试地址一律不带 token，也绝不写入日志或错误信息；同时修复了 WinHTTP `WINHTTP_DISABLE_REDIRECTS` 原来设在会话句柄上被忽略、由 WinHTTP 自动跳转的问题（现设在请求句柄上由手动循环接管跳转）。若回退 API 仍返回非 200，`logs/launcher-update.log` 会记录 `x-ratelimit-remaining` 值及 GitHub 返回的错误 `message`（例如 `HTTP 403 (x-ratelimit-remaining=0): API rate limit exceeded...`），方便一眼区分限流与封禁。发现更高的正式版本号后，底部 **检查更新** 按钮会变成绿色的 **立即升级**，上方状态行显示新版本号。
 点击确认后，启动器会下载官方发行 zip、按官方 `SHA256SUMS.txt` 做 SHA-256 校验、解压到 `.build\` 暂存目录，再只替换发行包管理的条目
 （`source`、`tools`、`TokyoJungle.exe`、`recomplauncher.json`、`LICENSE`、`THIRD-PARTY.txt`、`version.txt`，任一步失败自动回滚已替换文件），
 完成后自动重启新版启动器。升级过程有进度窗口，下载、校验和解压阶段可随时取消。存档（`engine\savedata`）、`launcher.ini`、
 `controls.ini`、着色器缓存、`gamedata\`（已解包 ISO）、玩家的 `.iso` / `.rap` 文件和 `.build` 缓存都不会被动。重启后新启动器会发现
-`engine` 由旧提交构建而进入构建页，点击 **Build the game（构建游戏）** 重建即可，存档和设置保留。开启了“下次直接启动”的玩家可运行
+`engine` 的引擎输入内容指纹是否与当前发行版一致：纯启动器/文档更新会直接跳过重建，引擎代码或补丁变了才进入构建页重编译，存档和设置保留。开启了“下次直接启动”的玩家可运行
 `TokyoJungle.exe --check-update` 强制打开窗口并立即检查更新，也可在窗口中随时点击 **检查更新** 手动检查。升级日志写入 `logs\launcher-update.log`。
 自升级只针对手动解压的独立 Release 包：带 `.git` 的 Git 源码目录与 `--prepare` 无窗口模式都不会覆盖升级（`--prepare` 在解析完参数后直接执行构建，连自升级初始化都不运行）。
 **通过 RecompLauncher 下载（或被收录进其游戏库）的安装，升级始终交给 RecompLauncher 管理**：既能从 `RECOMPLAUNCHER` 等环境变量识别，也会持久读取 RecompLauncher 的

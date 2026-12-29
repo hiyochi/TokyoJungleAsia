@@ -142,9 +142,23 @@ unpack it into `.build\` staging, replace only release-managed entries (`source`
 any step fails) and restart the launcher. A progress window shows download/verify/extract progress and
 can cancel before installation starts. Saves (`engine\savedata`), `launcher.ini`, `controls.ini`, shader
 cache, `gamedata\` (extracted ISOs), `.iso`/`.rap` files and `.build` caches are left untouched; after the
-restart the launcher notices `engine` was built from an older commit and shows **Build the game**
-(rebuild game code; saves and settings stay). Run `TokyoJungle.exe --check-update` to force the window
+restart the launcher compares `engine`'s content fingerprint and skips rebuilding for launcher-only
+releases (showing **Build the game** only when engine inputs changed; saves and settings stay). Run `TokyoJungle.exe --check-update` to force the window
 open and check even when "start directly" is enabled. Upgrade logs go to `logs\launcher-update.log`.
+**Update check anti-403 and optional token auth:** for the default official feed, version detection
+first reads the HTTP 302 `Location` of `https://github.com/hiyochi/TokyoJungleAsia/releases/latest`
+(a web redirect, **not** GitHub's REST API, so it consumes none of the 60 req/h unauthenticated
+per-IP API quota that shared proxy/VPN exit IPs often exhaust into `HTTP 403`) and constructs official
+`github.com/.../releases/download/<tag>/` zip and `SHA256SUMS.txt` URLs from the validated tag. If that
+fails (unless cancelled by the user), it falls back to the REST JSON API and, when set, sends
+`GH_TOKEN` or `GITHUB_TOKEN` (in that priority order) as a `Bearer` token (5,000 req/h token quota).
+**Token safety:** the `Authorization` header is attached **only** on HTTPS requests whose host is
+exactly `api.github.com` — never on redirects to `github.com` HTML/downloads, CDN hosts
+(`objects.githubusercontent.com`), loopback test servers, or non-HTTPS URLs — and is never logged.
+Also fixed a WinHTTP bug where `WINHTTP_DISABLE_REDIRECTS` was set on the session handle and ignored:
+it is now set per request handle, so manual redirect handling and cancel checks are authoritative.
+On non-200 API responses, the error log records `x-ratelimit-remaining` and GitHub's `message` text
+so rate-limit 403s are distinguishable from IP blocks.
 Self-update never overwrites Git source checkouts (`.git` present) or RecompLauncher-managed copies.
 A RecompLauncher install is recognised both from `RECOMPLAUNCHER` environment variables when launched by
 it and persistently from RecompLauncher's `library.json` (`%APPDATA%\com.recomplauncher.app\library.json`,
