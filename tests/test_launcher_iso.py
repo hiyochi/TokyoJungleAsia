@@ -155,6 +155,12 @@ class LauncherSourceWiringTest(unittest.TestCase):
         vals = {ch["set"]["video/vblank_source"] for ch in st["choices"]}
         self.assertEqual(vals, {"auto", "qpc", "display"})
 
+    def test_engine_fingerprint_launcher_wiring(self):
+        c = (ROOT / "tools" / "launcher" / "launcher.c").read_text(encoding="utf-8")
+        self.assertIn("static int compute_bundled_engine_stamp(", c)
+        self.assertIn("tj_engine_fingerprint.ps1", c)
+        self.assertIn("return strlen(s) == 64 && _stricmp(s, stamp) == 0;", c)
+
 
 def find_zig() -> str | None:
     env_zig = os.environ.get("ZIG")

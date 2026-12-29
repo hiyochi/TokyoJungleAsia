@@ -450,6 +450,49 @@ int main(int argc, char** argv) {
         SetEnvironmentVariableW(L"TJ_PRESENT_PHASE", NULL);
     }
 
+    /* engine_current: fingerprint mode from bundled script, and legacy commit fallback. */
+    {
+        wchar_t oldBase[MAXP], oldIni[MAXP], fpBase[MAXP], script[MAXP], engine[MAXP], verPath[MAXP], sub[MAXP];
+        wcsncpy(oldBase, g_base, MAXP - 1); oldBase[MAXP - 1] = 0;
+        wcsncpy(oldIni, g_ini, MAXP - 1); oldIni[MAXP - 1] = 0;
+        join_rel(root, L"fp_case", fpBase);
+        set_base(fpBase);
+        join_rel(fpBase, L"source\\tokyojungle\\scripts", sub); make_dirs_w(sub);
+        join_rel(fpBase, L"source\\tokyojungle\\scripts\\tj_engine_fingerprint.ps1", script);
+        join_rel(fpBase, L"engine", engine); make_dirs_w(engine);
+        join_rel(engine, L"version.txt", verPath);
+
+        char ha[80], hb[80];
+        for (int i = 0; i < 64; i++) { ha[i] = 'a'; hb[i] = 'b'; }
+        ha[64] = 0; hb[64] = 0;
+        char scriptText[256];
+        snprintf(scriptText, sizeof scriptText,
+                 "param([string]$EngineDir = '', [switch]$Bundled)\nWrite-Output '%s'\n", ha);
+
+        HANDLE hf = CreateFileW(script, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        DWORD wr = 0;
+        WriteFile(hf, scriptText, (DWORD)strlen(scriptText), &wr, NULL); CloseHandle(hf);
+        hf = CreateFileW(verPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(hf, ha, 64, &wr, NULL); WriteFile(hf, "\r\n", 2, &wr, NULL); CloseHandle(hf);
+
+        if (!engine_current(engine)) { printf("FAIL fingerprint match rejected\n"); return 1; }
+
+        hf = CreateFileW(verPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(hf, hb, 64, &wr, NULL); CloseHandle(hf);
+        if (engine_current(engine)) { printf("FAIL mismatched fingerprint accepted\n"); return 1; }
+
+        /* Old legacy commit stamp without script falls back to g_commit (keepc). */
+        DeleteFileW(script);
+        const char kc[] = "keepc";
+        hf = CreateFileW(verPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(hf, kc, sizeof kc - 1, &wr, NULL); CloseHandle(hf);
+        if (!engine_current(engine)) { printf("FAIL legacy commit fallback rejected\n"); return 1; }
+
+        remove_tree_w(fpBase);
+        wcsncpy(g_base, oldBase, MAXP - 1); g_base[MAXP - 1] = 0;
+        wcsncpy(g_ini, oldIni, MAXP - 1); g_ini[MAXP - 1] = 0;
+    }
+
     printf("OK launcher iso tests passed\n");
     return 0;
 }

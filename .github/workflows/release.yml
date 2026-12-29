@@ -92,6 +92,7 @@ jobs:
           python -m unittest discover -s tests -p test_hle_diff.py -v
           python -m unittest discover -s tests -p test_log_sharing.py -v
           python -m unittest discover -s tests -p test_recomplauncher_sdk.py -v
+          python -m unittest discover -s tests -p test_engine_fingerprint.py -v
 
       - name: Download and stage bundled tools (zig, Python packages, Ninja, FFmpeg)
         shell: pwsh

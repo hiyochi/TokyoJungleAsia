@@ -10,9 +10,9 @@
 # Produces, in -Root:
 #   * TokyoJungle.exe        launcher (resolution / full screen screen)
 #   * engine\                recompiled game, ffmpeg.exe, decrypted EBOOT.ELF, version.txt
-#                            (the commit it was built from: the launcher rebuilds on a new one)
+#                            (bundled: engine input fingerprint; non-bundled: commit)
 #   * launcher.ini           points the launcher at the game folder
-# Work files go to -Root\.build (safe to delete after a successful build).
+# Work files go to -Root\.build (deleting it is safe but discards incremental build caches).
 #
 # Steps: tools (winget) -> ps3recomp + patches -> decrypt with RPCS3 ->
 # generate PPU/SPU code -> compile -> launcher -> assemble.
@@ -58,7 +58,8 @@ $Work = Join-Path $DataRoot '.build'
 $Tools = Join-Path $Root 'tools'
 $GameDataDir = Join-Path $DataRoot 'gamedata'
 $Engine = Join-Path $DataRoot 'engine'
-$BuildDir = if ($Bundled) { 'build-zig' } else { 'build-clang' }
+# Persistent CMake/Ninja build folder outside source\ (self-update replaces source\ wholesale).
+$BuildDir = Join-Path $Work 'engine-build'
 $LogName = if ($Dlc) { 'dlc.log' } else { 'build.log' }
 $Log = if ($IsDataMode) { Join-Path (Join-Path $DataRoot 'logs') $LogName } else { Join-Path $DataRoot $LogName }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Log) | Out-Null
@@ -543,7 +544,9 @@ $Recomp = if ($Ps3Recomp) { [IO.Path]::GetFullPath($Ps3Recomp) } else { Join-Pat
 $env:PS3RECOMP_DIR = $Recomp
 $env:PS3RECOMP_TOOLS = Join-Path $Recomp 'tools'
 $PatchedMark = Join-Path $Recomp '.tj-patched'
+$recompJustPatched = $false
 if ((Read-Stamp $PatchedMark) -ne $PatchStamp) {
+    $recompJustPatched = $true
     # The release zip ships ps3recomp already patched (scripts\make_release.ps1).
     if ($Bundled) { Fail "$Recomp does not match the patches: unzip the release again" }
     if (Test-Path (Join-Path $Recomp '.git')) {
@@ -634,44 +637,98 @@ if (-not $release.Edat) {
 Copy-Item -LiteralPath (Join-Path $gameFolderFull 'PARAM.SFO') (Join-Path $InDir 'PARAM.SFO') -Force
 
 # --- 4. Generate code and compile --------------------------------------------------------
-$Exe = Join-Path $Repo "$BuildDir\tokyojungle.exe"
-$BuiltMark = Join-Path $Repo "$BuildDir\.tj-built"
+# Keep lifted sources and CMake's Ninja tree under .build\ (outside source\), because
+# self-update replaces source\ wholesale. $Repo\generated is a junction to $Work\generated
+# so CMakeLists' ${CMAKE_SOURCE_DIR}/generated keeps working unchanged.
+$genStore = Join-Path $Work 'generated'
+$genLink = Join-Path $Repo 'generated'
+New-Item -ItemType Directory -Force -Path $genStore | Out-Null
+$genItem = Get-Item -LiteralPath $genLink -Force -ErrorAction SilentlyContinue
+if ($genItem -and ($genItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    $target = @($genItem.Target)[0]
+    if (-not $target -or ([IO.Path]::GetFullPath($target).TrimEnd('\') -ine $genStore.TrimEnd('\'))) {
+        [IO.Directory]::Delete($genLink, $false)   # removes only the link, never its target
+        $genItem = $null
+    }
+}
+if ($genItem -and -not ($genItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    # Migrate a real generated\ folder from an older build into the persistent store.
+    $storeHasCode = [bool](Get-ChildItem -LiteralPath $genStore -Filter 'ppu_recomp_*.cpp' -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($storeHasCode) {
+        Remove-Item -LiteralPath $genLink -Recurse -Force
+    } else {
+        robocopy $genLink $genStore /E /MOVE /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
+        if ($LASTEXITCODE -ge 8) { Fail 'could not migrate generated sources to .build\generated' }
+        $global:LASTEXITCODE = 0
+        if (Test-Path -LiteralPath $genLink) { Remove-Item -LiteralPath $genLink -Recurse -Force }
+    }
+    $genItem = $null
+}
+if (-not $genItem) {
+    New-Item -ItemType Junction -Path $genLink -Target $genStore | Out-Null
+}
+
+$Exe = Join-Path $BuildDir 'tokyojungle.exe'
+$BuiltMark = Join-Path $BuildDir '.tj-built'
+$LiftMark = Join-Path $BuildDir '.tj-lift'
 # The commit this code is: Git's, or the COMMIT file the release zip's source\ carries.
 $Head = if (Test-Path (Join-Path $Repo '.git')) { [string](git -C $Repo rev-parse HEAD 2>$null) }
         else { [string](Get-Content -LiteralPath (Join-Path $Repo 'COMMIT') -ErrorAction SilentlyContinue) }
-$BuildStamp = "$($Head.Trim()) $PatchStamp $region $($release.ElfSha)"
-$stale = (Read-Stamp $BuiltMark) -ne $BuildStamp
+# Content fingerprints of the engine inputs (not the git commit): launcher/docs-only
+# commits produce the same stamp and skip compilation entirely.
+$fpScript = Join-Path $Repo 'scripts\tj_engine_fingerprint.ps1'
+$BuildStamp = ((& $fpScript -Repo $Repo -EngineDir $Engine -Region $region -ElfPath $inElf -Kind Build -Bundled:$Bundled) -join '').Trim()
+$LiftStamp = ((& $fpScript -Repo $Repo -EngineDir $Engine -Region $region -ElfPath $inElf -Kind Lift -Bundled:$Bundled) -join '').Trim()
+if ($BuildStamp -notmatch '^[0-9a-f]{64}$' -or $LiftStamp -notmatch '^[0-9a-f]{64}$') {
+    Fail 'could not compute engine input fingerprints'
+}
+$hasPpu = [bool](Get-ChildItem -LiteralPath $genStore -Filter 'ppu_recomp_*.cpp' -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+$hasSpu = Test-Path -LiteralPath (Join-Path $genStore 'spu_lifted')
+$liftStale = $Rebuild -or $recompJustPatched -or ((Read-Stamp $LiftMark) -ne $LiftStamp) -or -not $hasPpu -or -not $hasSpu
+$buildStale = $Rebuild -or ((Read-Stamp $BuiltMark) -ne $BuildStamp) -or -not (Test-Path $Exe)
 Push-Location $Repo
-if ($Rebuild -or $stale -or -not (Test-Path $Exe)) {
-    if ($stale -and (Test-Path $Exe)) { Say 'New code downloaded: the game will be recompiled' }
+if ($buildStale) {
     # A failed build must not leave the old exe to be copied as if it were new.
     if (Test-Path $BuiltMark) { Remove-Item -Force $BuiltMark }
     if (Test-Path $Exe) { Remove-Item -Force $Exe }
-    Say 'Converting the PS3 code (PPU) -- a few minutes' 0.25
-    if (Test-Path 'generated') { Remove-Item -Recurse -Force 'generated' }
-    Run 'analyze.py' { & $py scripts\analyze.py }
-    Run 'fix_import_slots.py' { & $py scripts\fix_import_slots.py }
-    Run 'tj_split_fixups.py' { & $py scripts\tj_split_fixups.py }
-    Say 'Converting the 18 SPU programs' 0.35
-    Run 'tj_extract_spu_images.py' { & $py scripts\tj_extract_spu_images.py }
-    Run 'tj_lift_spu.py' { & $py scripts\tj_lift_spu.py }
-    Run 'fuse_spu_loops.py' { & $py -I scripts\fuse_spu_loops.py --apply --runtime (Join-Path $Recomp 'runtime\spu') }
-    Say 'Compiling the game -- 5 to 30 minutes' 0.4
-    # CMake refuses a build folder made at another path: the player moved or renamed the folder.
-    $cache = Join-Path $Repo "$BuildDir\CMakeCache.txt"
+    if ($liftStale) {
+        Say 'Converting the PS3 code (PPU) -- a few minutes' 0.25
+        # Clear $genStore's contents (a real directory), never the junction itself.
+        foreach ($child in Get-ChildItem -LiteralPath $genStore -Force) {
+            Remove-Item -LiteralPath $child.FullName -Recurse -Force
+        }
+        Run 'analyze.py' { & $py scripts\analyze.py }
+        Run 'fix_import_slots.py' { & $py scripts\fix_import_slots.py }
+        Run 'tj_split_fixups.py' { & $py scripts\tj_split_fixups.py }
+        Say 'Converting the 18 SPU programs' 0.35
+        Run 'tj_extract_spu_images.py' { & $py scripts\tj_extract_spu_images.py }
+        Run 'tj_lift_spu.py' { & $py scripts\tj_lift_spu.py }
+        Run 'fuse_spu_loops.py' { & $py -I scripts\fuse_spu_loops.py --apply --runtime (Join-Path $Recomp 'runtime\spu') }
+        Set-Content -LiteralPath $LiftMark -Value $LiftStamp -Encoding ASCII
+    } else {
+        Say 'Lifted code unchanged: recompiling changed C/C++ sources only' 0.4
+    }
+    Say 'Compiling the game (incremental when the Ninja cache exists)' 0.4
+    # CMake refuses a build folder made at another source/binary path (e.g. folder moved).
+    $cache = Join-Path $BuildDir 'CMakeCache.txt'
     $madeHere = "^CMAKE_HOME_DIRECTORY:INTERNAL=$([regex]::Escape($Repo.Replace('\', '/')))$"
-    if ((Test-Path -LiteralPath $cache) -and -not (Select-String -LiteralPath $cache -Pattern $madeHere -Encoding UTF8 -Quiet)) {
-        Remove-Item -LiteralPath (Split-Path $cache) -Recurse -Force
+    $builtHere = "^CMAKE_CACHEFILE_DIR:INTERNAL=$([regex]::Escape(([IO.Path]::GetFullPath($BuildDir)).Replace('\', '/')))$"
+    if ((Test-Path -LiteralPath $cache) -and
+        (-not (Select-String -LiteralPath $cache -Pattern $madeHere -Encoding UTF8 -Quiet) -or
+         -not (Select-String -LiteralPath $cache -Pattern $builtHere -Encoding UTF8 -Quiet))) {
+        Remove-Item -LiteralPath $BuildDir -Recurse -Force
+        New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
+        Set-Content -LiteralPath $LiftMark -Value $LiftStamp -Encoding ASCII
     }
     $jobs = @()
     if ($Bundled) {
-        Run 'cmake configure' { cmake -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release `
+        Run 'cmake configure' { cmake -S $Repo -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_C_COMPILER=$ZigBin/zig-cc.cmd" "-DCMAKE_CXX_COMPILER=$ZigBin/zig-c++.cmd" `
             "-DCMAKE_AR=$ZigBin/zig-ar.cmd" "-DCMAKE_RANLIB=$ZigBin/zig-ranlib.cmd" `
             '-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG' '-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG' `
             "-DTJ_REGION=$region" "-DPS3RECOMP_DIR=$Recomp" }
     } else {
-        Run 'cmake configure' { cmake -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl "-DTJ_REGION=$region" "-DPS3RECOMP_DIR=$Recomp" }
+        Run 'cmake configure' { cmake -S $Repo -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl "-DTJ_REGION=$region" "-DPS3RECOMP_DIR=$Recomp" }
     }
     # The big generated files take several GB each at -O2: about 3 GB of RAM per job.
     $ramGB = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
@@ -690,9 +747,11 @@ if ($Rebuild -or $stale -or -not (Test-Path $Exe)) {
     } else {
         Run 'cmake build' { cmake --build $BuildDir @jobs }
     }
+    Set-Content -LiteralPath $BuiltMark -Value $BuildStamp -Encoding ASCII
+} else {
+    Say 'Engine inputs unchanged: keeping the built game' 0.95
 }
 if (-not (Test-Path $Exe)) { Fail 'the compile did not produce tokyojungle.exe' }
-Set-Content -LiteralPath $BuiltMark -Value $BuildStamp -Encoding ASCII
 
 # Under RecompLauncher, TokyoJungle.exe is the release's own launcher, built from this same
 # commit; with -KeepLauncher a running launcher rebuilds the bundled engine for its own
@@ -730,7 +789,10 @@ Copy-Item $ffmpeg $Engine -Force
 Copy-Item (Join-Path $InDir 'EBOOT.ELF'), (Join-Path $InDir 'PARAM.SFO') (Join-Path $Engine 'input') -Force
 $controlsDest = if ($IsDataMode) { Join-Path $DataRoot 'controls.ini' } else { Join-Path $Engine 'controls.ini' }
 if (-not (Test-Path -LiteralPath $controlsDest)) { Copy-Item (Join-Path $Repo 'controls.ini') $controlsDest }
-Set-Content -LiteralPath (Join-Path $Engine 'version.txt') -Value $Head.Trim() -Encoding ASCII
+# Bundled launchers verify engine\version.txt against the engine input fingerprint;
+# non-bundled source checkouts keep the legacy commit check (setup.ps1 checks out $Head).
+$engineStampText = if ($Bundled) { $BuildStamp } else { $Head.Trim() }
+Set-Content -LiteralPath (Join-Path $Engine 'version.txt') -Value $engineStampText -Encoding ASCII
 if (-not $keepLauncher) {
     try { Copy-Item $launcherExe $launcherDest -Force -ErrorAction Stop }
     catch {

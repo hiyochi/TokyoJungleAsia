@@ -3029,12 +3029,110 @@ static int auto_find_game_input(wchar_t* out) {
     return 0;
 }
 
-/* Whether engine\ was built from this launcher's version of the code: engine\version.txt,
- * written by the build, holds the commit. A launcher without TJ_COMMIT takes any engine. */
+static int is_hex_char(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+/* Run the bundled scripts\tj_engine_fingerprint.ps1 (in the release's already-updated
+ * source\) read-only and return its 64-hex digest. Bounded to 15 s so a stuck PowerShell
+ * cannot freeze the launcher window. */
+static int compute_bundled_engine_stamp(const wchar_t* engine, char* out_hex, size_t cap) {
+    if (cap < 65) return 0;
+    wchar_t script[MAXP];
+    swprintf(script, MAXP, L"%ls\\source\\tokyojungle\\scripts\\tj_engine_fingerprint.ps1", g_base);
+    if (!exists(script)) return 0;
+    wchar_t sysdir[MAXP];
+    if (!GetSystemDirectoryW(sysdir, MAXP)) wcscpy(sysdir, L"C:\\Windows\\System32");
+    wchar_t cmd[4 * MAXP];
+    swprintf(cmd, 4 * MAXP,
+             L"\"%ls\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass "
+             L"-File \"%ls\" -EngineDir \"%ls\" -Bundled", sysdir, script, engine);
+
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof sa);
+    sa.nLength = sizeof sa;
+    sa.bInheritHandle = TRUE;
+    HANDLE rd = NULL, wr = NULL;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return 0;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof pi);
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        CloseHandle(rd);
+        CloseHandle(wr);
+        return 0;
+    }
+    CloseHandle(wr);   /* parent holds only the read end so EOF arrives when child exits */
+
+    char buf[1024];
+    size_t used = 0;
+    ULONGLONG deadline = GetTickCount64() + 15000;
+    DWORD code = STILL_ACTIVE;
+    for (;;) {
+        DWORD avail = 0;
+        while (PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) && avail > 0 && used < sizeof buf - 1) {
+            DWORD want = avail;
+            if (want > sizeof buf - 1 - used) want = (DWORD)(sizeof buf - 1 - used);
+            DWORD got = 0;
+            if (!ReadFile(rd, buf + used, want, &got, NULL) || !got) break;
+            used += got;
+        }
+        if (GetExitCodeProcess(pi.hProcess, &code) && code != STILL_ACTIVE) {
+            DWORD got = 0;
+            while (used < sizeof buf - 1 && ReadFile(rd, buf + used, (DWORD)(sizeof buf - 1 - used), &got, NULL) && got > 0) {
+                used += got;
+                got = 0;
+            }
+            break;
+        }
+        if (GetTickCount64() >= deadline) {
+            TerminateProcess(pi.hProcess, 1);
+            code = STILL_ACTIVE;
+            break;
+        }
+        Sleep(25);
+    }
+    CloseHandle(rd);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (code != 0 || used == 0) return 0;
+    buf[used] = 0;
+
+    for (size_t i = 0; i < used; ) {
+        if (is_hex_char(buf[i]) && (i == 0 || !is_hex_char(buf[i - 1]))) {
+            size_t j = i;
+            while (j < used && is_hex_char(buf[j])) j++;
+            if (j - i == 64) {
+                for (size_t k = 0; k < 64; k++) {
+                    char c = buf[i + k];
+                    out_hex[k] = (c >= 'A' && c <= 'F') ? (char)(c + 32) : c;
+                }
+                out_hex[64] = 0;
+                return 1;
+            }
+            i = j;
+        } else {
+            i++;
+        }
+    }
+    return 0;
+}
+
+/* Whether engine\ matches this launcher's bundled code: bundled builds record the
+ * SHA-256 engine-input fingerprint in engine\version.txt (independent of the git commit,
+ * so launcher-only or docs-only updates do not rebuild). Non-bundled source checkouts
+ * (no bundled script) keep the legacy g_commit comparison. */
 static int engine_current(const wchar_t* engine) {
-    if (!g_commit[0]) return 1;
     wchar_t p[MAXP];
-    char v[64];
+    char v[128] = {0};
     DWORD n = 0;
     join(p, engine, L"version.txt");
     HANDLE f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -3042,7 +3140,16 @@ static int engine_current(const wchar_t* engine) {
     if (!ReadFile(f, v, sizeof v - 1, &n, NULL)) n = 0;
     CloseHandle(f);
     v[n] = 0;
-    return !strncmp(v, g_commit, sizeof g_commit - 1);
+    while (n > 0 && (v[n - 1] == '\r' || v[n - 1] == '\n' || v[n - 1] == ' ' || v[n - 1] == '\t')) v[--n] = 0;
+    char* s = v;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+
+    char stamp[65];
+    if (compute_bundled_engine_stamp(engine, stamp, sizeof stamp))
+        return strlen(s) == 64 && _stricmp(s, stamp) == 0;
+
+    if (!g_commit[0]) return 1;
+    return !strncmp(s, g_commit, sizeof g_commit - 1);
 }
 
 /* RPCS3 keeps the licenses of the games it plays in dev_hdd0\home\<user>\exdata: this release's

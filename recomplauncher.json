@@ -62,7 +62,7 @@
       "--game={input:game}",
       "--rap={input:rap}"
     ],
-    "label": "Building the game from your copy into recompdata (disc .iso images are unpacked automatically; 5 to 30 minutes the first time). Uses portable RPCS3 (github.com/RPCS3) in recompdata\\.build\\rpcs3 to decrypt your copy; your own RPCS3 isn't used.",
+    "label": "Building the game from your copy into recompdata (disc .iso images are unpacked automatically; 5 to 30 minutes the first time; later launcher-only updates skip rebuilding). Uses portable RPCS3 (github.com/RPCS3) in recompdata\\.build\\rpcs3 to decrypt your copy; your own RPCS3 isn't used.",
     "options": [
       {
         "id": "rpcs3",
