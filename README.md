@@ -154,7 +154,7 @@ by double-clicking `TokyoJungle.exe` directly (no RecompLauncher environment), i
 requests, hides the **Updates** button and shows only a small read-only status line pointing to
 RecompLauncher's **Updates** tab / game page (and update settings there), whose
 atomic swap updater records the new release tag and file hashes, keeps saves and settings, and re-runs `prepare`
-for the new tag (our `--prepare` also rebuilds when `engine\version.txt` differs from the launcher's commit).
+for the new tag (our `--prepare` also rebuilds when `engine\version.txt`'s engine-input fingerprint differs, skipping launcher-only releases).
 `--prepare` exits straight to the build before any update initialisation. Unzipping a new release over an old
 standalone copy manually still works; launchers from older releases need one manual upgrade first to get the
 self-update button.
@@ -237,8 +237,10 @@ log: `build.log` for the build, the files that **Logs** opens for the game.
 4. Recompiles the PS3 code (PPU) and the 18 SPU programs to C, then compiles everything.
 5. Leaves `TokyoJungle.exe` (launcher) and `engine\` (the game) in your folder.
 
-The `.build` folder and `source\tokyojungle\generated`, `source\tokyojungle\build-zig` are only
-needed to rebuild; you can delete them.
+The `.build` folder holds the decrypt cache, the persistent `generated` sources (`source\tokyojungle\generated`
+is a directory junction into `.build\generated`) and the Ninja build cache in `.build\engine-build`.
+Keep them to get fast incremental updates; deleting `.build` is safe once `engine\` is built, but the next
+build will re-lift and recompile from scratch.
 Your extracted game folder is left as it was, except `USRDIR\data\tj.edat`, which is replaced by
 its decrypted contents (the original is kept as `tj.edat.original`).
 
@@ -532,7 +534,14 @@ set to PS3 always keeps the original ones. The pause menu's own Controls page st
 | Loud 5.1/7.1 audio crackles on big sounds | The default 7.1 downmix + peak limiter prevents hard clipping. To compare against the old path, set `AUDIO_DOWNMIX=0` and/or `AUDIO_LIMITER=0` in the environment. |
 | Anything else | Logs of the last session are in `logs\stdout.log` and `logs\stderr.log`; [open an issue on this fork](https://github.com/hiyochi/TokyoJungleAsia/issues) with them. For comparing firmware calls against RPCS3, the opt-in HLE/syscall trace and diff tools are documented in [docs/HLE_TRACE_DIFF.md](docs/HLE_TRACE_DIFF.md) (`PS3_HLE_CALLTRACE`). |
 
-To rebuild from scratch, start `TokyoJungle.exe --rebuild` (from a command line or a shortcut).
+**Smart incremental updates:** bundled launchers (including RecompLauncher's `--prepare`) check `engine\version.txt` against an **engine input fingerprint** computed by `scripts/tj_engine_fingerprint.ps1` (hashing `patches/ps3recomp`, hand-written `src/` excluding build-regenerated `src/gen`, `scripts/*.py`, `tools/**/*.py`, `analysis/`, `third_party`, `CMakeLists.txt`, the pinned ps3recomp commit, region, toolchain and the game `EBOOT.ELF`) instead of the whole-repo Git commit:
+
+- **Launcher-only, docs or release-note commits** produce the same fingerprint, so after updating (or running `--prepare`) the engine is accepted as current and **rebuilt 0 times**. Upgrading from an older release (`v0.5.2` or earlier) performs one full build to migrate into persistent caches and record the fingerprint; all later updates benefit.
+- **Hand-written `src/` C++-only changes** leave the separate **Lift** fingerprint unchanged, so the Python PPU/SPU lift steps are skipped and Ninja incrementally recompiles in `.build\engine-build`.
+- **Codegen script, ps3recomp patch (re-verifies `fuse_spu_loops`'s pinned runtime contract) or game input changes** trigger Python lifting / contract checks followed by compilation.
+- **Persistent caches across self-update:** lifted sources live in `<DataRoot>\.build\generated` (the `generated` entry in the repo folder is a directory junction to it) and CMake's build tree lives in `<DataRoot>\.build\engine-build` — both outside `source\`, which self-update replaces wholesale. Removing the link never deletes its target.
+
+To rebuild from scratch (including a forced Python PPU/SPU lift), start `TokyoJungle.exe --rebuild` (from a command line or a shortcut). Non-bundled Git checkouts (`.build\tokyojungle`) keep the legacy commit checkout and commit comparison.
 
 ## Status
 

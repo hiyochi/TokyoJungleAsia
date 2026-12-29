@@ -16,6 +16,7 @@
   - 主界面新增 **画质增强…** 弹窗（集中管理上述 10 项参数，支持方向键、恢复默认、取消回滚）。
   - 内置实时日志查看器（自动刷新，取代外部记事本）；从启动器启动游戏时隐藏控制台窗口。
   - 独立解压包支持检查更新与 SHA-256 校验一键自升级（RecompLauncher 托管安装自动交给 RecompLauncher 管理）。
+  - **智能增量更新（内容指纹 + 跨升级缓存保留）**：引擎新旧判断从「整个仓库 Git 提交号」改为只对真正影响引擎二进制的输入（`patches/`、`src/` 手写代码、`scripts/*.py` 转换脚本、`third_party`、`CMakeLists.txt`、ps3recomp 固定提交、区域、游戏 ELF 等）计算 SHA-256 指纹（`scripts/tj_engine_fingerprint.ps1`），bundled 构建写入 `engine\version.txt` 并由启动器 `engine_current()` 实时核对：**只改启动器 UI、README 或发布说明的版本更新后秒过、不再重编译引擎**（含 RecompLauncher 的 `prepare` / `already_built`）。确实改了引擎输入时：仅 `src/` 等编译期代码变化会**跳过 Python PPU/SPU 提升**，直接用保留在 `.build\engine-build` 的 Ninja 缓存增量重编译；`generated` 通过目录联接持久放在 `<DataRoot>\.build\generated`，自升级整体替换 `source\` 时不再丢失（删除链接时绝不跟随链接删除目标内容，兼容 PS 5.1）。显式 `--rebuild` 仍保留全量清理重建语义。注意：从本机制之前的旧版本（如 v0.5.2）首次升级到本版本时，会执行一次全量构建以迁移到持久缓存并记录内容指纹，此后即可享受增量更新。
 - **RecompLauncher 完整支持与成就系统（实验性）**：`recomplauncher.json` 已全面迁移至 `{data}`（`recompdata`）便携目录（保留 `saves` 原顺序无缝兼容迁移），支持 `.iso`、Redump 正版校验徽章、完整的 `keeps_copy` 重建（`folders.game`、`start.args` 不再依赖源 ISO、修复 `already_built()` 在删除源 ISO 后误判）、`prepare.options` 显式 RPCS3 下载许可勾选与 SHA-256 强制校验、PowerShell / 日志 UTF-8 输出、托管模式下禁用崩溃弹窗与原生 GUI 回退，将本地游戏路径拆至不同步的 `local-paths.ini`，并暴露全部画质增强参数及纹理目录快捷入口；接入 **Recomp Achievements**（原生 13 奖杯多语言上报）、**Rich Presence** 与**排行榜分数上报**（仅在 `RL_SESSION` / `RL_ACH_TEST` 下激活）。
 - **音频、GCM 与调试工具（移植自 `dysasm/ps3recomp-ce`）**：ITU-R 7.1 声道下混 + 1 ms 峰值限幅（消除大音量爆音）、WASAPI 打开失败清理重开、`cellGcmGetLastFlipTime` 微秒时钟单位修复、默认 GCM FIFO 字大小、`cellSail` 回调 `userParam` 回传修复，以及可选 HLE / 系统调用 JSONL 追踪与 RPCS3 差分对比工具（`tools/hle_trace/`）。
 
@@ -62,6 +63,7 @@ __SHA256__  __ZIP_NAME__
 - 已实机验证全套高画质增强组合（相对路径 `gamedata\NPHA80203`、`scale=2`、`output_res=monitor`、`aniso=16`、`lod_bias=auto`、`shadow_scale=2`、`backbuffer_10bit=1`、`smaa_ultra=1`、`post_sharp=25`、`color_grade=1`），稳定 60.00 FPS、无 D3D12 错误并干净退出；`offrt_scale=2` 与 `tex_dump` / `tex_replace` 实机交互及长时间生存局仍待进一步验证。
 - 已实机验证 F3 作弊菜单及作弊效果：无限生命、零毒性、永不饥饿标志位与 1x / 1.5x / 2x 移动速度倍率均按预期生效，菜单正常开关且游戏干净退出。
 - 已实机 A/B 验证 `vblank_source`：1080p 60 Hz 显示器、2K 内部 + 1080p FSR 1 输出下，QPC 节拍游玩段稳定 59–60 FPS（优于 `display` 锁定）；120/240 Hz 高刷下的 `auto` 分支已通过单元测试，但未在高刷屏实机测试。另实测关闭 `TJ_TEXTURE_WRITE_WATCH` 会导致贴图快照复用失效、帧率跌至约 20–23 FPS，默认保持开启。
+- 智能增量更新：引擎内容指纹规则（启动器/文档改动不改变指纹、`src/` 改动不改变 Lift 指纹、提升脚本/补丁/ELF/区域变化正确改变指纹）、启动器 `engine_current` 的指纹/旧提交回退判断及 PS 5.1 Junction 迁移与链接删除语义均有自动化测试覆盖；跨版本全流程升级重建耗时变化视玩家磁盘与改动范围而定。
 - 剧情模式通关和 v1.01 更新版未做测试。
 
 ---

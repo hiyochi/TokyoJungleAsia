@@ -168,7 +168,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 `library.json`（普通安装 `%APPDATA%\com.recomplauncher.app\library.json`；便携版 `<目录>\data\library.json`，含正在运行的便携版进程；并辅以默认 `<盘符>:\Recomp Library` 目录与
 `.recomplauncher-game-update` 交换目录兜底）。因此即使用户绕过 RecompLauncher 直接在资源管理器里双击 `TokyoJungle.exe`，也不会发出任何检查更新网络请求、不会覆盖它的受管文件，
 界面不显示升级按钮，只保留一行只读小字提示去 RecompLauncher 升级（RecompLauncher 自带自动更新开关、原子替换、保留存档与设置，并在 tag 更新后自动重跑 `prepare` 重建；本启动器的 `already_built`
-也额外核对 `engine\version.txt` 提交号）。老版本启动器（尚不包含此功能）需要先手动解压新版覆盖一次；之后的新版本即可在界面内一键自升级。Git 源码目录仍用 `git pull` 更新。
+也额外核对 `engine\version.txt` 里的引擎输入内容指纹，只有引擎相关输入变了才重编译）。老版本启动器（尚不包含此功能）需要先手动解压新版覆盖一次；之后的新版本即可在界面内一键自升级。Git 源码目录仍用 `git pull` 更新。
 纯命令行玩家也可运行 `.\TokyoJungle.exe -play` 按上次设置直接启动游戏。
 
 **通过 [RecompLauncher](https://recomplauncher.com)：** 本 Fork 的 `recomplauncher.json` 声明仓库为 `hiyochi/TokyoJungleAsia`，已通过官方 `recomplauncher.json` JSON Schema 校验，并按官方 SDK 提供完整支持（`start.opens = "game"` 直进游戏）：
@@ -194,7 +194,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 4. 把 PPU 代码和 18 个 SPU 程序重编译为 C/C++（含后处理 Hook、SPU 循环融合），再用 clang/zig 编译链接为原生程序。
 5. 在目标目录留下 `TokyoJungle.exe`（启动器）和 `engine\`（游戏）。
 
-`.build`、`generated` 和 `build-clang` 只在重新构建时需要，可以删除以释放空间。亚版没有 `tj.edat`，原解包目录完全不会被修改。
+`.build` 里存放解密缓存、持久化的 `generated`（源码目录里的 `generated` 是指向 `.build\generated` 的目录联接）和 `.build\engine-build` Ninja 编译缓存，**建议保留以享受增量构建**；删除它不会让游戏无法启动（`engine\` 已独立生成），只是下次构建时需要全量重新生成并编译。亚版没有 `tj.edat`，原解包目录完全不会被修改。
 
 </details>
 
@@ -362,7 +362,14 @@ Start 对应 Options。两类手柄同时连接时，以最后使用的那个为
 | 5.1/7.1 大音量时爆音、杂音 | 默认的 7.1 下混 + 峰值限幅器用于防止硬削波爆音。若想做新旧对比，可在环境中设置 `AUDIO_DOWNMIX=0` 和/或 `AUDIO_LIMITER=0` 回退到旧路径。 |
 | 其他问题 | 最近一次的日志在 `logs\stdout.log` 和 `logs\stderr.log`，到[本 Fork Issues](https://github.com/hiyochi/TokyoJungleAsia/issues) 提交并附上日志。需要与 RPCS3 对比固件调用行为时，可用内置的 HLE 追踪与差分工具（见下节）。 |
 
-要从零重新构建，可运行 `TokyoJungle.exe --rebuild`（在命令行或快捷方式目标中执行）。
+**智能增量更新**：启动器（含 RecompLauncher 的 `--prepare`）判断引擎是否需要重编译时，不再对比整个仓库的 Git 提交号，而是对比 `engine\version.txt` 中记录的**引擎输入内容指纹**（`scripts/tj_engine_fingerprint.ps1` 计算，哈希范围只包括 `patches/ps3recomp`、`src/` 手写源码（不含构建期再生的 `src/gen`）、`scripts/*.py`、`tools/**/*.py`、`analysis/`、`third_party`、`CMakeLists.txt`、ps3recomp 固定提交、区域、工具链和游戏 `EBOOT.ELF`）：
+
+- **只改了启动器 `launcher.c`、文档或发布说明的更新**：指纹不变，升级后直接进入设置/游戏（RecompLauncher 的 `prepare` 返回 `Already built`），**不重编译引擎**。从旧机制（`v0.5.2` 及更早）首次升级到引入本机制的版本时，会做一次全量构建以迁移缓存并记录指纹，之后生效。
+- **只改了 `src/` 手写 C++ 代码**：`lift` 子指纹不变，**跳过 PPU/SPU Python 代码生成**，保留 `.build\generated` 与 `.build\engine-build` 交给 Ninja 增量编译受影响的目标文件。
+- **改了转换脚本、ps3recomp 补丁（需重新校验 `fuse_spu_loops` 契约）或游戏输入本身**：才重新跑 PPU/SPU 提升与契约检查，然后编译。
+- **缓存持久化**：`generated` 实际存放在 `<DataRoot>\.build\generated`（源码目录下的 `generated` 为目录联接），CMake 构建目录在 `<DataRoot>\.build\engine-build`，都不随自升级替换 `source\` 而丢失。
+
+要从零全量重新构建（含强制重新提升 PPU/SPU 代码），可运行 `TokyoJungle.exe --rebuild`（在命令行或快捷方式目标中执行）。非捆绑 Git 源码检出（`.build\tokyojungle`）仍沿用提交号检出与旧版 `engine\version.txt` 提交号比对。
 
 ## 调试：与 RPCS3 对比 HLE / 系统调用行为
 

@@ -210,6 +210,39 @@ experimental opt-in Hor+ FOV widening) and `tj-hq-enhancements.patch` (22nd, opt
 SMAA Ultra, standalone RCAS/color grade, shadow/OffRT scaling, 10-bit swap chain and DDS texture override).
 Full per-patch descriptions are in [`patches/ps3recomp/README.md`](../patches/ps3recomp/README.md).
 
+## Engine input fingerprint and incremental build cache
+
+Bundled builds no longer use the whole-repo Git commit to decide whether `engine\tokyojungle.exe`
+needs rebuilding. `scripts/tj_engine_fingerprint.ps1` (pure read-only, outputs one 64-hex line)
+computes two deterministic SHA-256 digests over sorted `relative/path=file_sha256` lines:
+
+- **`Build` fingerprint** (written to `<DataRoot>\engine\version.txt` by bundled `tj_build_all.ps1`):
+  covers the Lift inputs below plus hand-written `src/` files (`src/gen/` excluded because
+  `fix_import_slots.py` regenerates it deterministically from hashed `analysis/` + ps3recomp tools),
+  `third_party/`, `CMakeLists.txt` and `scripts/tj_build_all.ps1`, plus a `bundled=` toolchain flag
+  (`zig` vs `clang-cl`).
+- **`Lift` fingerprint** (recorded in `.build\engine-build\.tj-lift`): covers `scripts/**/*.py`,
+  `tools/**/*.py` (includes `nid_database` callers / helpers), `analysis/`, `patches/ps3recomp/`
+  (ps3recomp patches also run `fuse_spu_loops.py`'s pinned SPU runtime contract check), `requirements.txt`,
+  the `$PinnedRecomp` commit parsed from `tj_build_all.ps1`, region (`AS`/`US`/`EU`), and the SHA-256 of
+  the decrypted `input\EBOOT.ELF`. Excludes `src/` so hand-written C++-only changes skip Python re-lifting.
+
+Shared with `launcher.c`: bundled `engine_current()` runs
+`source\tokyojungle\scripts\tj_engine_fingerprint.ps1 -EngineDir <engine> -Bundled` via a hidden
+`powershell.exe` with a 15 s timeout (kills hung child, pipes drained with `PeekNamedPipe` loops),
+extracts the bounded 64-hex token and compares it case-insensitively with `engine\version.txt`.
+When the bundled script is absent (non-bundled source checkouts or tests), it falls back to the legacy
+`g_commit` prefix comparison; non-bundled builds keep writing commit `$Head` into `engine\version.txt`.
+
+Persistent locations under `<DataRoot>\.build` (outside `source\`, which self-update replaces):
+- `generated/`: the real lifted-source directory; `<repo>/generated` is a directory junction to it
+  (existing real `generated` dirs are migrated via `robocopy /MOVE`). PS 5.1 cleanup only ever removes
+  link contents via `$genStore` or link-only `[IO.Directory]::Delete($genLink, $false)`; `remove_tree_w`
+  in C already deletes reparse points without recursing.
+- `engine-build/`: CMake `-B` Ninja build dir (with `.tj-built` and `.tj-lift` stamps). `-Rebuild`
+  forces lift + clean build-dir semantics as an escape hatch; otherwise `buildStale` runs CMake
+  configure + Ninja build without deleting `generated/`, CMake cache, or `.obj` files.
+
 ## RPCS3 Compatibility Notes
 
 RPCS3 wiki status: **Playable**
