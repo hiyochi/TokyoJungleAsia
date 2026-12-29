@@ -100,7 +100,9 @@ typedef struct {
     int skip;        /* 1: start directly next time */
     int show_fps;    /* 1: FPS counter in the game ([game] show_fps; F1 in game saves it too) */
     int skip_intro;  /* 1: no logos before the title ([game] skip_intro; F1 in game saves it too) */
-    int fsr;         /* 1: FSR 1 shortcut to monitor-native output ([video] fsr) */
+    int fsr;         /* 1: monitor-native FSR 1 preset state ([video] fsr); never overrides fullscreen */
+    int smooth_val;  /* [game] smoothing value to write when smooth_dirty is 1 */
+    int smooth_dirty;/* 1: ID_FSR preset queued a smoothing change for save_settings() (memory-only until then) */
     int horplus;     /* saved preference, effective only on wider targets */
     wchar_t out_res[24]; /* post-render resample target: internal | monitor | "1920x1080" ([video] output_res) */
     int language;    /* PS3 system language (CELL_SYSUTIL_LANG_*), -1: not chosen yet */
@@ -448,7 +450,11 @@ static void load_settings(void) {
         GetPrivateProfileStringW(L"video", L"output_res", L"", cur, 4, g_ini);
         if (!cur[0]) wcscpy(g_settings.out_res, L"monitor");
     }
-    if (_wcsicmp(g_settings.out_res, L"monitor")) g_settings.fsr = 0;
+    /* Reflect what will actually run: monitor-native target + FSR 1 filter ([game] smoothing=3).
+     * If F1 Smoothing changed the filter to SMAA/FXAA/Off, don't keep the FSR box checked. */
+    g_settings.fsr = !_wcsicmp(g_settings.out_res, L"monitor") &&
+                     GetPrivateProfileIntW(L"game", L"smoothing", 2, g_ini) == 3;
+    g_settings.smooth_dirty = 0;
     /* Opt-in HQ enhancement settings. */
     g_settings.aniso = GetPrivateProfileIntW(L"video", L"aniso", 0, g_ini);
     if (g_settings.aniso != 2 && g_settings.aniso != 4 && g_settings.aniso != 8 && g_settings.aniso != 16)
@@ -493,6 +499,11 @@ static void save_settings(void) {
     swprintf(num, 16, L"%d", g_settings.post_sharp);
     WritePrivateProfileStringW(L"game", L"post_sharp", num, g_ini);
     swprintf(num, 16, L"%d", g_settings.color_grade);
+    if (g_settings.smooth_dirty) {
+        swprintf(num, 16, L"%d", g_settings.smooth_val);
+        WritePrivateProfileStringW(L"game", L"smoothing", num, g_ini);
+        g_settings.smooth_dirty = 0;
+    }
     WritePrivateProfileStringW(L"game", L"color_grade", num, g_ini);
     WritePrivateProfileStringW(L"video", L"backbuffer_10bit", g_settings.backbuffer_10bit ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"video", L"tex_replace", g_settings.tex_replace ? L"1" : L"0", g_ini);
@@ -2113,8 +2124,8 @@ static const wchar_t* const g_str_en[S_COUNT] = {
     L"Update failed:\n\n%ls\n\nOpen the folder with launcher-update.log?",
     L"Update installed, but TokyoJungle.exe could not be restarted automatically. Start it manually from:",
     L"Updates are managed by RecompLauncher (Updates tab / game page).",
-    L"AMD FSR 1 upscaling to the screen",
-    L"Full screen; Resolution above = internal render size (F1 for sharpness).",
+    L"FSR 1 to screen native resolution",
+    L"Sets target to monitor native + FSR 1. Uncheck keeps current filter.",
     L"OUTPUT RESOLUTION (RESAMPLE TARGET)",
     L"Hor+ expands the horizontal view only on outputs wider than 16:9.",
     L"Same as internal render (off)",
@@ -2197,8 +2208,8 @@ static const wchar_t* const g_str_zh[S_COUNT] = {
     L"更新失败：\n\n%ls\n\n是否打开 launcher-update.log 所在的日志文件夹？",
     L"更新已安装，但未能自动重启 TokyoJungle.exe，请手动双击启动它：",
     L"由 RecompLauncher 管理更新，请在 RecompLauncher 中升级。",
-    L"AMD FSR 1 超分至屏幕原生分辨率",
-    L"以全屏运行；上方分辨率作内部渲染尺寸，F1 可调平滑与锐度。",
+    L"FSR 1 输出到屏幕原生分辨率",
+    L"目标设为屏幕原生并开启 FSR 1；取消勾选不改当前滤镜。",
     L"目标输出分辨率（重采样）",
     L"Hor+ 仅在输出画幅宽于 16:9 时扩展水平视野。",
     L"跟随内部渲染（不重采样）",
@@ -2235,6 +2246,7 @@ static void step_out_res(int dir) {
     const int next = cur < 0 ? (dir > 0 ? 0 : n - 1) : ((cur + (dir < 0 ? -1 : 1)) % n + n) % n;
     wcscpy(g_settings.out_res, g_out_res_presets[next]);
     g_settings.fsr = 0;   /* manual target choice takes over from the one-click FSR shortcut */
+    g_settings.smooth_dirty = 0;
 }
 
 static const wchar_t* out_res_display_name(void) {
@@ -4737,15 +4749,18 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case ID_HORPLUS:    g_settings.horplus = !g_settings.horplus; break;
         case ID_FSR:
+            /* Memory-only preset: nothing touches launcher.ini until save_settings() runs
+             * (Play / OK), so Esc / Quit never leaves half-applied edits on disk. */
             g_settings.fsr = !g_settings.fsr;
             if (g_settings.fsr) {
                 wcscpy(g_settings.out_res, L"monitor");
                 g_settings.fullscreen = 1;
-                /* Start on FSR 1 Smoothing; later F1 Smoothing changes are kept. */
-                WritePrivateProfileStringW(L"game", L"smoothing", L"3", g_ini);
+                g_settings.smooth_val = 3;      /* FSR 1 filter, written on save */
+                g_settings.smooth_dirty = 1;
             } else {
+                /* Only undo the preset target; keep the user's current filter and window mode. */
                 wcscpy(g_settings.out_res, L"internal");
-                WritePrivateProfileStringW(L"game", L"smoothing", L"2", g_ini);
+                g_settings.smooth_dirty = 0;
             }
             break;
         case ID_HQ:
@@ -5206,7 +5221,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     }
     if (arg_2k) g_settings.scale = 2;
     if (arg_4k) g_settings.scale = 3;
-    if (arg_full || (g_settings.scale == 3 && !_wcsicmp(g_settings.out_res, L"internal")) || g_settings.fsr)
+    if (arg_full || (g_settings.scale == 3 && !_wcsicmp(g_settings.out_res, L"internal")))
         g_settings.fullscreen = 1;
 
     make_dirs_w(g_saves);

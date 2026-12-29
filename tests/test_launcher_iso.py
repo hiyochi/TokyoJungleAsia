@@ -161,6 +161,18 @@ class LauncherSourceWiringTest(unittest.TestCase):
         self.assertIn("tj_engine_fingerprint.ps1", c)
         self.assertIn("return strlen(s) == 64 && _stricmp(s, stamp) == 0;", c)
 
+    def test_fsr_preset_non_hijacking_wiring(self):
+        c = (ROOT / "tools" / "launcher" / "launcher.c").read_text(encoding="utf-8")
+        # Clicking the preset never writes [game] smoothing straight to launcher.ini.
+        self.assertNotIn('WritePrivateProfileStringW(L"game", L"smoothing", L"3", g_ini)', c)
+        self.assertNotIn('WritePrivateProfileStringW(L"game", L"smoothing", L"2", g_ini)', c)
+        self.assertIn("g_settings.smooth_val = 3;", c)
+        self.assertIn("g_settings.smooth_dirty = 0;", c)
+        # fsr preset must not force fullscreen over a later Windowed selection in wWinMain.
+        self.assertNotIn("|| g_settings.fsr)", c)
+        # Load-time checkbox state is derived from actual output_res + [game] smoothing.
+        self.assertIn('GetPrivateProfileIntW(L"game", L"smoothing", 2, g_ini) == 3', c)
+
 
 def find_zig() -> str | None:
     env_zig = os.environ.get("ZIG")

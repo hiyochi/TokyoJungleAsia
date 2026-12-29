@@ -493,6 +493,84 @@ int main(int argc, char** argv) {
         wcsncpy(g_ini, oldIni, MAXP - 1); g_ini[MAXP - 1] = 0;
     }
 
+    /* ID_FSR preset: memory-only until save_settings(); non-destructive uncheck; F1-aware state. */
+    {
+        wchar_t fsrDir[MAXP], oldBase[MAXP], oldIni[MAXP];
+        wcsncpy(oldBase, g_base, MAXP - 1); oldBase[MAXP - 1] = 0;
+        wcsncpy(oldIni, g_ini, MAXP - 1); oldIni[MAXP - 1] = 0;
+        join_rel(root, L"fsr_preset_case", fsrDir);
+        make_dirs_w(fsrDir);
+        set_base(fsrDir);
+        WritePrivateProfileStringW(L"video", L"scale", L"2", g_ini);
+        WritePrivateProfileStringW(L"video", L"fullscreen", L"0", g_ini);
+        WritePrivateProfileStringW(L"video", L"output_res", L"internal", g_ini);
+        WritePrivateProfileStringW(L"video", L"fsr", L"0", g_ini);
+        WritePrivateProfileStringW(L"game", L"smoothing", L"1", g_ini);  /* FXAA, user filter */
+
+        int oldLogView = g_log_view;
+        HWND w = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 560, 100,
+                               NULL, NULL, GetModuleHandleW(NULL), NULL);
+        if (!w) { printf("FAIL CreateWindow for FSR preset test\n"); return 1; }
+        g_log_view = 0;
+        load_settings();
+        if (g_settings.smooth_dirty || g_settings.fsr) {
+            printf("FAIL initial FSR preset load state\n"); return 1;
+        }
+
+        /* 1. Click ON: updates memory only; ini on disk must still have smoothing=1. */
+        settings_proc(w, WM_COMMAND, MAKEWPARAM(ID_FSR, BN_CLICKED), 0);
+        if (!g_settings.fsr || wcscmp(g_settings.out_res, L"monitor") || !g_settings.fullscreen ||
+            !g_settings.smooth_dirty || g_settings.smooth_val != 3 ||
+            GetPrivateProfileIntW(L"game", L"smoothing", -1, g_ini) != 1 ||
+            GetPrivateProfileIntW(L"video", L"fsr", -1, g_ini) != 0) {
+            printf("FAIL ID_FSR click wrote straight to ini or wrong memory state\n"); return 1;
+        }
+
+        /* 2. Simulate Esc / Quit (reload without save_settings): zero disk residue. */
+        load_settings();
+        if (g_settings.fsr || g_settings.smooth_dirty || wcscmp(g_settings.out_res, L"internal") ||
+            GetPrivateProfileIntW(L"game", L"smoothing", -1, g_ini) != 1) {
+            printf("FAIL Esc/Quit path left preset residue\n"); return 1;
+        }
+
+        /* 3. Click ON then Windowed then Play (save_settings): FSR filter saved, window kept. */
+        settings_proc(w, WM_COMMAND, MAKEWPARAM(ID_FSR, BN_CLICKED), 0);
+        settings_proc(w, WM_COMMAND, MAKEWPARAM(ID_WINDOWED, BN_CLICKED), 0);
+        save_settings();
+        if (GetPrivateProfileIntW(L"game", L"smoothing", -1, g_ini) != 3 ||
+            GetPrivateProfileIntW(L"video", L"fullscreen", -1, g_ini) != 0 ||
+            g_settings.smooth_dirty) {
+            printf("FAIL Play save after ID_FSR did not persist filter cleanly\n"); return 1;
+        }
+
+        /* 4. F1 changes filter to SMAA in ini: next load must not show a false FSR checkmark. */
+        WritePrivateProfileStringW(L"game", L"smoothing", L"2", g_ini);
+        load_settings();
+        if (g_settings.fsr || is_on(ID_FSR)) {
+            printf("FAIL FSR checkbox lies after smoothing changed\n"); return 1;
+        }
+
+        /* 5. Non-destructive uncheck: ON then OFF cancels pending filter and keeps FXAA=1 on save. */
+        WritePrivateProfileStringW(L"game", L"smoothing", L"1", g_ini);
+        load_settings();
+        settings_proc(w, WM_COMMAND, MAKEWPARAM(ID_FSR, BN_CLICKED), 0);
+        settings_proc(w, WM_COMMAND, MAKEWPARAM(ID_FSR, BN_CLICKED), 0);
+        if (g_settings.fsr || g_settings.smooth_dirty || wcscmp(g_settings.out_res, L"internal")) {
+            printf("FAIL ON->OFF toggle state\n"); return 1;
+        }
+        save_settings();
+        if (GetPrivateProfileIntW(L"game", L"smoothing", -1, g_ini) != 1) {
+            printf("FAIL uncheck clobbered user's smoothing filter\n"); return 1;
+        }
+
+        DestroyWindow(w);
+        g_log_view = oldLogView;
+        remove_tree_w(fsrDir);
+        wcsncpy(g_base, oldBase, MAXP - 1); g_base[MAXP - 1] = 0;
+        wcsncpy(g_ini, oldIni, MAXP - 1); g_ini[MAXP - 1] = 0;
+        load_settings();
+    }
+
     printf("OK launcher iso tests passed\n");
     return 0;
 }
