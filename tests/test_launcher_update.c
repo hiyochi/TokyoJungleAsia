@@ -527,6 +527,62 @@ static int test_local_http_pipeline(const wchar_t* work) {
     CHECK(!strcmp(rel.tag, "v9.9.9"));
     CHECK(update_check_latest(pre_url, NULL, &rel, err, 1200) == 0);    /* prerelease skipped */
 
+    /* --- 302 tag-page primary path, token scoping and 403 diagnostics --- */
+    CHECK(update_attach_token_for(L"api.github.com", WINHTTP_FLAG_SECURE, 1) == 1);
+    CHECK(update_attach_token_for(L"api.github.com", 0, 1) == 0);                       /* plain HTTP never */
+    CHECK(update_attach_token_for(L"api.github.com", WINHTTP_FLAG_SECURE, 0) == 0);     /* opt disabled */
+    CHECK(update_attach_token_for(L"github.com", WINHTTP_FLAG_SECURE, 1) == 0);         /* HTML/downloads */
+    CHECK(update_attach_token_for(L"objects.githubusercontent.com", WINHTTP_FLAG_SECURE, 1) == 0);
+    CHECK(update_attach_token_for(L"127.0.0.1", 0, 1) == 0);                            /* loopback never */
+    CHECK(update_attach_token_for(L"api.github.com.evil.test", WINHTTP_FLAG_SECURE, 1) == 0);
+    char tg[64];
+    CHECK(update_extract_tag_from_location("https://github.com/hiyochi/TokyoJungleAsia/releases/tag/v1.2.3", tg, 64) && !strcmp(tg, "v1.2.3"));
+    CHECK(update_extract_tag_from_location("https://github.com/x/releases/tag/v1.2.3-rc.1?foo=1", tg, 64) && !strcmp(tg, "v1.2.3-rc.1"));
+    CHECK(!update_extract_tag_from_location("https://github.com/x/releases/tag/../../etc", tg, 64));
+    CHECK(!update_extract_tag_from_location("https://github.com/x/releases/latest", tg, 64));
+
+    wchar_t page_w[512];
+    char prefix_n[1024], dlbase_n[1024];
+    url_from_base(base_w, "/web/releases/latest", u8, sizeof u8); to_wide(u8, page_w, 512);
+    url_from_base(base_w, "/releases/tag/", prefix_n, sizeof prefix_n);
+    url_from_base(base_w, "/releases", dlbase_n, sizeof dlbase_n);
+    UpdateRelease tagrel;
+    memset(&tagrel, 0, sizeof tagrel);
+    int tprc = update_check_via_tag_page(page_w, prefix_n, dlbase_n, NULL, &tagrel, err, 1200);
+    if (tprc != 1) printf("tag-page fail rc=%d err=[%ls] loc-exp-prefix=[%s]\n", tprc, err, prefix_n);
+    CHECK(tprc == 1);
+    CHECK(!strcmp(tagrel.tag, "v9.9.9") && !tagrel.draft && !tagrel.prerelease);
+    CHECK(strstr(tagrel.zip_url, "/releases/download/v9.9.9/TokyoJungle-Recomp-v9.9.9-Windows-x64.zip") != NULL);
+    /* Tag-built URLs download + verify real sums/zip end to end. */
+    wchar_t tag_stage[MAXP], tag_extract[MAXP];
+    wjoin(work, L"tag_stage", tag_stage);
+    CHECK(update_stage_release(tag_stage, &tagrel, NULL, NULL, NULL, tag_extract, MAXP, err, 1200) == 1);
+
+    /* Unexpected redirect target / non-redirect must fail cleanly, cancel propagates -1. */
+    url_from_base(base_w, "/web/unexpected", u8, sizeof u8); to_wide(u8, page_w, 512);
+    UpdateRelease keep = tagrel;
+    CHECK(update_check_via_tag_page(page_w, prefix_n, dlbase_n, NULL, &tagrel, err, 1200) == 0);
+    CHECK(!strcmp(tagrel.tag, keep.tag) && !strcmp(tagrel.zip_url, keep.zip_url));
+    url_from_base(base_w, "/web/no-redirect", u8, sizeof u8); to_wide(u8, page_w, 512);
+    CHECK(update_check_via_tag_page(page_w, prefix_n, dlbase_n, NULL, &tagrel, err, 1200) == 0);
+    url_from_base(base_w, "/web/releases/latest", u8, sizeof u8); to_wide(u8, page_w, 512);
+    HANDLE ev_cancel = CreateEventW(NULL, TRUE, TRUE, NULL);
+    CHECK(update_check_via_tag_page(page_w, prefix_n, dlbase_n, ev_cancel, &tagrel, err, 1200) == -1);
+    CloseHandle(ev_cancel);
+
+    /* HTTP 403 surfaces x-ratelimit-remaining and GitHub message, never leaks token. */
+    wchar_t w403[512];
+    url_from_base(base_w, "/api/ratelimit403", u8, sizeof u8); to_wide(u8, w403, 512);
+    HttpGetOpts opts403; memset(&opts403, 0, sizeof opts403); opts403.allow_api_token = 1;
+    unsigned char* d403 = NULL; size_t l403 = 0;
+    err[0] = 0;
+    CHECK(http_get(w403, NULL, 1024 * 1024, &d403, &l403, NULL, NULL, NULL, &opts403, err, 1200) == 0);
+    free(d403);
+    CHECK(wcsstr(err, L"HTTP 403") != NULL);
+    CHECK(wcsstr(err, L"x-ratelimit-remaining=0") != NULL);
+    CHECK(wcsstr(err, L"API rate limit exceeded") != NULL);
+    CHECK(wcsstr(err, L"ghp_testSecretToken") == NULL);
+
     /* Full pipeline into a staging dir, then transactional apply into a live root. */
     wchar_t stage[MAXP], live[MAXP], backup[MAXP], extract[MAXP];
     wjoin(work, L"e2e_stage", stage);

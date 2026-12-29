@@ -214,6 +214,7 @@ static const char g_build_version[] = "";
 /* Release self-update state (independent of g_update, which is the engine rebuild flag). */
 #define UPDATE_REPO "hiyochi/TokyoJungleAsia"
 #define UPDATE_API_URL L"https://api.github.com/repos/" L"hiyochi/TokyoJungleAsia" L"/releases/latest"
+#define UPDATE_WEB_LATEST_URL L"https://github.com/hiyochi/TokyoJungleAsia/releases/latest"
 #define WM_UPDATE_CHECKED  (WM_APP + 10)  /* lp: malloc'd UpdateCheckResult */
 #define WM_UPDATE_PROGRESS (WM_APP + 11)  /* wp: 0..100 or -1 marquee, lp: malloc'd text */
 #define WM_UPDATE_DONE     (WM_APP + 12)  /* lp: malloc'd UpdateDoneResult */
@@ -1256,11 +1257,23 @@ static int crack_update_url(const wchar_t* url, URL_COMPONENTSW* uc,
 
 typedef void (*HttpProgressFn)(uint64_t done, uint64_t total, void* ctx);
 
+typedef struct {
+    int allow_api_token;     /* 1: attach GH_TOKEN / GITHUB_TOKEN bearer ONLY on api.github.com HTTPS */
+    int stop_on_redirect;    /* 1: return rc=2 on 3xx with resolved Location in loc_out (no redirect follow) */
+    wchar_t* loc_out;        /* optional buffer receiving resolved absolute URL when rc == 2 */
+    size_t loc_cap;          /* loc_out capacity in wchar_t */
+} HttpGetOpts;
+
+/* Bearer tokens are sent ONLY to HTTPS api.github.com (never github.com HTML/CDN, never loopback). */
+static int update_attach_token_for(const wchar_t* host, DWORD flags, int opt_auth) {
+    return opt_auth && (flags & WINHTTP_FLAG_SECURE) != 0 && !_wcsicmp(host, L"api.github.com");
+}
+
 /* GET a URL into a malloc'd memory buffer (file_out == NULL) or a file on disk.
- * Returns 1 on success, 0 on error, -1 on cancel. */
+ * Returns 1 on success, 0 on error, -1 on cancel, or 2 when opts->stop_on_redirect sees a 3xx. */
 static int http_get(const wchar_t* url, const wchar_t* file_out, size_t max_mem,
                     unsigned char** mem_out, size_t* mem_len, HANDLE cancel_event,
-                    HttpProgressFn on_progress, void* progress_ctx,
+                    HttpProgressFn on_progress, void* progress_ctx, const HttpGetOpts* opts,
                     wchar_t* err, size_t err_cap) {
     int rc = 0;
     HINTERNET hSession = NULL, hConnect = NULL, hReq = NULL;
@@ -1304,8 +1317,40 @@ static int http_get(const wchar_t* url, const wchar_t* file_out, size_t max_mem,
             set_err_win(err, err_cap, L"WinHttpOpenRequest failed", GetLastError());
             goto done;
         }
-        const wchar_t* headers = L"Accept: */*\r\nX-GitHub-Api-Version: 2022-11-28";
-        WinHttpAddRequestHeaders(hReq, headers, (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        /* WINHTTP_DISABLE_REDIRECTS only takes effect on a request handle; WinHTTP ignores it
+         * on the session handle. Manual loop below (or stop_on_redirect) handles all 3xx. */
+        {
+            DWORD dis_redir = WINHTTP_DISABLE_REDIRECTS;
+            if (!WinHttpSetOption(hReq, WINHTTP_OPTION_DISABLE_FEATURE, &dis_redir, sizeof dis_redir)) {
+                set_err_win(err, err_cap, L"Could not disable automatic HTTP redirect", GetLastError());
+                goto done;
+            }
+        }
+        wchar_t hdrs[4096], tok[2048];
+        wcscpy(hdrs, L"Accept: */*\r\nX-GitHub-Api-Version: 2022-11-28");
+        tok[0] = 0;
+        if (opts && update_attach_token_for(host, rflags, opts->allow_api_token)) {
+            DWORD tn = GetEnvironmentVariableW(L"GH_TOKEN", tok, 2048);
+            if (!tn || tn >= 2048) tn = GetEnvironmentVariableW(L"GITHUB_TOKEN", tok, 2048);
+            if (tn > 0 && tn < 2048) {
+                while (tn > 0 && (tok[tn - 1] == L' ' || tok[tn - 1] == L'\r' ||
+                                  tok[tn - 1] == L'\n' || tok[tn - 1] == L'\t')) tok[--tn] = 0;
+                int bad = 0;
+                for (DWORD i = 0; i < tn; i++) if (tok[i] <= L' ' || tok[i] >= 0x7F) bad = 1;
+                if (tn >= 8 && tn <= 1024 && !bad) {
+                    wchar_t hdr2[4096];
+                    int m = swprintf(hdr2, 4096, L"%ls\r\nAuthorization: Bearer %ls", hdrs, tok);
+                    if (m > 0 && m < 4096) {
+                        wcsncpy(hdrs, hdr2, 4095);
+                        hdrs[4095] = 0;
+                    }
+                    SecureZeroMemory(hdr2, sizeof hdr2);
+                }
+            }
+        }
+        SecureZeroMemory(tok, sizeof tok);
+        WinHttpAddRequestHeaders(hReq, hdrs, (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        SecureZeroMemory(hdrs, sizeof hdrs);
         if (!WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
             DWORD gle = GetLastError();
             set_err_win(err, err_cap, L"Connecting to update server failed", gle);
@@ -1352,6 +1397,14 @@ static int http_get(const wchar_t* url, const wchar_t* file_out, size_t max_mem,
                 set_err_text(err, err_cap, L"Could not resolve update server redirect");
                 goto done;
             }
+            if (opts && opts->stop_on_redirect) {
+                if (opts->loc_out && opts->loc_cap) {
+                    wcsncpy(opts->loc_out, next, opts->loc_cap - 1);
+                    opts->loc_out[opts->loc_cap - 1] = 0;
+                }
+                rc = 2;
+                goto done;
+            }
             wcsncpy(cur_url, next, 4095);
             cur_url[4095] = 0;
             WinHttpCloseHandle(hReq); hReq = NULL;
@@ -1359,7 +1412,43 @@ static int http_get(const wchar_t* url, const wchar_t* file_out, size_t max_mem,
             continue;
         }
         if (status != 200) {
-            if (err && err_cap) swprintf(err, err_cap, L"Update server returned HTTP %lu", (unsigned long)status);
+            if (err && err_cap) {
+                wchar_t rl[32] = L"", msg_w[200] = L"";
+                DWORD rlsz = sizeof rl;
+                if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CUSTOM, L"X-RateLimit-Remaining",
+                                        rl, &rlsz, WINHTTP_NO_HEADER_INDEX)) {
+                    rl[31] = 0;
+                    for (int i = 0; rl[i]; i++) if (rl[i] < L'0' || rl[i] > L'9') rl[i] = L'0';
+                } else rl[0] = 0;
+                char ebuf[8193];
+                size_t eused = 0;
+                while (eused < 8192) {
+                    DWORD got = 0;
+                    DWORD chunk = (8192 - eused) < 2048 ? (DWORD)(8192 - eused) : 2048;
+                    if (!WinHttpReadData(hReq, ebuf + eused, chunk, &got) || !got) break;
+                    eused += got;
+                }
+                ebuf[eused] = 0;
+                if (eused > 0) {
+                    char m[320];
+                    m[0] = 0;
+                    if (js_member_string(ebuf, eused, "message", m, sizeof m) && m[0]) {
+                        if (MultiByteToWideChar(CP_UTF8, 0, m, -1, msg_w, 200) <= 0) msg_w[0] = 0;
+                        for (int i = 0; msg_w[i]; i++)
+                            if (msg_w[i] == L'\r' || msg_w[i] == L'\n' || msg_w[i] == L'\t') msg_w[i] = L' ';
+                    }
+                }
+                if (rl[0] && msg_w[0])
+                    swprintf(err, err_cap, L"Update server returned HTTP %lu (x-ratelimit-remaining=%.16ls): %.130ls",
+                             (unsigned long)status, rl, msg_w);
+                else if (rl[0])
+                    swprintf(err, err_cap, L"Update server returned HTTP %lu (x-ratelimit-remaining=%.16ls)",
+                             (unsigned long)status, rl);
+                else if (msg_w[0])
+                    swprintf(err, err_cap, L"Update server returned HTTP %lu: %.150ls", (unsigned long)status, msg_w);
+                else
+                    swprintf(err, err_cap, L"Update server returned HTTP %lu", (unsigned long)status);
+            }
             goto done;
         }
 
@@ -1532,6 +1621,72 @@ static void url_to_wide(const char* s, wchar_t* out, size_t cap) {
     if (MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap) <= 0) ascii_to_wide(s, out, cap);
 }
 
+/* Extract tag from "<base>/releases/tag/<tag>[?...]" (already prefix-validated by caller). */
+static int update_extract_tag_from_location(const char* loc_url, char* tag_out, size_t tag_cap) {
+    if (!loc_url || !tag_out || tag_cap < 2) return 0;
+    const char* marker = "/releases/tag/";
+    const char* p = strstr(loc_url, marker);
+    if (!p) return 0;
+    p += strlen(marker);
+    const char* e = p;
+    while (*e && *e != '?' && *e != '#' && *e != '/') e++;
+    size_t n = (size_t)(e - p);
+    if (!n || n >= tag_cap || n >= 64) return 0;
+    memcpy(tag_out, p, n);
+    tag_out[n] = 0;
+    return update_valid_tag(tag_out);
+}
+
+/* Resolve latest tag via github.com's HTML /releases/latest 302 Location (no REST API rate
+ * limit and no token). Builds download URLs from the validated tag under dl_base. */
+static int update_check_via_tag_page(const wchar_t* page_url, const char* expect_tag_prefix,
+                                     const char* dl_base, HANDLE cancel_event,
+                                     UpdateRelease* out, wchar_t* err, size_t err_cap) {
+    wchar_t loc_w[4096];
+    loc_w[0] = 0;
+    HttpGetOpts opts;
+    memset(&opts, 0, sizeof opts);
+    opts.stop_on_redirect = 1;
+    opts.loc_out = loc_w;
+    opts.loc_cap = 4096;
+    int rc = http_get(page_url, NULL, 0, NULL, NULL, cancel_event, NULL, NULL, &opts, err, err_cap);
+    if (rc == -1 || is_cancelled(cancel_event)) {
+        set_err_text(err, err_cap, L"Update check cancelled");
+        return -1;
+    }
+    if (rc != 2) {
+        if (err && err_cap && !err[0]) set_err_text(err, err_cap, L"Latest release page returned no redirect");
+        return 0;
+    }
+    char loc_n[4096], tag[64];
+    if (WideCharToMultiByte(CP_UTF8, 0, loc_w, -1, loc_n, (int)sizeof loc_n, NULL, NULL) <= 0 ||
+        strncmp(loc_n, expect_tag_prefix, strlen(expect_tag_prefix)) != 0 ||
+        !update_extract_tag_from_location(loc_n, tag, sizeof tag)) {
+        set_err_text(err, err_cap, L"Latest release redirect is not an expected release tag URL");
+        return 0;
+    }
+    UpdateRelease tmp;
+    memset(&tmp, 0, sizeof tmp);
+    strcpy(tmp.tag, tag);
+    int nz = snprintf(tmp.zip_url, sizeof tmp.zip_url,
+                      "%s/download/%s/TokyoJungle-Recomp-%s-Windows-x64.zip", dl_base, tag, tag);
+    int ns = snprintf(tmp.sums_url, sizeof tmp.sums_url,
+                      "%s/download/%s/SHA256SUMS.txt", dl_base, tag);
+    int np = snprintf(tmp.page_url, sizeof tmp.page_url, "%s/tag/%s", dl_base, tag);
+    if (nz < 0 || nz >= (int)sizeof tmp.zip_url || ns < 0 || ns >= (int)sizeof tmp.sums_url ||
+        np < 0 || np >= (int)sizeof tmp.page_url) {
+        set_err_text(err, err_cap, L"Release download URL too long");
+        return 0;
+    }
+    tmp.draft = tmp.prerelease = 0;   /* GitHub /releases/latest is non-draft, non-prerelease */
+    if (!release_asset_url_allowed(tmp.zip_url) || !release_asset_url_allowed(tmp.sums_url)) {
+        set_err_text(err, err_cap, L"Release asset URL is not on official github.com host");
+        return 0;
+    }
+    *out = tmp;
+    return 1;
+}
+
 static int update_check_latest(const wchar_t* api_url, HANDLE cancel_event,
                                UpdateRelease* out, wchar_t* err, size_t err_cap) {
     wchar_t env_url[2048], url_buf[2048];
@@ -1554,10 +1709,33 @@ static int update_check_latest(const wchar_t* api_url, HANDLE cancel_event,
         set_err_text(err, err_cap, L"Refusing untrusted update feed URL");
         return 0;
     }
+
+    /* Official default feed: try token-free HTML 302 tag resolution first (immune to the
+     * 60 req/h unauthenticated API rate limit), then fall back to the REST JSON API with
+     * optional GH_TOKEN / GITHUB_TOKEN auth. Explicit/local URLs use the JSON path directly
+     * so local test servers control asset URLs. */
+    if (!wcscmp(url_buf, UPDATE_API_URL)) {
+        wchar_t web_err[512];
+        web_err[0] = 0;
+        int wrc = update_check_via_tag_page(
+            UPDATE_WEB_LATEST_URL,
+            "https://github.com/hiyochi/TokyoJungleAsia/releases/tag/",
+            "https://github.com/hiyochi/TokyoJungleAsia/releases",
+            cancel_event, out, web_err, sizeof web_err / sizeof web_err[0]);
+        if (wrc == 1) return 1;
+        if (wrc == -1 || is_cancelled(cancel_event)) {
+            set_err_text(err, err_cap, L"Update check cancelled");
+            return -1;
+        }
+    }
+
     unsigned char* data = NULL;
     size_t len = 0;
+    HttpGetOpts api_opts;
+    memset(&api_opts, 0, sizeof api_opts);
+    api_opts.allow_api_token = 1;
     int rc = http_get(url_buf, NULL, 4u * 1024u * 1024u, &data, &len, cancel_event,
-                      NULL, NULL, err, err_cap);
+                      NULL, NULL, &api_opts, err, err_cap);
     if (rc != 1) {
         if (rc == -1) set_err_text(err, err_cap, L"Update check cancelled");
         return rc;
@@ -1742,7 +1920,7 @@ static int update_stage_release(const wchar_t* stage_dir, const UpdateRelease* r
     size_t sums_len = 0;
     PipeHttpCtx sums_ctx = { cb, cb_ctx, UPD_PHASE_CHECKSUM, 0, 5 };
     int rc = http_get(sums_url_w, NULL, 1024 * 1024, &sums, &sums_len, cancel_event,
-                      pipe_http_progress, &sums_ctx, err, err_cap);
+                      pipe_http_progress, &sums_ctx, NULL, err, err_cap);
     if (rc != 1) { free(sums); return rc; }
 
     char want_name_a[160], want_hex[65] = { 0 };
@@ -1760,7 +1938,7 @@ static int update_stage_release(const wchar_t* stage_dir, const UpdateRelease* r
 
     PipeHttpCtx zip_ctx = { cb, cb_ctx, UPD_PHASE_DOWNLOAD, 5, 65 };
     rc = http_get(zip_url_w, zip_path, 0, NULL, NULL, cancel_event,
-                  pipe_http_progress, &zip_ctx, err, err_cap);
+                  pipe_http_progress, &zip_ctx, NULL, err, err_cap);
     if (rc != 1) {
         if (rc == -1) DeleteFileW(zip_path);
         return rc;

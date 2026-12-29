@@ -81,6 +81,13 @@ class LauncherUpdateWiringTest(unittest.TestCase):
         # RecompLauncher machine protocol and version.txt output stay unchanged.
         self.assertIn('"progress 1 Already built\\n"', c)
         self.assertIn('wcsncmp(text, L"ERROR:", 6)', c)
+        # Token-free HTML 302 tag check primary + scoped GH_TOKEN API fallback + 403 diagnostics.
+        self.assertIn("https://github.com/hiyochi/TokyoJungleAsia/releases/latest", c)
+        self.assertIn("L\"GH_TOKEN\"", c)
+        self.assertIn("L\"GITHUB_TOKEN\"", c)
+        self.assertIn("update_attach_token_for(", c)
+        self.assertIn("update_check_via_tag_page(", c)
+        self.assertIn('L"X-RateLimit-Remaining"', c)
 
         mr = (ROOT / "scripts" / "make_release.ps1").read_text(encoding="utf-8")
         self.assertIn('"-DTJ_VERSION=$Version"', mr)
@@ -121,6 +128,8 @@ class _ReleaseHandler(BaseHTTPRequestHandler):
         pass
 
     def _send_bytes(self, code: int, body: bytes, ctype: str = "application/octet-stream", extra=None):
+        if self.headers.get("Authorization"):
+            self.server.saw_auth = True
         try:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
@@ -158,6 +167,20 @@ class _ReleaseHandler(BaseHTTPRequestHandler):
             self._json_release(TAG, False)
         elif path == "/api/prerelease":
             self._json_release("v10.0.0-rc.1", True)
+        elif path == "/web/releases/latest":
+            self._send_bytes(302, b"", extra={"Location": "/releases/tag/v9.9.9"})
+        elif path == "/web/unexpected":
+            self._send_bytes(302, b"", extra={"Location": "/somewhere/not-a-tag"})
+        elif path == "/web/no-redirect":
+            self._send_bytes(200, b'{"tag_name":"v9.9.9"}', "application/json")
+        elif path == "/api/ratelimit403":
+            body = b'{"message":"API rate limit exceeded for 1.2.3.4 (But here is the good news)"}'
+            self._send_bytes(403, body, "application/json", {"X-RateLimit-Remaining": "0"})
+        elif path == f"/releases/download/v9.9.9/{ZIP_NAME}":
+            self._send_bytes(200, srv.zip_bytes)
+        elif path == "/releases/download/v9.9.9/SHA256SUMS.txt":
+            body = f"{srv.zip_hash}  {ZIP_NAME}\r\n".encode("ascii")
+            self._send_bytes(200, body, "text/plain")
         elif path in (f"/pkg/{ZIP_NAME}", "/redir/package.zip"):
             self._send_bytes(200, srv.zip_bytes)
         elif path == "/pkg/SHA256SUMS.txt":
@@ -227,6 +250,7 @@ class LauncherUpdateCTest(unittest.TestCase):
                 env_run = dict(env)
                 env_run["TJ_UPDATE_ALLOW_LOCAL_HTTP"] = "1"
                 env_run["TJ_UPDATE_TEST_BASE_URL"] = base_url
+                env_run["GH_TOKEN"] = "ghp_testSecretToken_1234567890abcdefXYZ"
                 env_run.pop("RECOMPLAUNCHER", None)
                 env_run.pop("RECOMPLAUNCHER_MODE", None)
                 env_run.pop("RECOMPLAUNCHER_DATA", None)
@@ -234,6 +258,8 @@ class LauncherUpdateCTest(unittest.TestCase):
                                    capture_output=True, text=True, errors="replace", timeout=120)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn("OK all launcher update tests passed", r.stdout)
+                self.assertFalse(getattr(httpd, "saw_auth", False),
+                                 "Bearer token must never be sent to loopback/local HTTP server")
 
                 # Also build the real Windows GUI executable exactly like make_release.ps1
                 # (-municode, windows subsystem, TJ_COMMIT + TJ_VERSION, icon .rc).
