@@ -362,7 +362,7 @@ Start 对应 Options。两类手柄同时连接时，以最后使用的那个为
 | 5.1/7.1 大音量时爆音、杂音 | 默认的 7.1 下混 + 峰值限幅器用于防止硬削波爆音。若想做新旧对比，可在环境中设置 `AUDIO_DOWNMIX=0` 和/或 `AUDIO_LIMITER=0` 回退到旧路径。 |
 | 其他问题 | 最近一次的日志在 `logs\stdout.log` 和 `logs\stderr.log`，到[本 Fork Issues](https://github.com/hiyochi/TokyoJungleAsia/issues) 提交并附上日志。需要与 RPCS3 对比固件调用行为时，可用内置的 HLE 追踪与差分工具（见下节）。 |
 
-**智能增量更新**：启动器（含 RecompLauncher 的 `--prepare`）判断引擎是否需要重编译时，不再对比整个仓库的 Git 提交号，而是对比 `engine\version.txt` 中记录的**引擎输入内容指纹**（`scripts/tj_engine_fingerprint.ps1` 计算，哈希范围只包括 `patches/ps3recomp`、`src/` 手写源码（不含构建期再生的 `src/gen`）、`scripts/*.py`、`tools/**/*.py`、`analysis/`、`third_party`、`CMakeLists.txt`、ps3recomp 固定提交、区域、工具链和游戏 `EBOOT.ELF`）：
+**智能增量更新**：启动器（含 RecompLauncher 的 `--prepare`）判断引擎是否需要重编译时，不再对比整个仓库的 Git 提交号，而是对比 `engine\version.txt` 中记录的**引擎输入内容指纹**（`scripts/tj_engine_fingerprint.ps1` 计算，哈希范围只包括 `patches/ps3recomp`、`src/` 手写源码（不含构建期再生的 `src/gen`）、`scripts/*.py`、`tools/**/*.py`、`third_party`、`CMakeLists.txt`、ps3recomp 固定提交、区域、工具链和游戏 `EBOOT.ELF`）：
 
 - **只改了启动器 `launcher.c`、文档或发布说明的更新**：指纹不变，升级后直接进入设置/游戏（RecompLauncher 的 `prepare` 返回 `Already built`），**不重编译引擎**。从旧机制（`v0.5.2` 及更早）首次升级到引入本机制的版本时，会做一次全量构建以迁移缓存并记录指纹，之后生效。
 - **只改了 `src/` 手写 C++ 代码**：`lift` 子指纹不变，**跳过 PPU/SPU Python 代码生成**，保留 `.build\generated` 与 `.build\engine-build` 交给 Ninja 增量编译受影响的目标文件。

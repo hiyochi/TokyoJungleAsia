@@ -80,11 +80,11 @@ function Add-TreeFiles([string]$relDir, [bool]$pyOnly, [bool]$skipSrcGen) {
     }
 }
 
-# Lift inputs: code generation scripts + their Python modules + analysis tables + patches
+# Lift inputs: code generation scripts + their Python modules + patches
 # (fuse_spu_loops checks ps3recomp runtime contracts) + game ELF.
+# (gitignored scratch dir analysis/ is intentionally excluded.)
 Add-TreeFiles 'scripts' $true $false
 Add-TreeFiles 'tools' $true $false
-Add-TreeFiles 'analysis' $false $false
 Add-TreeFiles 'patches\ps3recomp' $false $false
 Add-PathFile 'requirements.txt'
 

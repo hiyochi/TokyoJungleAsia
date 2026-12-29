@@ -90,6 +90,7 @@ class EngineFingerprintTest(unittest.TestCase):
             (repo / "tools" / "launcher" / "launcher.c").write_text("int a = 999;\n", encoding="utf-8")
             (repo / "recomplauncher.json").write_text('{"changed": true}\n', encoding="utf-8")
             (repo / ".github" / "release-notes-template.md").write_text("new notes\n", encoding="utf-8")
+            (repo / "analysis" / "scratch.json").write_text('{"ignored": true}\n', encoding="utf-8")
             self.assertEqual(b0, self._run_fp(shell, repo, eng, "Build"),
                              "launcher/docs/manifest changes must not invalidate engine")
             self.assertEqual(l0, self._run_fp(shell, repo, eng, "Lift"))

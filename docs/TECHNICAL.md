@@ -222,7 +222,7 @@ computes two deterministic SHA-256 digests over sorted `relative/path=file_sha25
   `third_party/`, `CMakeLists.txt` and `scripts/tj_build_all.ps1`, plus a `bundled=` toolchain flag
   (`zig` vs `clang-cl`).
 - **`Lift` fingerprint** (recorded in `.build\engine-build\.tj-lift`): covers `scripts/**/*.py`,
-  `tools/**/*.py` (includes `nid_database` callers / helpers), `analysis/`, `patches/ps3recomp/`
+  `tools/**/*.py` (includes `nid_database` callers / helpers), `patches/ps3recomp/`
   (ps3recomp patches also run `fuse_spu_loops.py`'s pinned SPU runtime contract check), `requirements.txt`,
   the `$PinnedRecomp` commit parsed from `tj_build_all.ps1`, region (`AS`/`US`/`EU`), and the SHA-256 of
   the decrypted `input\EBOOT.ELF`. Excludes `src/` so hand-written C++-only changes skip Python re-lifting.
