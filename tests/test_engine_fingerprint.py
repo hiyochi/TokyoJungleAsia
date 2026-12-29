@@ -127,6 +127,30 @@ class EngineFingerprintTest(unittest.TestCase):
             (eng / "input" / "EBOOT.ELF").write_bytes(b"different game binary")
             self.assertNotEqual(b1, self._run_fp(shell, repo, eng, "Build"))
 
+    def test_runs_with_empty_psmodulepath(self):
+        # Guard against module-cmdlet regressions (Get-FileHash etc.) when a PowerShell 7
+        # pwsh parent spawns Windows PowerShell 5.1 with a PS7 PSModulePath (GitHub CI).
+        shell = _powershell()
+        if not shell:
+            self.skipTest("PowerShell not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            eng = base / "engine"
+            (repo / "scripts").mkdir(parents=True)
+            (eng / "input").mkdir(parents=True)
+            (repo / "scripts" / "tj_build_all.ps1").write_text(
+                "$PinnedRecomp = 'd7fff845aca42b5083791801a01d150f5f0ec18c'\n", encoding="utf-8")
+            (eng / "input" / "EBOOT.ELF").write_bytes(b"elf bytes")
+            (eng / "input" / "PARAM.SFO").write_bytes(b"PARAM NPHA80203")
+            good = self._run_fp(shell, repo, eng, "Build")
+            cmd = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
+                   "-Repo", str(repo), "-EngineDir", str(eng), "-Kind", "Build", "-Bundled"]
+            env = dict(os.environ, PSModulePath="")
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), good)
+
     def test_build_script_wiring_and_ps51_junction_safety(self):
         ps1 = (ROOT / "scripts" / "tj_build_all.ps1").read_text(encoding="utf-8-sig")
         self.assertIn("Join-Path $Work 'engine-build'", ps1)
