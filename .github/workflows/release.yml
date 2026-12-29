@@ -86,8 +86,14 @@ jobs:
 
       - name: Run pure-Python test gates
         shell: pwsh
+        env:
+          TJ_REQUIRE_JSONSCHEMA: '1'
         run: |
           $ErrorActionPreference = 'Stop'
+          # Schema validation is a hard release gate: install jsonschema into runner Python
+          # (not requirements.txt / bundled py-packages) so the test cannot silently skip.
+          python -m pip install --no-cache-dir --disable-pip-version-check jsonschema==4.26.0
+          if ($LASTEXITCODE -ne 0) { throw 'jsonschema install failed' }
           python -m py_compile scripts/extract_iso.py scripts/tj_region.py scripts/post_lift.py scripts/fuse_spu_loops.py tools/hle_trace/make_imports_json.py tools/hle_trace/hle_diff.py tools/hle_trace/calltrace.py
           python -m unittest discover -s tests -p test_hle_diff.py -v
           python -m unittest discover -s tests -p test_log_sharing.py -v

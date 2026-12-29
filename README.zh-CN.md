@@ -32,7 +32,7 @@ Direct3D 12 上运行。**运行时没有任何模拟器代码**。
 - **直接 ISO 构建与免 `.rap` 安装界面**：启动器本身（`v0.1.1+`）就能直接选 `.iso` 文件并自动发现旁边的 `.iso`（支持启动器同级、上一级目录及解包子目录），
   直接读取 ISO 内的 `PARAM.SFO` 显示亚版标识并点亮 **Build the game**（显示 `License not required`）；构建时自动用自带纯标准库 `scripts/extract_iso.py` 把 `PS3_GAME` 解到 `gamedata\<ISO 名>`。
   `tj_build_all.ps1` 支持 `-Iso`（或自动扫描 `-Root` 根目录 ISO）与 `-Game <目录或 .iso>`，自动识别 `PS3_GAME` 外层父目录并更新 `launcher.ini`。
-- **GitHub Actions 预编译一键构建包**：本仓库 [Releases](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 发布自带源码、23 个补丁与便携工具链的
+- **GitHub Actions 预编译一键构建包**：本仓库 [Releases](https://github.com/hiyochi/TokyoJungleAsia/releases/latest) 发布自带源码、24 个补丁与便携工具链的
   压缩包（不含游戏数据），发版前 CI 自动做版权黑名单扫描、Python 隔离导入与内置 zig 编译自检。
 - **独立移植的音频与 GCM 修正**：修复了 8 声道下混硬削波导致的爆音，修正了 `cellGcmGetLastFlipTime` 微秒时钟单位，回传了 SAIL 回调丢失的 `userParam`，
   并附带可选开启的 HLE/系统调用追踪与 RPCS3 差分对比工具（`tools/hle_trace/`）。
@@ -195,7 +195,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 <summary><b>构建过程具体做了什么</b></summary>
 
 1. 检查/获取构建工具（zig C/C++ 编译器、Python、CMake、Ninja、FFmpeg 用于解码影片）。
-2. 固定使用 `ps3recomp` 提交 `d7fff845aca42b5083791801a01d150f5f0ec18c`，按顺序打上 `patches/ps3recomp/` 中的 23 个补丁。
+2. 固定使用 `ps3recomp` 提交 `d7fff845aca42b5083791801a01d150f5f0ec18c`，按顺序打上 `patches/ps3recomp/` 中的 24 个补丁。
 3. 用 **你的** RPCS3 解密 `EBOOT.BIN`（以及美/欧版的 `tj.edat`）。解密后的 `EBOOT.ELF` 必须与已验证哈希逐字节一致
    （见[哈希清单](docs/GAME_INPUT_HASHES.md)）。从 RecompLauncher 构建时解密后的 `tj.edat` 放在 `engine\`，不改动原游戏目录。
 4. 把 PPU 代码和 18 个 SPU 程序重编译为 C/C++（含后处理 Hook、SPU 循环融合），再用 clang/zig 编译链接为原生程序。
@@ -219,7 +219,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 | **Skip the intro（跳过开场）** | 直接进入标题画面，跳过 logo 和片头动画；游戏内 **F1** 菜单也有此项。 |
 | **Start the game directly next time（下次直接启动游戏）** | 跳过启动器窗口。启动时按住 **Shift** 可再次显示该窗口。 |
 | **FSR 1 输出到屏幕原生分辨率（一键快捷预设）** | 勾选时把目标输出设为 `显示器原生分辨率`、窗口模式切为全屏、Smoothing 预设为 `FSR 1`——全部只改内存中的当前设置，**只有点 Play / 确定保存时才写入 `launcher.ini`**，按 Esc / 退出（Quit）退出不会留下任何改动。取消勾选只把目标输出恢复为 `跟随内部渲染`，**不会把你的 Smoothing 滤镜硬改回 SMAA**，也不会阻止你之后再选手动窗口模式。勾选状态在打开窗口时按真实的 `output_res` 与 `smoothing` 推导（例如游戏内 F1 已把滤波改成 SMAA 时不会误显示为勾选）。如果你想独立指定任意输出尺寸，直接用上面的 **目标输出分辨率（重采样）** 选择器并配合 F1 滤波即可。 |
-| **Saves** · **Logs** | **Saves（存档）** 打开存档目录（`engine\savedata`）；**Logs（日志）** 在启动器内置日志界面直接查看日志（默认 `logs\stdout.log`，可切换 `build.log` / `stderr.log` / `dlc.log` 标签，也可点“打开目录”用资源管理器打开日志目录）。 |
+| **Saves** · **Logs** | **Saves（存档）** 打开存档目录（独立版为 `engine\savedata`，RecompLauncher 数据模式下为 `{data}/savedata` 即 `recompdata\savedata`）；**Logs（日志）** 在启动器内置日志界面直接查看日志（默认 `logs\stdout.log`，可切换 `build.log` / `stderr.log` / `dlc.log` 标签，也可点“打开目录”用资源管理器打开日志目录）。 |
 | **DLC** | 导入你自己的 DLC `.pkg` 内容包（可多选），不修改游戏目录、不重新编译游戏。详见下方 [DLC](#dlc)。 |
 | **Updates（检查更新 / 立即升级）** | 检查 GitHub 是否有更新的正式版；有新版本时变为绿色 **立即升级**，经 SHA-256 校验后一键自升级独立 Release 包（见上文“更新版本”）。 |
 
@@ -294,9 +294,9 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 ## 操控与按键
 
 键盘、鼠标侧键、Xbox 风格手柄和 PlayStation 手柄（DualSense 与 DualShock 4，USB 或蓝牙连接）都能使用。游戏内按 **F2**
-（或手柄 **Back + Start**）可改键；修改保存在 `engine\controls.ini` 并立即生效。
+（或手柄 **Back + Start**）可改键；修改保存在 `engine\controls.ini`（RecompLauncher 数据模式下为 `{data}/controls.ini`）并立即生效。
 
-**F1** 打开游戏内选项菜单：帧率计数器、抗锯齿与超分（Off/FXAA/SMAA/FSR 1）、锐度（FSR 1 锐度）、按键提示图标、手柄振动、主音量、跳过片头动画和退出到桌面；**F2** 打开按键设置页（共 24 项动作的中英文动作名与改键）。修改立即生效并记入 `launcher.ini`。
+**F1** 打开游戏内选项菜单：帧率计数器、抗锯齿与超分（Off/FXAA/SMAA/FSR 1）、锐度（FSR 1 锐度）、按键提示图标、手柄振动、主音量、跳过片头动画和退出到桌面；**F2** 打开按键设置页（共 24 项动作的中英文动作名与改键）。修改立即生效（F1 选项记入 `launcher.ini`，F2 按键记入上述 `controls.ini`）。
 
 **F3** 打开独立的**作弊菜单（Cheat）**页（与 F1/F2 共用覆盖层，中英双语，F3 打开/切换/再按关闭，手柄可用 LB/RB 翻页、十字键选择、A/左右键修改；F3 不会被绑定为游戏按键）。菜单打开期间同样屏蔽游戏输入，但游戏本身不暂停（请先用 Start 暂停）。选项：
 - **无限生命**：生命低于上限时自动补回最大生命（不会降低临时增益后的更高生命）。
@@ -317,7 +317,7 @@ GitHub 仓库 `hiyochi/TokyoJungleAsia` 的最新正式版 Release（不阻塞�
 
 - **方式：PS3 原生奖杯（`source: "native"`, `console: "ps3"`）**：游戏本身会调用索尼 `sceNpTrophyUnlockTrophy`。我们在 `src/tj_achievements.cpp` 用 `ps3_hle_register_ctx` 包装 NID `0x8CEEDD21`（解锁）和 `0x1197B52C`（上下文注册）并**原样透传给 `ps3recomp` 原函数**，不改 `ps3recomp` 补丁数。亚洲版奖杯包（`TROPHY.TRP`）含 **13 个非白金奖杯**（1 金、3 银、9 铜；注意 **id 0 是金杯 King of the Jungle，没有白金奖杯**，不会误把 id 0 过滤掉）。
 - **名称与多语言**：`src/tj_trp.h` 在运行时解析玩家自己游戏目录里的 `TROPDIR/*/TROPHY.TRP`（纯 UTF-8 SFM XML 段），按游戏语言（`TJ_SYSTEM_LANGUAGE` 或 `launcher.ini` 的 `game/language`）取繁中（`TROP_10`）、韩文（`TROP_09`）、日文（`TROP_00`）或英文（`TROP.SFM`）标题与描述，通过 `rl_ach_native_define` 发给 RecompLauncher。因此即使官方线上列表尚未发布，RecompLauncher 也能立即显示成就名并弹出解锁提示。
-- **旧存档与 Ranked/Casual 公平规则**：每个进程在奖杯上下文注册后读取 ps3recomp 保存的奖杯 JSON，用 `rl_ach_native_earlier` 把**已经解锁过**的奖杯一次性上报（RecompLauncher 一律记为 Casual，绝不冒充本次实时解锁）；此后游戏新解锁才用 `rl_ach_native` 实时上报。奖杯存储目录由启动器设为 `engine\savedata\trophies`，位于 `recomplauncher.json` 的 `saves`（`engine/savedata`）内，随云存档/备份一起同步。
+- **旧存档与 Ranked/Casual 公平规则**：每个进程在奖杯上下文注册后读取 ps3recomp 保存的奖杯 JSON，用 `rl_ach_native_earlier` 把**已经解锁过**的奖杯一次性上报（RecompLauncher 一律记为 Casual，绝不冒充本次实时解锁）；此后游戏新解锁才用 `rl_ach_native` 实时上报。奖杯存储目录由启动器设为 `<存档目录>\trophies`（RecompLauncher 数据模式下为 `{data}/savedata/trophies`，独立版为 `engine\savedata\trophies`），位于 `recomplauncher.json` 的 `saves`（`{data}/savedata`）内，随云存档/备份一起同步。
 - **不在 RecompLauncher 下启动时零影响**：只有当环境变量 `RL_SESSION`（由 RecompLauncher 自动传给子进程）或 `RL_ACH_TEST`（官方本地测试模式）非空时才初始化库和工作线程；普通双击 `TokyoJungle.exe` 或直接跑 `tokyojungle.exe` 时**不建线程、不连管道、不写任何成就文件**。
 - **线上托管列表（`tools/achievements/ps3-native-list.json`）**：仓库附带由 `scripts/gen_achievement_list.py` 从 `TROPHY.TRP` 生成的列表（`format:1, source:"native", console:"ps3"`），`game` 字段已是商店目录 ID `tokyojungleasia`（无需再改）：铜=5、银=10、金=25 分，剧情真结局（id 1）标 `type:"win"`（Beaten 条件），需要在线排行的 `World Debut`（id 10，本离线移植无法达成）标 `bonus:true`。**注意平台规则冲突**：官方 SPEC 假定 PS3 `id 0` 是白金杯并要求省略，但本作亚版**没有白金杯，`id 0` 是金杯 King of the Jungle（生存 100 年）**。截至 2026-12-30 核对线上公开接口，托管列表只有 11 项（id 1–9、11、12，共 70 分），漏了 id 0 和 id 10，且 id 1 的 `win` 标记未生效（线上 `can_beat: false`），因此目前线上无法判定 Beaten、金杯 id 0 也无法入账（运行时 `native_list` 的本地名称与弹窗不受影响）。修复时**不要重编号已有的 1–9、11、12**（线上已有玩家解锁记录挂在这些列表 ID 上）；启动器 `ach.rs` 支持用列表项的 `native` 字段映射 PS3 奖杯 ID，可保留现有 id 不变、为金杯新增一个列表 id（如 `"id": 13, "native": 0`）并补回 `id 1` 的 `type:"win"` 与 `id 10` 的 `bonus:true`。网站 List Builder 的导入器会丢弃 `id 0` 与 `native` 字段，若 JSON 直传也被服务端清洗掉，需在 Developer Hub 提交说明或联系 Recomp Achievements 团队处理；保存后以 `/api/ach.php?a=game&game=tokyojungleasia` 显示 13 项（含 1 个 bonus）且 `can_beat: true` 为准。
 - **本地测试**：无 RecompLauncher 时设 `RL_ACH_TEST=<列表json路径>`（和可选 `RL_ACH_TEST_LOG=<日志路径>`）即进入官方 Test Mode，解锁事件写入日志；`tests/test_recomp_achievements.py` 覆盖 TRP 解析、链接真实官方库的命名管道协议测试和列表 JSON 校验。**尚未在真实 RecompLauncher 客户端会话/线上服务器中实测**（本 Fork 虽已上架商店，但尚未从商店安装并完成真实客户端会话与分数提交验证）。

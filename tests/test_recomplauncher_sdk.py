@@ -7,6 +7,7 @@ settings -> real INI key/value mapping, and keyboard bindings key names against
 cellPad.c's parser table.
 """
 import json
+import os
 import re
 import unittest
 from pathlib import Path
@@ -43,10 +44,13 @@ class RecompLauncherSdkTest(unittest.TestCase):
         cls.key_ok = staticmethod(parse_cellpad_keys(cls.cells_path.read_text(encoding="utf-8"))) \
             if cls.cells_path.is_file() else None
 
-    def test_optional_official_schema_if_installed(self):
+    def test_official_schema(self):
+        required = os.environ.get("TJ_REQUIRE_JSONSCHEMA") == "1"
         try:
             import jsonschema  # type: ignore
         except ImportError:
+            if required:
+                self.fail("jsonschema is required for release schema validation (TJ_REQUIRE_JSONSCHEMA=1)")
             self.skipTest("jsonschema not installed (offline structural tests below still run)")
         import urllib.request
         schema_path = ROOT / ".build" / "rl_sdk" / "schema.json"
@@ -54,10 +58,14 @@ class RecompLauncherSdkTest(unittest.TestCase):
             schema = json.loads(schema_path.read_text(encoding="utf-8"))
         else:
             try:
-                with urllib.request.urlopen(
-                        "https://recomplauncher.com/schema/recomplauncher.json", timeout=15) as r:
+                req = urllib.request.Request(
+                    "https://recomplauncher.com/schema/recomplauncher.json",
+                    headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=15) as r:
                     schema = json.loads(r.read().decode("utf-8"))
             except Exception as e:
+                if required:
+                    self.fail(f"official schema could not be fetched: {e}")
                 self.skipTest(f"schema unavailable offline: {e}")
         cls = jsonschema.validators.validator_for(schema)
         cls.check_schema(schema)
@@ -115,6 +123,14 @@ class RecompLauncherSdkTest(unittest.TestCase):
             self.assertNotIn(int(k), (3, 5, 9))
             self.assertGreaterEqual(int(k), 1)
             self.assertLessEqual(int(k), 125)
+        # --prepare's own failure codes must also avoid crash-like codes 3, 5, 9.
+        lc = (ROOT / "tools" / "launcher" / "launcher.c").read_text(encoding="utf-8")
+        m_cp = re.search(r"if \(!CreateProcessW\([^;]+\)\)\s*return (\d+);", lc)
+        self.assertIsNotNone(m_cp)
+        self.assertNotIn(int(m_cp.group(1)), (3, 5, 9))
+        # Distinct name from upstream's entry, and documented CPU requirement in system.minimum.
+        self.assertEqual(m["name"], "Tokyo Jungle Recomp (Asia)")
+        self.assertIn("SSSE3", m["system"]["minimum"].get("cpu", ""))
         # Every manifest path stays inside {install} or {data} (no %APPDATA%, no .. escape).
         raw = json.dumps(m)
         self.assertNotIn("%APPDATA%", raw)

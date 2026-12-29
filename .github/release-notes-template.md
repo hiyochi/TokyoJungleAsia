@@ -24,6 +24,8 @@
 
 ## 下载与使用（Windows 10/11 x64）
 
+**RecompLauncher 商店一键安装（推荐）**：已在 RecompLauncher 上架为 [Tokyo Jungle Recomp (Asia)](https://recomplauncher.com/game/tokyojungleasia)（作者 `hiyochi`，目录 ID `tokyojungleasia`）。在商店页 Set Up、按提示选择你自己的 v1.00 游戏拷贝即可，更新与云存档由 RecompLauncher 管理。下方 zip 适合不使用 RecompLauncher 的独立安装玩家。
+
 1. 下载下方的 **`__ZIP_NAME__`** 并完整解压（不要直接在压缩软件里双击运行 exe）。
    zip 根目录直接是 `TokyoJungle.exe`、`source\`、`tools\`；比如把 zip 和 ISO 都放在 `E:\game\Tokyo Jungle`，可以解压到子目录 `app`（即 `E:\game\Tokyo Jungle\app\TokyoJungle.exe`）。
 2. 准备好**你自己正版持有**的游戏拷贝（v1.00，不含 1.01 更新），**支持直接给 `.iso` 镜像，无需手动解包**：

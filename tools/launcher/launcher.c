@@ -5207,7 +5207,7 @@ static int prepare(const wchar_t* game) {
 
     PROCESS_INFORMATION pi;
     if (!CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, g_base, &si, &pi))
-        return 3;
+        return 4;   /* keep out of 3/5/9: RecompLauncher treats those as crash codes */
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);

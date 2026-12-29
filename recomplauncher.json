@@ -1,7 +1,7 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "name": "Tokyo Jungle Recomp",
+  "name": "Tokyo Jungle Recomp (Asia)",
   "repo": "hiyochi/TokyoJungleAsia",
   "inputs": [
     {
@@ -1038,6 +1038,7 @@
     },
     "minimum": {
       "os": "Windows 10 or 11 (64-bit)",
+      "cpu": "A CPU with SSSE3 support",
       "gpu": "A graphics card with Direct3D 12",
       "storage": "10 GB"
     },
