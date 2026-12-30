@@ -2,6 +2,12 @@
 
 本版本来自 Fork **hiyochi/TokyoJungleAsia**（基线：上游 `sumeriangod/TokyoJungleRecomp` + `ps3recomp`，当前共 **24 个补丁**），在保留美版（`NPUA80523`）与欧版（`NPEA00275`）支持的基础上，新增亚洲版支持、画质与超宽屏增强、原生启动器升级、F3 作弊菜单、Recomp Achievements 接入以及 `ps3recomp-ce` 独立修复。
 
+## 本版更新（__VERSION__）
+
+- **作弊期间 Recomp Achievements 会话自动记为 Casual**：当成就桥在 RecompLauncher（`RL_SESSION`）或 Test Mode（`RL_ACH_TEST`）下激活时，任何实际修改作弊开关/移速倍率的操作、或成功执行一次 **立即补满生命与饱食**，都会通过 `rl_ach_casual("cheats")` 把当前会话标记为 Casual（由 15 ms 作弊工作线程发送、每进程去重一次）。重复设置相同值、非法参数或菜单里补满失败不会误触发。Casual 后解锁弹窗与进度照常记录，但不计入 Ranked 积分和排行榜；本次会话内不可撤销，重启游戏即可恢复 Ranked。未通过 RecompLauncher 启动的独立游玩完全不受影响。
+- **线上成就托管列表修复（网站侧已生效）**：解决亚版无白金杯导致金杯（PS3 奖杯 `id 0`，King of the Jungle）被平台按惯例省略的问题。托管列表用 `"native"` 字段映射保留已有列表 ID `1–12`（不动已有玩家进度），新增 `"id": 13, "native": 0` 代表金杯，并恢复剧情真结局 `type: "win"` 与在线奖杯 `bonus: true`；线上 `can_beat` 已恢复正常。仓库附带对应的托管上传 JSON（`tools/achievements/ps3-hosted-list.json`）及映射测试。
+- **升级后需要一次引擎重建，但跳过 Python 提升**：本版改动了 `src/` 下手写 C++ 代码，引擎指纹随之更新；补丁、提升脚本与游戏 ELF 未变，因此 `lift` 子指纹不变，会自动跳过耗时的 PPU/SPU Python 提升，只走本地 Ninja 增量编译与链接，明显快于首次 15–30 分钟的全量构建。存档、设置、已解包游戏和缓存均保留。
+
 ## 相比上游的主要变更
 
 - **亚洲版 v1.00 完整支持（`NPHA80203` PSN / `BCAS20233` 光盘）**：免 `.rap` 授权文件、无 `tj.edat`、免 HDD 安装直接读取、`BCAS20233-AUTO-` 原子存档、原生 `○` 确认（键盘 `F`，可用 `enter_button=1` 切回 `×`）。
