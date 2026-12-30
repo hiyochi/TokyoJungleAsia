@@ -19,6 +19,8 @@ void     vm_write32(uint64_t a, uint32_t v);
 extern "C" int cellPad_overlay_register_cheat(const char* label, const char* help,
                                              const char* const* values, int count,
                                              int (*get)(void), int (*set)(int));
+/* Recomp Achievements bridge (C++ linkage, defined in tj_achievements.cpp). */
+void tj_achievements_cheat_casual(void);
 
 namespace {
 
@@ -47,6 +49,7 @@ const float kSpeedMults[] = {1.0f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8
 constexpr int kSpeedSteps = (int)(sizeof(kSpeedMults) / sizeof(kSpeedMults[0]));
 
 std::atomic<int> g_cheat[TJ_CHEAT_COUNT] = {};
+std::atomic<bool> g_cheat_dirty{false};
 std::atomic<bool> g_stop{false};
 std::thread g_worker;
 std::atomic<bool> g_started{false};
@@ -138,15 +141,19 @@ int cheat_set(int index, int v)
     if (index == TJ_CHEAT_REFILL_NOW) {
         if (v != 0) return -1;
         /* Immediate one-shot refill (works with every toggle left Off). */
-        return touch_players(true, true, false) ? 1 : -1;
+        const int ok = touch_players(true, true, false);
+        if (ok) g_cheat_dirty.store(true, std::memory_order_relaxed);
+        return ok ? 1 : -1;
     }
     if (index == TJ_CHEAT_MOVE_SPEED) {
         if (v < 0 || v >= kSpeedSteps) return -1;
-        g_cheat[index].store(v, std::memory_order_relaxed);
+        const int old = g_cheat[index].exchange(v, std::memory_order_relaxed);
+        if (old != v) g_cheat_dirty.store(true, std::memory_order_relaxed);
         return 1;
     }
     if (v != 0 && v != 1) return -1;
-    g_cheat[index].store(v, std::memory_order_relaxed);
+    const int old = g_cheat[index].exchange(v, std::memory_order_relaxed);
+    if (old != v) g_cheat_dirty.store(true, std::memory_order_relaxed);
     /* Never Hungry never uses NeverSubFood (it disables carcass consumption);
      * actively clear it both on enable and disable so stale values never linger. */
     if (index == TJ_CHEAT_NO_HUNGER) {
@@ -218,6 +225,10 @@ void tj_cheats_apply_once(void)
     const int toxin = g_cheat[TJ_CHEAT_NO_TOXIN].load(std::memory_order_relaxed);
     if (hp || no_hunger || toxin)
         touch_players(hp != 0, no_hunger != 0, toxin != 0);
+
+    /* Emit from the worker thread only; tj_achievements_cheat_casual() dedups per session. */
+    if (g_cheat_dirty.exchange(false, std::memory_order_acq_rel))
+        tj_achievements_cheat_casual();
 }
 
 void tj_cheats_init(void)

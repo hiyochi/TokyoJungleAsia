@@ -684,3 +684,12 @@ void tj_achievements_record_score(uint32_t leaderboard_id, int64_t score) {
     std::lock_guard<std::mutex> lk(g_pending_mutex);
     g_pending_scores.emplace_back(leaderboard_id, (int32_t)score);
 }
+
+void tj_achievements_cheat_casual(void) {
+    if (!g_enabled.load(std::memory_order_relaxed)) return;
+    /* Launcher Casual state is session-sticky; the SDK sends a message per call, so dedup here. */
+    static std::atomic<bool> s_sent{false};
+    if (s_sent.exchange(true, std::memory_order_acq_rel)) return;
+    rl_ach_casual("cheats");
+    fprintf(stderr, "[tj-ach] cheat used -> session marked Casual (reason=cheats)\n");
+}

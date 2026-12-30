@@ -457,7 +457,12 @@ first. Entries:
 
 Cheats are **session-only and default to Off**: they are never written to `launcher.ini` or save settings
 and are cleared when the game exits. Save with care while cheats are enabled (survival-time trophies can
-become trivial to earn). The backend is `src/tj_cheats.cpp` (15 ms worker for HP/stomach/toxicity plus the in-frame `tj_move_speed_mult` hook that checks player-struct pointers; bounds-checked `vm_read/write` and TOC-resolved addresses with range validation), the UI patch is `tj-cheat-menu.patch`, and tests
+become trivial to earn). **Recomp Achievements fairness:** when the bridge is active (`RL_SESSION` or `RL_ACH_TEST`),
+any real cheat value change (toggles or Move Speed) or a successful **Refill Health & Food** press marks the current
+session **Casual** via `rl_ach_casual("cheats")` (sent at most once per process from the 15 ms cheat worker; redundant
+sets or a failed refill on a menu do not trigger it). Casual unlocks and toasts still happen, but cannot count as
+Ranked scores; Casual is sticky for the rest of the session, so restart the game for a clean Ranked run. The backend
+is `src/tj_cheats.cpp` (15 ms worker for HP/stomach/toxicity plus the in-frame `tj_move_speed_mult` hook that checks player-struct pointers; bounds-checked `vm_read/write` and TOC-resolved addresses with range validation), the UI patch is `tj-cheat-menu.patch`, and tests
 are in `tests/test_cheat_menu.py`.
 
 **Bilingual F1/F2 overlay (English / Simplified Chinese):** the in-game overlay follows the launcher's
@@ -497,8 +502,10 @@ pinned commit `493eca89`, vendored in `third_party/recomp-achievements/`, Recomp
     `1–9, 11, 12` unchanged (preserving existing player unlocks), restores `id 10` (`World Debut`) with `bonus: true`, adds
     `id 13` with `"native": 0` for the Gold trophy (RecompLauncher's `ach.rs` maps unlocks via `"native"`), and restores
     `type: "win"` on list `id 1` so **Beaten** and offline **Mastered** work.
-  - **How to publish the fix**: open <https://recomplauncher.com/hub> (sign in as the repo owner) → `Tokyo Jungle Recomp (Asia)`
-    → expand **Achievements**. In the raw **List (JSON)** box paste the full contents of `tools/achievements/ps3-hosted-list.json`,
+  - **How to publish the fix**: the new Hub v2 hides this editor, so open the **classic Hub on the PC tab**
+    <https://recomplauncher.com/hub?classic=1&tab=pc> (sign in as `hiyochi` via GitHub). On the **Tokyo Jungle Recomp (Asia)**
+    card, expand the **Achievements** foldout below **Edit its page** and **AI use** (click it to load the current JSON).
+    In the raw **List (JSON)** box paste the full contents of `tools/achievements/ps3-hosted-list.json`,
     tick **Live**, and press **Check and save**. **Do not** use List Builder's file Import button — its client-side importer
     drops the `native` field. Check the message list below the form for errors/warnings. After saving, verify
     `https://recomplauncher.com/api/ach.php?a=game&game=tokyojungleasia` has `len(achievements) == 13` (`count: 12` and
@@ -512,6 +519,14 @@ pinned commit `493eca89`, vendored in `third_party/recomp-achievements/`, Recomp
   game runs in Test Mode and standalone mode (see `docs/TESTING.md`). **Not yet tested inside a real
   RecompLauncher client session or against its live server** — the fork is listed, but a store-installed
   session and live score submission have not been run yet.
+- **Leaderboards status (not configured yet)**: on `sceNpScoreRecordScoreAsync` (`r4` board id, `r5` 64-bit score clamped to
+  `int32_t` for the SDK's `rl_ach_lboard`), static trace of the lifted code (`0x25EF44` import stub → `0x1607D0` → `0x163460` →
+  `func_00115BA8`) shows the board id is a `0..63` index into a 64-entry table of board configs (`0xE8` bytes each), chosen by
+  the game's submission state machine — **do not guess `leaderboards[].id` values in the hosted list** (keep them empty until
+  observed). To observe real IDs and magnitudes offline without RecompLauncher, run with `RL_ACH_TEST=1` and
+  `RL_ACH_TEST_LOG=<path>` and trigger a score submission: Test Mode logs each `lboard` as `Leaderboard #<ID>: <value>`.
+  Then add matching `id` entries with `format: "score"` under **Leaderboards** in the classic Hub editor. Live score
+  submission in a real session is still unverified.
 
 | Action | Keyboard | Controller |
 |--------|----------|------------|

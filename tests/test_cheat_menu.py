@@ -313,6 +313,9 @@ extern "C" void vm_write32(uint64_t a, uint32_t v) {
     p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16); p[2] = uint8_t(v >> 8); p[3] = uint8_t(v);
     s_writes++;
 }
+/* Stand-in for the Recomp Achievements bridge (counted calls from tj_cheats_apply_once). */
+static int s_casual_calls = 0;
+void tj_achievements_cheat_casual(void) { ++s_casual_calls; }
 
 struct CheatReg {
     const char* label;
@@ -495,6 +498,45 @@ int main() {
     tj_cheats_shutdown();
     CHECK(vm_read8(0xC03F76u) == 0 && vm_read8(0xC03F77u) == 0 && vm_read8(0xC03F75u) == 0);
     CHECK(s_writes >= 1);
+
+    /* Cheat -> Casual notification: queued on real changes, consumed on apply tick only. */
+    tj_cheats_shutdown();
+    init_scene(0x3D08A0u, P0, P1);
+    tj_cheats_apply_once();
+    s_casual_calls = 0;
+    tj_cheats_apply_once();
+    CHECK(s_casual_calls == 0);                            /* idle defaults: silent */
+    CHECK(tj_cheat_set_value(TJ_CHEAT_NO_TOXIN, 0) == 1);  /* Off -> Off: no change */
+    tj_cheats_apply_once();
+    CHECK(s_casual_calls == 0);
+    CHECK(tj_cheat_set_value(TJ_CHEAT_NO_TOXIN, 1) == 1);  /* Off -> On: dirty */
+    CHECK(s_casual_calls == 0);                            /* not sent inline */
+    tj_cheats_apply_once();
+    CHECK(s_casual_calls == 1);
+    tj_cheats_apply_once();
+    CHECK(s_casual_calls == 1);                            /* dirty flag consumed */
+    /* Failed refill on menu (null player pointers) does not mark Casual. */
+    CHECK(tj_cheat_set_value(TJ_CHEAT_NO_TOXIN, 0) == 1);
+    tj_cheats_apply_once();
+    init_scene(0x3D08A0u, 0, 0);
+    tj_cheats_apply_once();
+    s_casual_calls = 0;
+    CHECK(tj_cheat_set_value(TJ_CHEAT_REFILL_NOW, 0) == -1);
+    tj_cheats_apply_once();
+    CHECK(s_casual_calls == 0);
+    /* Successful one-shot refill marks Casual even with every toggle left Off. */
+    init_scene(0x3D08A0u, P0, P1);
+    putf(P0 + 0x108, 50.0f);
+    tj_cheats_apply_once();
+    s_casual_calls = 0;
+    CHECK(tj_cheat_set_value(TJ_CHEAT_REFILL_NOW, 0) == 1);
+    tj_cheats_apply_once();
+    CHECK(s_casual_calls == 1);
+    /* Invalid set values never mark Casual. */
+    CHECK(tj_cheat_set_value(TJ_CHEAT_INF_HP, 7) == -1);
+    tj_cheats_apply_once();
+    CHECK(s_casual_calls == 1);
+    tj_cheats_shutdown();
 
     printf("backend tests passed\n");
     return 0;

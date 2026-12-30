@@ -304,6 +304,10 @@ int main(int argc, char** argv) {
         tj_achievements_record_score(7, 1234567890);
         tj_achievements_scene(300);
 
+        /* Cheat session -> Casual bridge: repeated calls emit only one "casual" message. */
+        tj_achievements_cheat_casual();
+        tj_achievements_cheat_casual();
+
         /* 2. Live unlock of trophy 12 -> native id 12 (live, no earlier). */
         ppu_context u1{};
         u1.gpr[3] = 0; u1.gpr[4] = 1; u1.gpr[5] = 12; u1.gpr[6] = g_expected_plat_ea;
@@ -654,6 +658,9 @@ class RecompAchievementsTest(unittest.TestCase):
         self.assertIn("Viewing run results", presences)
         boards = [m for m in pipe.messages if m["t"] == "lboard"]
         self.assertTrue(any(m.get("id") == 7 and m.get("value") == 1234567890 for m in boards), boards)
+        casuals = [m for m in pipe.messages if m["t"] == "casual"]
+        self.assertEqual(len(casuals), 1, casuals)
+        self.assertEqual(casuals[0].get("reason"), "cheats")
 
 
 if __name__ == "__main__":
