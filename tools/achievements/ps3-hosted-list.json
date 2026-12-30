@@ -1,0 +1,101 @@
+{
+  "format": 1,
+  "game": "tokyojungleasia",
+  "source": "native",
+  "console": "ps3",
+  "achievements": [
+    {
+      "id": 1,
+      "native": 1,
+      "title": "Tokyo Jungle",
+      "description": "Complete STORY and view the true ending.",
+      "points": 10,
+      "type": "win"
+    },
+    {
+      "id": 2,
+      "native": 2,
+      "title": "Jungle Man",
+      "description": "Survive 45 years in SURVIVAL.",
+      "points": 10
+    },
+    {
+      "id": 3,
+      "native": 3,
+      "title": "Can-Do Creature",
+      "description": "Finish all challenges in single playthrough.",
+      "points": 10
+    },
+    {
+      "id": 4,
+      "native": 4,
+      "title": "Master of Shibuya",
+      "description": "Complete \"The Return of the Tosas.\"",
+      "points": 5
+    },
+    {
+      "id": 5,
+      "native": 5,
+      "title": "Underdog",
+      "description": "Complete \"Shattered Pride.\"",
+      "points": 5
+    },
+    {
+      "id": 6,
+      "native": 6,
+      "title": "Jungle Boy",
+      "description": "Survive 30 years in SURVIVAL.",
+      "points": 5
+    },
+    {
+      "id": 7,
+      "native": 7,
+      "title": "Pedigree",
+      "description": "Survive for 10 generations in SURVIVAL.",
+      "points": 5
+    },
+    {
+      "id": 8,
+      "native": 8,
+      "title": "Furry Fashionista",
+      "description": "Wear a complete series of clothing.",
+      "points": 5
+    },
+    {
+      "id": 9,
+      "native": 9,
+      "title": "Jungle Baby",
+      "description": "Complete the tutorial.",
+      "points": 5
+    },
+    {
+      "id": 10,
+      "native": 10,
+      "title": "World Debut",
+      "description": "Enter the online rankings.",
+      "points": 5,
+      "bonus": true
+    },
+    {
+      "id": 11,
+      "native": 11,
+      "title": "First Mate",
+      "description": "Mate with a female in SURVIVAL.",
+      "points": 5
+    },
+    {
+      "id": 12,
+      "native": 12,
+      "title": "First Hunt",
+      "description": "Defeat an animal in SURVIVAL.",
+      "points": 5
+    },
+    {
+      "id": 13,
+      "native": 0,
+      "title": "King of the Jungle",
+      "description": "Survive 100 years in SURVIVAL.",
+      "points": 25
+    }
+  ]
+}

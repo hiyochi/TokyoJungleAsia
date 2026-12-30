@@ -517,6 +517,56 @@ class RecompAchievementsTest(unittest.TestCase):
             rebuilt = mod.build_list(trp.read_bytes(), obj["game"])
             self.assertEqual(rebuilt, obj)
 
+    def test_02b_hosted_upload_list_mapping(self):
+        """Hosted upload JSON keeps existing list ids and maps PS3 trophy 0 via native."""
+        obj = json.loads((ROOT / "tools" / "achievements" / "ps3-hosted-list.json").read_text(encoding="utf-8"))
+        self.assertEqual(obj["game"], "tokyojungleasia")
+        self.assertEqual(obj["source"], "native")
+        self.assertEqual(obj["console"], "ps3")
+        ach = obj["achievements"]
+        self.assertEqual(len(ach), 13)
+        ids = [a["id"] for a in ach]
+        self.assertEqual(ids, list(range(1, 14)))  # all positive; 0 omitted per platform rule
+        # Every existing online list id (1-9, 11, 12) keeps native == id (no player progress moved).
+        for lid in list(range(1, 10)) + [11, 12]:
+            e = next(a for a in ach if a["id"] == lid)
+            self.assertEqual(e["native"], lid)
+        b10 = next(a for a in ach if a["id"] == 10)
+        self.assertEqual(b10["native"], 10)
+        self.assertTrue(b10.get("bonus"))
+        gold = next(a for a in ach if a["id"] == 13)
+        self.assertEqual(gold["native"], 0)
+        self.assertEqual(gold["points"], 25)
+        self.assertEqual(gold["title"], "King of the Jungle")
+        self.assertEqual([a["id"] for a in ach if a.get("type") == "win"], [1])
+        self.assertEqual([a["id"] for a in ach if a.get("bonus")], [10])
+        self.assertEqual(sum(a["points"] for a in ach if not a.get("bonus")), 95)
+
+        # Same mapping rule as RecompLauncher ach.rs: native message nid -> list entry id.
+        for nid in range(13):
+            mapped = next((a["id"] for a in ach if a.get("native") == nid), nid)
+            self.assertIn(mapped, ids)
+            self.assertEqual(mapped, 13 if nid == 0 else nid)
+
+        # Rebuild from ps3-native-list.json (no TRP needed; keeps scripts/ out of engine fingerprint).
+        native = json.loads((ROOT / "tools" / "achievements" / "ps3-native-list.json").read_text(encoding="utf-8"))
+        src = native["achievements"]
+        next_list_id = max(a["id"] for a in src) + 1
+        expected = []
+        for a in src:
+            tid = a["id"]
+            e = {"id": next_list_id if tid == 0 else tid, "native": tid,
+                 "title": a["title"], "description": a["description"], "points": a["points"]}
+            if "type" in a:
+                e["type"] = a["type"]
+            if a.get("bonus"):
+                e["bonus"] = True
+            expected.append(e)
+        expected.sort(key=lambda e: e["id"])
+        rebuilt = {"format": 1, "game": native["game"], "source": "native", "console": "ps3",
+                   "achievements": expected}
+        self.assertEqual(rebuilt, obj)
+
     def test_03_standalone_mode_inactive(self):
         p = subprocess.run([str(self.exe), "standalone"], capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
